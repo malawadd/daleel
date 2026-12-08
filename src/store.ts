@@ -66,6 +66,10 @@ export class SqliteGateStore {
         INSERT INTO daleel_authority VALUES (?, 0, ?) ON CONFLICT (policy) DO NOTHING
       `).run(policy, serialized).changes) === 1;
     }
+    const current = this.database.prepare('SELECT state FROM daleel_authority WHERE policy = ? AND revision = ?')
+      .get(policy, expectedRevision);
+    if (!current) return false;
+    if (current.state === serialized) return true;
     return Number(this.database.prepare(`
       UPDATE daleel_authority SET revision = revision + 1, state = ? WHERE policy = ? AND revision = ?
     `).run(serialized, policy, expectedRevision).changes) === 1;
