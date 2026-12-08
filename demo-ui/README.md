@@ -2,6 +2,8 @@
 
 The customer operations console connects supplier routes, queues jobs, reviews custody changes, and releases selected work. It shows supplier receipts and the customer's audit trail. The earlier two-customer walkthrough is available at `/replay`.
 
+When multiple suppliers are connected, **Overview** shows routes that need attention first, with held and uncertain job counts and the age of the oldest open work. Select a count to open that route’s matching queue. The address retains the supplier and status filter.
+
 Queue counts cover the full selected route. Status filters query the service, and **Load more** retrieves older jobs. Search covers the jobs currently loaded in the workspace. After approving a handover, open **Activity**, select the route and download its signed evidence.
 
 In **Activity**, filter the audit trail by supplier or view all suppliers. Use **Load older events** to read earlier decisions. Open a job and expand **Job history** for its own timeline.

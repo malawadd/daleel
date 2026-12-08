@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
-	isJobStatus, isOpsActionResult, isOpsAuditPage, isOpsEvidenceEnvelope, isOpsQueuePage, isOpsSnapshot,
-	type OpsAction, type OpsActionResult, type OpsAuditPage, type OpsAuditQuery,
+	isJobStatus, isOperationsFleetSummary, isOpsActionResult, isOpsAuditPage, isOpsEvidenceEnvelope, isOpsQueuePage, isOpsSnapshot,
+	type OperationsFleetSummary, type OpsAction, type OpsActionResult, type OpsAuditPage, type OpsAuditQuery,
 	type OpsQueuePage, type OpsQueueQuery, type OpsSnapshot, type SignedHandoverEvidence
 } from '../operations.js';
 
@@ -34,7 +34,7 @@ async function operationsToken(): Promise<string> {
 	return 'daleel-operations-local-fixture';
 }
 
-type OperationsPath = 'snapshot' | 'action' | 'queue' | 'audit' | 'evidence';
+type OperationsPath = 'snapshot' | 'action' | 'queue' | 'audit' | 'evidence' | 'fleet';
 
 function bridgeUrl(path: OperationsPath, query: URLSearchParams): URL {
 	const url = new URL(process.env.DALEEL_OPERATIONS_URL || 'http://127.0.0.1:4410');
@@ -80,6 +80,12 @@ export async function readOperations(): Promise<OpsSnapshot> {
 	const snapshot = await request('snapshot', new URLSearchParams({ summary: 'compact' }));
 	if (!isOpsSnapshot(snapshot)) throw new Error('The operations bridge returned an invalid snapshot.');
 	return snapshot;
+}
+
+export async function readOperationsFleet(): Promise<OperationsFleetSummary> {
+	const fleet = await request('fleet', new URLSearchParams());
+	if (!isOperationsFleetSummary(fleet)) throw new Error('The operations bridge returned an invalid supplier summary.');
+	return fleet;
 }
 
 export async function writeOperations(action: OpsAction): Promise<OpsActionResult> {

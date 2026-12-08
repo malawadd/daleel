@@ -1,10 +1,11 @@
 <script lang="ts">
-	type IconName = 'queue' | 'routes' | 'log' | 'arrow' | 'plus' | 'refresh' | 'search' | 'check' | 'hold' | 'review' | 'external' | 'close' | 'chevron' | 'shield' | 'clock' | 'menu' | 'trail' | 'download';
+	type IconName = 'overview' | 'queue' | 'routes' | 'log' | 'arrow' | 'plus' | 'refresh' | 'search' | 'check' | 'hold' | 'review' | 'external' | 'close' | 'chevron' | 'shield' | 'clock' | 'menu' | 'trail' | 'download';
 	let { name, size = 18 }: { name: IconName; size?: number } = $props();
 </script>
 
 <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-	{#if name === 'queue'}<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M8 14h5m-5 3h8"/>
+	{#if name === 'overview'}<rect x="3.5" y="3.5" width="7" height="7" rx="1.15"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.15"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.15"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.15"/>
+	{:else if name === 'queue'}<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M8 14h5m-5 3h8"/>
 	{:else if name === 'routes'}<rect x="3.5" y="3.5" width="5" height="5" rx="1"/><rect x="15.5" y="15.5" width="5" height="5" rx="1"/><path d="M8.5 6h7a2.5 2.5 0 0 1 2.5 2.5v7M6 8.5v7"/><circle cx="6" cy="18" r="2.5"/>
 	{:else if name === 'log'}<path d="M7 3.5h7.5L19 8v12.5H5V3.5h2Zm7 0V8h4.5M8 12h8m-8 4h6"/>
 	{:else if name === 'arrow'}<path d="M4.5 12h14m-5.5-5.5 5.5 5.5-5.5 5.5"/>

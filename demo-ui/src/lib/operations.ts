@@ -13,12 +13,37 @@ export { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES };
 const actionTypes = ['connect', 'enqueue', 'observe', 'approve', 'release', 'pause', 'drain-route', 'retire-route', 'resolve', 'reconcile', 'fixture-advance'] as const;
 const statuses = ['queued', 'held', 'dispatching', 'delivered', 'uncertain', 'closed'] as const satisfies readonly JobStatus[];
 
+export type OperationsView = 'overview' | 'queue' | 'routes' | 'activity';
+export type QueueFilter = 'all' | JobStatus;
+export type WorkspaceScope = { view: OperationsView; routeId: string; filter: QueueFilter };
+export type OperationsFleetSummary = {
+	capturedAt: number;
+	routes: { routeId: string; counts: Record<JobStatus, number>; oldestOpenAt: number | null }[];
+};
+
 function record(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 export function isJobStatus(status: unknown): status is JobStatus {
 	return statuses.some((item) => item === status);
+}
+
+export function readWorkspaceScope(search: Pick<URLSearchParams, 'get'>): WorkspaceScope {
+	const requestedView = search.get('view');
+	const view = requestedView === 'overview' || requestedView === 'routes' || requestedView === 'activity' ? requestedView : 'queue';
+	const requestedStatus = search.get('status');
+	const routeId = search.get('route') ?? '';
+	return { view, routeId: /^[\x21-\x7e]{1,256}$/.test(routeId) ? routeId : '', filter: isJobStatus(requestedStatus) ? requestedStatus : 'all' };
+}
+
+export function workspaceHref({ view, routeId, filter }: WorkspaceScope): string {
+	const params = new URLSearchParams();
+	if (view !== 'queue') params.set('view', view);
+	if (routeId && (view === 'queue' || view === 'activity')) params.set('route', routeId);
+	if (view === 'queue' && filter !== 'all') params.set('status', filter);
+	const search = params.toString();
+	return search ? `/operations?${search}` : '/operations';
 }
 
 function isOpsJob(value: unknown): value is OpsJob {
@@ -28,10 +53,18 @@ function isOpsJob(value: unknown): value is OpsJob {
 }
 
 export function isOpsQueuePage(value: unknown): value is OpsQueuePage {
-	if (!record(value) || !Array.isArray(value.jobs) || !value.jobs.every(isOpsJob) || !record(value.counts)) return false;
-	const counts = value.counts;
-	return (value.nextCursor === null || typeof value.nextCursor === 'string' && value.nextCursor.length > 0) &&
-		statuses.every((key) => typeof counts[key] === 'number' && Number.isSafeInteger(counts[key]) && counts[key] >= 0);
+	return record(value) && Array.isArray(value.jobs) && value.jobs.every(isOpsJob) && isStatusCounts(value.counts) &&
+		(value.nextCursor === null || typeof value.nextCursor === 'string' && value.nextCursor.length > 0);
+}
+
+function isStatusCounts(value: unknown): value is Record<JobStatus, number> {
+	return record(value) && statuses.every((key) => typeof value[key] === 'number' && Number.isSafeInteger(value[key]) && value[key] >= 0);
+}
+
+export function isOperationsFleetSummary(value: unknown): value is OperationsFleetSummary {
+	return record(value) && typeof value.capturedAt === 'number' && Number.isFinite(value.capturedAt) &&
+		Array.isArray(value.routes) && value.routes.every((item) => record(item) && typeof item.routeId === 'string' &&
+			isStatusCounts(item.counts) && (item.oldestOpenAt === null || typeof item.oldestOpenAt === 'number' && Number.isFinite(item.oldestOpenAt)));
 }
 
 function isOpsAuditEvent(value: unknown): value is OpsAuditEvent {
@@ -135,4 +168,13 @@ const dateTime = new Intl.DateTimeFormat('en-GB', {
 
 export function timeText(value: number | undefined): string {
 	return value === undefined || !Number.isFinite(value) ? 'Unavailable' : dateTime.format(value) + ' UTC';
+}
+
+export function elapsedWorkTime(openedAt: number, capturedAt: number): string {
+	const minutes = Math.max(0, Math.floor((capturedAt - openedAt) / 60_000));
+	const days = Math.floor(minutes / 1440);
+	const hours = Math.floor(minutes / 60);
+	if (days) return `${days}d ${hours % 24}h`;
+	if (hours) return `${hours}h ${minutes % 60}m`;
+	return minutes ? `${minutes} min` : 'Under 1 min';
 }
