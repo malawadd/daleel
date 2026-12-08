@@ -10,6 +10,8 @@ Select up to 12 jobs for a release. The selection stays on the current supplier 
 
 Open a queued or held job and choose **Close without sending** to end that request. Daleel records your reason in the audit trail.
 
+For a job needing reconciliation, choose **Signed receipt** to import the original supplier’s `.jws` or `.txt` file up to 8 KiB. Daleel verifies the recorded send and shows how the receipt was confirmed. Use **Manual outcome** when confirming directly with the supplier.
+
 ## Run locally
 
 From the repository root, build Daleel and start the operations service.

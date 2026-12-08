@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { isOpsAction } from '../../../lib/operations.js';
+import { isCompactSupplierReceipt, isOpsAction } from '../../../lib/operations.js';
 import { isLocalOperationsConsole, isOperationsReadAllowed, OperationsBridgeError, readOperations, writeOperations } from '../../../lib/server/operations-bridge.js';
 import type { RequestHandler } from './$types';
 
@@ -42,6 +42,7 @@ export const POST: RequestHandler = async ({ request, url, getClientAddress }) =
 		return failure(400, 'The operations action is invalid.');
 	}
 	if (!isOpsAction(action)) return failure(400, 'Unknown operations action.');
+	if (action.type === 'reconcile' && !isCompactSupplierReceipt(action.signedReceipt)) return failure(400, 'Choose a signed supplier receipt file up to 8 KiB.');
 	try {
 		return json(await writeOperations(action), { headers: noCache });
 	} catch (cause) {

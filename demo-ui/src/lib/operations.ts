@@ -1,5 +1,6 @@
 import type { JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsJob, OpsQueuePage, OpsRoute, OpsSnapshot } from '../../../src/operations/types.js';
 import type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
+import { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES } from '../../../src/types.js';
 
 export type {
 	FixtureStage, JobResolution, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsAuditQuery,
@@ -7,8 +8,9 @@ export type {
 } from '../../../src/operations/types.js';
 export type { RoutePolicy } from '../../../src/policy.js';
 export type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
+export { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES };
 
-const actionTypes = ['connect', 'enqueue', 'observe', 'approve', 'release', 'pause', 'resolve', 'fixture-advance'] as const;
+const actionTypes = ['connect', 'enqueue', 'observe', 'approve', 'release', 'pause', 'resolve', 'reconcile', 'fixture-advance'] as const;
 const statuses = ['queued', 'held', 'dispatching', 'delivered', 'uncertain', 'closed'] as const satisfies readonly JobStatus[];
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -53,6 +55,11 @@ export function evidenceFilename(routeId: string): string {
 
 export function isOpsAction(value: unknown): value is OpsAction {
 	return record(value) && typeof value.type === 'string' && actionTypes.some((type) => type === value.type);
+}
+
+export function isCompactSupplierReceipt(value: unknown): value is string {
+	return typeof value === 'string' && value.length <= MAX_SIGNED_SUPPLIER_RECEIPT_BYTES && value === value.trim() &&
+		/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value);
 }
 
 export function isOpsSnapshot(value: unknown): value is OpsSnapshot {

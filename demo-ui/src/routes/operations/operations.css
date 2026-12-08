@@ -100,6 +100,7 @@
 .ops-table input[type='checkbox'] { width: .93rem; height: .93rem; margin: 0; accent-color: #326148; }
 .ops-table input[type='checkbox']:disabled { opacity: .55; }
 .ops-table td code { color: #455d4e; }
+.ops-receipt-source { display: block; margin-top: .13rem; color: var(--ops-muted); font-size: .65rem; line-height: 1.3; }
 .ops-job-title { display: block; max-width: 21rem; font-size: .76rem; font-weight: 820; overflow-wrap: anywhere; }
 button.ops-job-title { background: transparent; border: 0; color: var(--ops-ink); padding: 0; text-align: start; }
 button.ops-job-title:hover { color: var(--ops-brand); text-decoration: underline; text-underline-offset: .18rem; }
@@ -177,6 +178,16 @@ button.ops-job-title:hover { color: var(--ops-brand); text-decoration: underline
 .ops-compare .ops-kv dd { text-align: start; }
 .ops-confirm { display: flex; align-items: start; gap: .43rem; color: #345442; font-size: .73rem; line-height: 1.42; font-weight: 720; }
 .ops-confirm input { margin: .14rem 0 0; accent-color: #326148; }
+.ops-reconciliation { display: grid; min-width: 0; gap: .6rem; margin: 0; padding: .5rem .65rem .65rem; border: 1px solid var(--ops-border); border-radius: .48rem; }
+.ops-reconciliation legend { padding: 0 .3rem; color: var(--ops-ink); font-size: .75rem; font-weight: 820; }
+.ops-reconciliation-methods { display: flex; flex-wrap: wrap; gap: .38rem; }
+.ops-reconciliation-methods label { display: inline-flex; align-items: center; gap: .33rem; padding: .32rem .5rem; border: 1px solid var(--ops-border); border-radius: .38rem; cursor: pointer; font-size: .73rem; font-weight: 740; }
+.ops-reconciliation-methods label.active { color: #24523d; border-color: #bed1be; background: #eef4e9; }
+.ops-reconciliation-methods input { margin: 0; accent-color: #326148; }
+.ops-reconciliation .ops-select { margin-top: 0; }
+.ops-receipt-read, .ops-receipt-error { font-size: .72rem; line-height: 1.4; overflow-wrap: anywhere; }
+.ops-receipt-read { color: #30543f; }
+.ops-receipt-error { color: #814739; }
 .ops-mono { color: var(--ops-muted); font: 400 .69rem/1.42 var(--mono); overflow-wrap: anywhere; }
 .ops-busy { margin: .12rem 0 0; color: var(--ops-muted); font-size: .71rem; }
 .ops-item dl { margin: 0; }

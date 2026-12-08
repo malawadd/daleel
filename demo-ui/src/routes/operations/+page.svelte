@@ -5,7 +5,8 @@
 	import './operations.css';
 	import { onMount, tick, untrack } from 'svelte';
 	import {
-		describeReason, evidenceFilename, isOpsActionResult, isOpsAuditPage, isOpsQueuePage, isOpsSnapshot, jobLabels, routeLabels, routeState, shortened, timeText,
+		describeReason, evidenceFilename, isCompactSupplierReceipt, isOpsActionResult, isOpsAuditPage, isOpsQueuePage, isOpsSnapshot,
+		jobLabels, MAX_SIGNED_SUPPLIER_RECEIPT_BYTES, routeLabels, routeState, shortened, timeText,
 		type JobResolution, type JobStatus, type OpsAction, type OpsAuditPage, type OpsAuditQuery, type OpsJob, type OpsQueuePage, type OpsRoute, type OpsSnapshot, type RoutePolicy
 	} from '../../lib/operations.js';
 
@@ -14,6 +15,7 @@
 	type QueueView = OpsQueuePage & { routeId: string; filter: Filter; expanded: boolean };
 	type SelectedJob = Pick<OpsJob, 'id' | 'subject' | 'requestId'>;
 	type ReleaseItem = SelectedJob & { outsideView: boolean };
+	type ReconciliationMethod = 'signed' | 'manual';
 	type DialogView =
 		| { kind: 'connect' }
 		| { kind: 'enqueue' | 'pause' | 'approve'; route: OpsRoute }
@@ -62,8 +64,12 @@
 	let formPayload = $state('');
 	let formNote = $state('');
 	let formConfirm = $state(false);
+	let formReconciliationMethod = $state<ReconciliationMethod>('signed');
 	let formResolution = $state<JobResolution>('completed');
 	let formReceipt = $state('');
+	let signedReceipt = $state('');
+	let receiptFileError = $state('');
+	let receiptReading = $state(false);
 	let closeReason = $state<HTMLTextAreaElement>();
 
 	const views: { id: View; label: string; icon: 'queue' | 'routes' | 'log' }[] = [
@@ -90,6 +96,7 @@
 	let activityDirty = false;
 	let activityRequest: AbortController | undefined;
 	let jobHistoryRequest: AbortController | undefined;
+	let receiptFileVersion = 0;
 	const snapshot = $derived(override ?? data.snapshot);
 	const route = $derived(snapshot?.routes.find((entry) => entry.id === routeId) ?? snapshot?.routes[0]);
 	const routeNames = $derived(new Map(snapshot?.routes.map((entry) => [entry.id, entry.name])));
@@ -122,6 +129,14 @@
 	const fixtureNext = $derived(snapshot?.fixtureStage === 'original' ? 'Simulate transfer' :
 		snapshot?.fixtureStage === 'transferred' ? 'Attach successor key' : null);
 	const rowReceipt = (job: OpsJob) => job.resolution?.receiptId ?? (job.result?.status === 'delivered' ? job.result.receiptId : undefined);
+	const signedReconciliation = $derived(modal?.kind === 'job' && selectedModalJob?.status === 'uncertain' && formReconciliationMethod === 'signed');
+	const displayedReceiptError = $derived(receiptFileError || modalError);
+
+	function receiptSource(job: OpsJob): string {
+		if (job.resolution?.receiptId) return 'Operator confirmation';
+		return job.result?.status === 'delivered' && job.result.receiptSource === 'supplier_signature'
+			? 'Verified original supplier signature' : 'Supplier response';
+	}
 
 	function eligible(job: OpsJob): boolean { return job.status === 'queued' || job.status === 'held'; }
 	function chooseRoute(id: string) {
@@ -151,6 +166,47 @@
 	function reviewRelease(item: OpsRoute, trigger: HTMLElement) {
 		releaseTrigger = trigger;
 		void openModal({ kind: 'release', route: item, jobs: selected.map((job) => ({ ...job, outsideView: !visibleIds.has(job.id) })) });
+	}
+
+	function resetReceiptFile() {
+		receiptFileVersion++;
+		signedReceipt = '';
+		receiptFileError = '';
+		receiptReading = false;
+	}
+
+	function chooseReconciliationMethod(method: ReconciliationMethod) {
+		formReconciliationMethod = method;
+		modalError = '';
+		resetReceiptFile();
+	}
+
+	async function readReceiptFile(input: HTMLInputElement) {
+		resetReceiptFile();
+		modalError = '';
+		const file = input.files?.[0];
+		if (!file) return;
+		if (!file.size || file.size > MAX_SIGNED_SUPPLIER_RECEIPT_BYTES) {
+			receiptFileError = 'Choose a nonempty signed receipt file up to 8 KiB.';
+			input.value = '';
+			return;
+		}
+		const version = receiptFileVersion;
+		receiptReading = true;
+		try {
+			const contents = await file.arrayBuffer();
+			if (version !== receiptFileVersion) return;
+			const text = new TextDecoder('utf-8', { fatal: true }).decode(contents).trim();
+			if (!isCompactSupplierReceipt(text)) throw new Error('invalid receipt file');
+			signedReceipt = text;
+		} catch {
+			if (version === receiptFileVersion) {
+				receiptFileError = 'Choose the supplier’s compact signed receipt file (.jws or .txt).';
+				input.value = '';
+			}
+		} finally {
+			if (version === receiptFileVersion) receiptReading = false;
+		}
 	}
 
 	function replaceSnapshot(value: OpsSnapshot) {
@@ -363,6 +419,8 @@
 		formNote = '';
 		formReceipt = '';
 		formResolution = 'completed';
+		formReconciliationMethod = 'signed';
+		resetReceiptFile();
 		formConfirm = false;
 		modal = kind;
 		await tick();
@@ -380,6 +438,7 @@
 		formSecret = '';
 		formPolicy = '';
 		formPayload = '';
+		resetReceiptFile();
 		jobHistoryRequest?.abort();
 		jobHistoryRequest = undefined;
 		jobHistory = undefined;
@@ -492,7 +551,13 @@
 					action = { type: 'resolve', jobId: modal.job.id, resolution: 'closed', note: formNote.trim() };
 					break;
 				case 'job':
-					if (selectedModalJob?.status !== 'uncertain' || !formConfirm) throw new Error('Confirm that you verified the delivery with the supplier.');
+					if (selectedModalJob?.status !== 'uncertain') return;
+					if (formReconciliationMethod === 'signed') {
+						if (receiptReading || !isCompactSupplierReceipt(signedReceipt)) throw new Error('Choose a signed supplier receipt file before verifying.');
+						action = { type: 'reconcile', jobId: modal.job.id, signedReceipt };
+						break;
+					}
+					if (!formConfirm) throw new Error('Confirm that you verified the delivery with the supplier.');
 					action = { type: 'resolve', jobId: modal.job.id, resolution: formResolution, note: formNote.trim(),
 						...(formResolution === 'completed' ? { receiptId: formReceipt.trim() } : {}) };
 					break;
@@ -653,7 +718,7 @@
 													<td><button class="ops-job-title" type="button" onclick={() => openModal({ kind: 'job', job })}>{job.subject}</button><span class="ops-job-sub">{job.requestId}</span></td>
 													<td><span class="ops-chip {job.status}"><i aria-hidden="true"></i>{jobLabels[job.status]}</span></td>
 													<td class="ops-optional-col"><time class="ops-time" datetime={new Date(job.updatedAt).toISOString()}>{timeText(job.updatedAt)}</time></td>
-													<td class="ops-optional-col">{#if receipt}<code title={receipt}>{shortened(receipt, 8, 4)}</code>{:else}<span aria-label="No receipt">—</span>{/if}</td>
+													<td class="ops-optional-col">{#if receipt}<code title={receipt}>{shortened(receipt, 8, 4)}</code><span class="ops-receipt-source">{receiptSource(job)}</span>{:else}<span aria-label="No receipt">—</span>{/if}</td>
 												</tr>
 											{/each}
 										</tbody>
@@ -862,14 +927,35 @@
 							{#if job.result && 'reason' in job.result}<div class="ops-kv"><dt>Latest decision</dt><dd>{describeReason(job.result.reason)}</dd></div>{/if}
 							{#if job.result?.checkpoint}<div class="ops-kv"><dt>Finalized block</dt><dd><code title={job.result.checkpoint.hash}>#{job.result.checkpoint.height} · {shortened(job.result.checkpoint.hash)}</code></dd></div>{/if}
 							{#if job.result?.evidenceId}<div class="ops-kv"><dt>Decision ID</dt><dd><code>{job.result.evidenceId}</code></dd></div>{/if}
-							{#if receipt}<div class="ops-kv"><dt>Receipt ID</dt><dd><code>{receipt}</code></dd></div>{/if}
+							{#if receipt}
+								<div class="ops-kv"><dt>Receipt ID</dt><dd><code>{receipt}</code></dd></div>
+								<div class="ops-kv"><dt>Receipt source</dt><dd>{receiptSource(job)}</dd></div>
+							{/if}
 							{#if job.resolution}<div class="ops-kv"><dt>Resolution note</dt><dd>{job.resolution.note}</dd></div>{/if}
 						</dl></div>
 						{#if job.status === 'uncertain'}
-							<div class="ops-select"><label for="ops-outcome">Verified outcome</label><select id="ops-outcome" bind:value={formResolution}><option value="completed">Supplier confirmed delivery</option><option value="closed">Close after investigation</option></select></div>
-							{#if formResolution === 'completed'}<label class="ops-field">Verified receipt ID<input type="text" bind:value={formReceipt} required maxlength="128" spellcheck={false} /></label>{/if}
-							<label class="ops-field">Resolution note<textarea bind:value={formNote} maxlength="280" required ></textarea></label>
-							<label class="ops-confirm"><input type="checkbox" bind:checked={formConfirm} required /> I verified the outcome with the supplier.</label>
+							<fieldset class="ops-reconciliation" disabled={busy !== null}>
+								<legend>Reconcile delivery</legend>
+								<div class="ops-reconciliation-methods">
+									<label class:active={signedReconciliation}><input type="radio" name="reconciliation-method" checked={signedReconciliation} onchange={() => chooseReconciliationMethod('signed')} /> Signed receipt</label>
+									<label class:active={!signedReconciliation}><input type="radio" name="reconciliation-method" checked={!signedReconciliation} onchange={() => chooseReconciliationMethod('manual')} /> Manual outcome</label>
+								</div>
+								{#if signedReconciliation}
+									<div class="ops-field">
+										<label for="ops-receipt-file">Supplier receipt file</label>
+										<input id="ops-receipt-file" type="file" accept=".jws,.txt,text/plain,application/jose" aria-invalid={displayedReceiptError ? 'true' : undefined}
+											aria-describedby={displayedReceiptError ? 'ops-receipt-hint ops-receipt-error' : 'ops-receipt-hint'} onchange={(event) => readReceiptFile(event.currentTarget)} />
+										<small id="ops-receipt-hint">Choose a .jws or .txt file from the original supplier, up to 8 KiB. Daleel verifies it against the original send.</small>
+									</div>
+									{#if receiptReading || signedReceipt}<p class="ops-receipt-read" role="status">{receiptReading ? 'Reading receipt…' : 'Receipt ready to verify.'}</p>{/if}
+									{#if displayedReceiptError}<p class="ops-receipt-error" id="ops-receipt-error" role="alert">{displayedReceiptError}</p>{/if}
+								{:else}
+									<div class="ops-select"><label for="ops-outcome">Verified outcome</label><select id="ops-outcome" bind:value={formResolution}><option value="completed">Supplier confirmed delivery</option><option value="closed">Close after investigation</option></select></div>
+									{#if formResolution === 'completed'}<label class="ops-field">Supplier-provided receipt ID<input type="text" bind:value={formReceipt} required maxlength="128" spellcheck={false} /></label>{/if}
+									<label class="ops-field">Resolution note<textarea bind:value={formNote} maxlength="280" required ></textarea></label>
+									<label class="ops-confirm"><input type="checkbox" bind:checked={formConfirm} required /> I verified the outcome with the supplier.</label>
+								{/if}
+							</fieldset>
 						{/if}
 						<details class="ops-job-history" ontoggle={(event) => { if (event.currentTarget.open && !jobHistory && !jobHistoryError) void loadJobHistory(job); }}>
 							<summary bind:this={jobHistoryHeading}>Job history</summary>
@@ -885,15 +971,17 @@
 							</div>
 						</details>
 					{/if}
-					{#if modalError}<div class="ops-alert is-error" role="alert"><div class="ops-alert-copy"><Icon name="review" size={15} /><p>{modalError}</p></div></div>{/if}
+					{#if modalError && !signedReconciliation}<div class="ops-alert is-error" role="alert"><div class="ops-alert-copy"><Icon name="review" size={15} /><p>{modalError}</p></div></div>{/if}
 				</div>
 				<footer class="ops-dialog-foot">
 					<button class="ops-button" type="button" disabled={busy !== null} onclick={() => dialog?.close()}>{modal.kind === 'job' && selectedModalJob?.status !== 'uncertain' ? 'Done' : 'Cancel'}</button>
 					{#if modal.kind === 'job' && selectedModalJob && eligible(selectedModalJob)}
 						<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => confirmCloseJob(selectedModalJob)}>Close without sending</button>
 					{:else if modal.kind !== 'job' || selectedModalJob?.status === 'uncertain'}
-						<button class="ops-button" class:primary={modal.kind !== 'close'} class:o-warning={modal.kind === 'close'} type="submit" disabled={busy !== null || ((modal.kind === 'approve' || modal.kind === 'job' || modal.kind === 'close') && !formConfirm) || (modal.kind === 'close' && !formNote.trim())}>
-							{busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? `Release ${modal.jobs.length} ${modal.jobs.length === 1 ? 'job' : 'jobs'}` : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close job' : 'Record resolution'}
+						<button class="ops-button" class:primary={modal.kind !== 'close'} class:o-warning={modal.kind === 'close'} type="submit"
+							disabled={busy !== null || ((modal.kind === 'approve' || modal.kind === 'close' || (modal.kind === 'job' && !signedReconciliation)) && !formConfirm) ||
+								(modal.kind === 'close' && !formNote.trim()) || (signedReconciliation && (!signedReceipt || receiptReading))}>
+							{busy === 'reconcile' ? 'Verifying receipt…' : busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? `Release ${modal.jobs.length} ${modal.jobs.length === 1 ? 'job' : 'jobs'}` : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close job' : signedReconciliation ? 'Verify signed receipt' : 'Record resolution'}
 						</button>
 					{/if}
 				</footer>
