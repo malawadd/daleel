@@ -3,6 +3,8 @@ import { Held, observeAuthority } from './authority.js';
 import { holdReason, sameAccount, validateCheckpoint } from './policy.js';
 import type { AuthorityState, RoutePolicy } from './policy.js';
 import { sealJob, verifySupplierProof } from './protocol.js';
+import { deliveryEnvelopeSha256, verifySupplierReceipt } from './receipts.js';
+import { dispatchStorageKey } from './store.js';
 import type { SqliteGateStore } from './store.js';
 import type { ChainReader, Checkpoint, DispatchRequest, DispatchResult, ProofChallenge, SupplierTransport } from './types.js';
 
@@ -141,7 +143,7 @@ export class DaleelGate {
     }
     const { policy, transport, stateKey } = route;
     const { store, tenantId } = this.options;
-    const requestKey = JSON.stringify([tenantId, request.routeId, request.action, request.requestId]);
+    const requestKey = dispatchStorageKey(tenantId, request);
     let checkpoint: Checkpoint | undefined;
     let reserved = false;
     let sendAttempted = false;
@@ -188,17 +190,22 @@ export class DaleelGate {
       if (!matchesProof(challenge, beforeSend, keyHex)) {
         throw new Held('AUTHORITY_OR_PROOF_CHANGED', checkpoint);
       }
-      if (!store.recordSendAttempt(requestKey, evidenceId, checkpoint)) {
+      const envelopeSha256 = deliveryEnvelopeSha256(envelope);
+      if (!store.recordSendAttempt(requestKey, evidenceId, checkpoint, { challenge, keyHex, envelopeSha256 })) {
         throw new Error('Could not persist the final dispatch checkpoint');
       }
       if (Date.now() >= challenge.expiresAt) throw new Held('AUTHORITY_OR_PROOF_CHANGED', checkpoint);
       if (this.options.canRelease && !this.options.canRelease(request)) throw new Held('LOCAL_RELEASE_PAUSED', checkpoint);
       sendAttempted = true;
-      const { receiptId } = await transport.deliver(challenge, envelope);
-      if (!identifier.test(receiptId) || !store.recordDelivery(requestKey, evidenceId, receiptId)) {
+      const { receiptId, signedReceipt } = await transport.deliver(challenge, envelope, { signedReceipt: true });
+      if (signedReceipt !== undefined) {
+        const verified = await verifySupplierReceipt(signedReceipt, challenge, envelopeSha256, keyHex);
+        if (verified.receiptId !== receiptId) throw new Error('Supplier receipt IDs do not match');
+      }
+      if (!identifier.test(receiptId) || !store.recordDelivery(requestKey, evidenceId, receiptId, signedReceipt)) {
         throw new Error('Could not persist a valid supplier receipt');
       }
-      return { evidenceId, checkpoint, status: 'delivered', receiptId };
+      return { evidenceId, checkpoint, status: 'delivered', receiptId, ...(signedReceipt !== undefined && { receiptSource: 'supplier_signature' }) };
     } catch (error) {
       if (sendAttempted) return { evidenceId, checkpoint, status: 'uncertain', reason: 'DELIVERY_RECONCILIATION_REQUIRED' };
       if (reserved) {

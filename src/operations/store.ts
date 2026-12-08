@@ -500,23 +500,44 @@ export class OperationsStore {
     });
   }
 
-  recoverExpiredClaims(actor = 'system'): number {
+  recoverExpiredClaims(actor = 'system', lookup?: (routeId: string, requestId: string) => DispatchResult | undefined): number {
     return this.transaction(() => {
       const timestamp = this.now();
       const expired = this.database.prepare(`
-        SELECT id, route_id FROM ops_jobs WHERE status = 'dispatching' AND claim_expires_at <= ?
+        SELECT id, route_id, request_id FROM ops_jobs WHERE status = 'dispatching' AND claim_expires_at <= ?
       `).all(timestamp);
       const update = this.database.prepare(`
         UPDATE ops_jobs SET status = 'uncertain', evidence = ?, updated_at = ?, claim_expires_at = NULL WHERE id = ?
       `);
       for (const row of expired) {
-        const evidenceId = randomUUID();
         const id = String(row.id);
-        update.run(JSON.stringify({ status: 'uncertain', evidenceId, reason: 'RELEASE_INTERRUPTED' } satisfies DispatchResult), timestamp, id);
-        this.audit('job_uncertain', actor, String(row.route_id), id, { evidenceId });
+        const routeId = String(row.route_id);
+        const known = lookup?.(routeId, String(row.request_id));
+        if (known?.status === 'delivered') {
+          this.confirmRecordedDelivery(id, known, actor, 'dispatching');
+          continue;
+        }
+        const evidenceId = known?.evidenceId ?? randomUUID();
+        const uncertain: DispatchResult = { status: 'uncertain', evidenceId, reason: 'RELEASE_INTERRUPTED', checkpoint: known?.checkpoint };
+        update.run(JSON.stringify(uncertain), timestamp, id);
+        this.audit('job_uncertain', actor, routeId, id, { evidenceId });
       }
       return expired.length;
     });
+  }
+
+  private confirmRecordedDelivery(id: string, result: Extract<DispatchResult, { status: 'delivered' }>, actor: string, from: 'dispatching' | 'uncertain'): OpsJob | undefined {
+    const row = this.database.prepare(`
+      UPDATE ops_jobs SET status = 'delivered', evidence = ?, updated_at = ?, claim_id = NULL, claim_expires_at = NULL, payload = NULL
+      WHERE id = ? AND status = ? AND resolution IS NULL RETURNING ${jobColumns}
+    `).get(JSON.stringify(result), this.now(), id, from);
+    if (!row) return undefined;
+    this.audit('job_delivered', actor, String(row.route_id), id, { evidenceId: result.evidenceId });
+    return this.normalizeJob(row);
+  }
+
+  reconcileDelivery(id: string, result: Extract<DispatchResult, { status: 'delivered' }>, actor: string): OpsJob | undefined {
+    return this.transaction(() => this.confirmRecordedDelivery(id, result, actor, 'uncertain'));
   }
 
   private normalizeAudit(row: Row): OpsAuditEvent {

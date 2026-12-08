@@ -4,6 +4,8 @@ import { DaleelGate } from '../gate.js';
 import type { AuthorityInspection } from '../gate.js';
 import type { ReviewedApproval } from '../policy.js';
 import { createSupplierTransport, hasExactKeys, isAccessToken, isRecord, normalizeSupplierOrigin, verifySupplierProof } from '../protocol.js';
+import { reconcileSupplierReceipt, SupplierReceiptReconciliationError } from '../reconciliation.js';
+import { dispatchStorageKey } from '../store.js';
 import type { SqliteGateStore } from '../store.js';
 import type { ChainReader, DispatchResult, ProofChallenge, SupplierTransport } from '../types.js';
 import type { SignedHandoverEvidence } from './evidence.js';
@@ -81,6 +83,14 @@ export class DaleelOperations {
 
   audit(query: OpsAuditQuery = {}): OpsAuditPage {
     return this.options.store.auditPage(query);
+  }
+
+  recoverInterruptedDeliveries(actor = 'system'): number {
+    const { store, gateStore, tenantId } = this.options;
+    return store.recoverExpiredClaims(actor, (routeId, requestId) => {
+      const route = store.getRoute(routeId);
+      return route && gateStore.getDelivery(dispatchStorageKey(tenantId, { routeId, requestId, action: route.policy.action }));
+    });
   }
 
   private route(id: string): OpsRoute {
@@ -171,7 +181,7 @@ export class DaleelOperations {
     if (this.synchronizing) return;
     this.synchronizing = true;
     try {
-      this.options.store.recoverExpiredClaims(actor);
+      this.recoverInterruptedDeliveries(actor);
       for (const route of this.options.store.listRoutes()) {
         try { await this.observe(route, actor); } catch { /* Queue status already records a failed observation. */ }
       }
@@ -254,9 +264,40 @@ export class DaleelOperations {
     ].filter(Boolean).join(' · ');
   }
 
+  private async reconcile(input: Extract<OpsAction, { type: 'reconcile' }>, actor: string): Promise<string> {
+    const { store, gateStore, tenantId } = this.options;
+    const job = store.getJob(input.jobId);
+    if (!job) throw new OperationsError(404, 'JOB_NOT_FOUND', 'That job does not exist.');
+    const previous = job.result;
+    const alreadyVerified = job.status === 'delivered' && previous?.status === 'delivered' && previous.receiptSource === 'supplier_signature';
+    if (job.status !== 'uncertain' && !alreadyVerified) {
+      throw new OperationsError(409, 'JOB_NOT_UNCERTAIN', 'Only jobs pending reconciliation can import a supplier receipt.');
+    }
+    const route = this.route(job.routeId);
+    let result;
+    try {
+      result = await reconcileSupplierReceipt({
+        store: gateStore, tenantId, request: { routeId: route.id, action: route.policy.action, requestId: job.requestId },
+        signedReceipt: input.signedReceipt,
+      });
+    } catch (error) {
+      if (!(error instanceof SupplierReceiptReconciliationError)) throw error;
+      const messages = {
+        NO_RECORDED_SEND: 'This job has no recorded signed-receipt attempt. Check its outcome with the supplier.',
+        RECEIPT_UNVERIFIED: 'The file does not verify for this job and its original supplier binding.',
+        RECEIPT_CONFLICT: 'The verified receipt disagrees with the retained delivery record.',
+      };
+      throw new OperationsError(error.code === 'RECEIPT_UNVERIFIED' ? 400 : 409, error.code, messages[error.code]);
+    }
+    if (!alreadyVerified && !store.reconcileDelivery(job.id, result, actor)) {
+      throw new OperationsError(409, 'JOB_ALREADY_RESOLVED', 'Refresh the job to see its current recorded outcome.');
+    }
+    return 'Verified the original supplier’s receipt and recorded the delivery.';
+  }
+
   async act(input: OpsAction, actor: string, compact = false): Promise<OpsActionResult> {
     const { store, fixture } = this.options;
-    store.recoverExpiredClaims(actor);
+    this.recoverInterruptedDeliveries(actor);
     let message: string;
     switch (input.type) {
       case 'connect': message = await this.connect(input, actor); break;
@@ -271,6 +312,7 @@ export class DaleelOperations {
         break;
       case 'approve': message = await this.approve(input, actor); break;
       case 'release': message = await this.release(input, actor); break;
+      case 'reconcile': message = await this.reconcile(input, actor); break;
       case 'pause': {
         const route = this.route(input.routeId);
         const note = requiredText(input.note, 280, 'INVALID_NOTE', 'pause or resume reason');

@@ -18,6 +18,7 @@ import {
   signingPublicKeyHex,
   type SupplierSigningKey,
 } from './protocol.js';
+import { deliveryEnvelopeSha256, issueSupplierReceipt, SUPPLIER_RECEIPT_HEADER, SUPPLIER_RECEIPT_VERSION } from './receipts.js';
 import type { DispatchContext, ProofChallenge } from './types.js';
 
 export type SupplierRequest = Pick<DispatchContext, 'tenantId' | 'routeId' | 'requestId' | 'action'>;
@@ -35,9 +36,24 @@ export interface SupplierStore {
   complete(request: SupplierRequest, receiptId: string): void;
 }
 
+export interface SupplierDeliveryAttempt {
+  challengeId: string;
+  envelopeSha256: string;
+}
+
+export interface SupplierReceiptStore extends SupplierStore {
+  claimDelivery(request: SupplierRequest, attempt: SupplierDeliveryAttempt): SupplierClaim;
+  /** Atomically finish the original attempt and archive its signed receipt. */
+  completeDelivery(request: SupplierRequest, attempt: SupplierDeliveryAttempt, receiptId: string, signedReceipt: string): void;
+  /** Read the completed record for local export. */
+  exportReceipt(request: SupplierRequest): string | undefined;
+}
+
 interface StoredRequest {
   action: string;
   receiptId: string | null;
+  attempt?: SupplierDeliveryAttempt;
+  signedReceipt?: string;
 }
 
 function existingClaim(existing: StoredRequest, action: string): ExistingRequest {
@@ -46,7 +62,13 @@ function existingClaim(existing: StoredRequest, action: string): ExistingRequest
   return { status: 'pending' };
 }
 
-export class MemorySupplierStore implements SupplierStore {
+function supportsReceipts(store: SupplierStore): store is SupplierReceiptStore {
+  return 'claimDelivery' in store && typeof store.claimDelivery === 'function' &&
+    'completeDelivery' in store && typeof store.completeDelivery === 'function' &&
+    'exportReceipt' in store && typeof store.exportReceipt === 'function';
+}
+
+export class MemorySupplierStore implements SupplierReceiptStore {
   readonly #requests = new Map<string, StoredRequest>();
 
   constructor(private readonly maxRequests = 10_000) {
@@ -58,11 +80,19 @@ export class MemorySupplierStore implements SupplierStore {
   }
 
   claim(request: SupplierRequest): SupplierClaim {
+    return this.#claim(request);
+  }
+
+  claimDelivery(request: SupplierRequest, attempt: SupplierDeliveryAttempt): SupplierClaim {
+    return this.#claim(request, attempt);
+  }
+
+  #claim(request: SupplierRequest, attempt?: SupplierDeliveryAttempt): SupplierClaim {
     const id = this.#id(request);
     const existing = this.#requests.get(id);
     if (existing) return existingClaim(existing, request.action);
     if (this.#requests.size >= this.maxRequests) throw new Error('Supplier request storage is full');
-    this.#requests.set(id, { action: request.action, receiptId: null });
+    this.#requests.set(id, { action: request.action, receiptId: null, ...(attempt && { attempt: { ...attempt } }) });
     return { status: 'claimed' };
   }
 
@@ -72,15 +102,30 @@ export class MemorySupplierStore implements SupplierStore {
   }
 
   complete(request: SupplierRequest, receiptId: string): void {
+    this.#complete(request, receiptId);
+  }
+
+  completeDelivery(request: SupplierRequest, attempt: SupplierDeliveryAttempt, receiptId: string, signedReceipt: string): void {
+    this.#complete(request, receiptId, attempt, signedReceipt);
+  }
+
+  #complete(request: SupplierRequest, receiptId: string, attempt?: SupplierDeliveryAttempt, signedReceipt?: string): void {
     const existing = this.#requests.get(this.#id(request));
-    if (!existing || existing.action !== request.action || existing.receiptId !== null) {
+    if (!existing || existing.action !== request.action || existing.receiptId !== null ||
+        existing.attempt?.challengeId !== attempt?.challengeId || existing.attempt?.envelopeSha256 !== attempt?.envelopeSha256) {
       throw new Error('Supplier request is not pending');
     }
     existing.receiptId = receiptId;
+    if (signedReceipt !== undefined) existing.signedReceipt = signedReceipt;
+  }
+
+  exportReceipt(request: SupplierRequest): string | undefined {
+    const existing = this.#requests.get(this.#id(request));
+    return existing?.action === request.action ? existing.signedReceipt : undefined;
   }
 }
 
-export class SqliteSupplierStore implements SupplierStore {
+export class SqliteSupplierStore implements SupplierReceiptStore {
   readonly #database: DatabaseSync;
 
   constructor(filename: string) {
@@ -95,16 +140,37 @@ export class SqliteSupplierStore implements SupplierStore {
         request_id TEXT NOT NULL,
         action TEXT NOT NULL,
         receipt_id TEXT,
+        challenge_id TEXT, envelope_sha256 TEXT, signed_receipt TEXT,
         PRIMARY KEY (tenant_id, route_id, request_id)
       ) STRICT;
     `);
+    this.#database.exec('BEGIN IMMEDIATE');
+    try {
+      const columns = new Set(this.#database.prepare('PRAGMA table_info(supplier_requests)').all().map((row) => row.name));
+      for (const name of ['challenge_id', 'envelope_sha256', 'signed_receipt']) {
+        if (!columns.has(name)) this.#database.exec(`ALTER TABLE supplier_requests ADD COLUMN ${name} TEXT`);
+      }
+      this.#database.exec('COMMIT');
+    } catch (error) {
+      this.#database.exec('ROLLBACK');
+      this.#database.close();
+      throw error;
+    }
   }
 
-  claim({ tenantId, routeId, requestId, action }: SupplierRequest): SupplierClaim {
+  claim(request: SupplierRequest): SupplierClaim {
+    return this.#claim(request);
+  }
+
+  claimDelivery(request: SupplierRequest, attempt: SupplierDeliveryAttempt): SupplierClaim {
+    return this.#claim(request, attempt);
+  }
+
+  #claim({ tenantId, routeId, requestId, action }: SupplierRequest, attempt?: SupplierDeliveryAttempt): SupplierClaim {
     const inserted = this.#database.prepare(`
-      INSERT INTO supplier_requests (tenant_id, route_id, request_id, action)
-      VALUES (?, ?, ?, ?) ON CONFLICT (tenant_id, route_id, request_id) DO NOTHING
-    `).run(tenantId, routeId, requestId, action);
+      INSERT INTO supplier_requests (tenant_id, route_id, request_id, action, challenge_id, envelope_sha256)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, route_id, request_id) DO NOTHING
+    `).run(tenantId, routeId, requestId, action, attempt?.challengeId ?? null, attempt?.envelopeSha256 ?? null);
     if (Number(inserted.changes) === 1) return { status: 'claimed' };
     const status = this.status({ tenantId, routeId, requestId, action });
     if (status.status === 'missing') throw new Error('Supplier request disappeared');
@@ -123,12 +189,29 @@ export class SqliteSupplierStore implements SupplierStore {
     return existingClaim({ action: row.action, receiptId: row.receiptId }, action);
   }
 
-  complete({ tenantId, routeId, requestId, action }: SupplierRequest, receiptId: string): void {
+  complete(request: SupplierRequest, receiptId: string): void {
+    this.#complete(request, receiptId);
+  }
+
+  completeDelivery(request: SupplierRequest, attempt: SupplierDeliveryAttempt, receiptId: string, signedReceipt: string): void {
+    this.#complete(request, receiptId, attempt, signedReceipt);
+  }
+
+  #complete({ tenantId, routeId, requestId, action }: SupplierRequest, receiptId: string, attempt?: SupplierDeliveryAttempt, signedReceipt?: string): void {
     const updated = this.#database.prepare(`
-      UPDATE supplier_requests SET receipt_id = ?
+      UPDATE supplier_requests SET receipt_id = ?, signed_receipt = ?
       WHERE tenant_id = ? AND route_id = ? AND request_id = ? AND action = ? AND receipt_id IS NULL
-    `).run(receiptId, tenantId, routeId, requestId, action);
+        AND challenge_id IS ? AND envelope_sha256 IS ?
+    `).run(receiptId, signedReceipt ?? null, tenantId, routeId, requestId, action, attempt?.challengeId ?? null, attempt?.envelopeSha256 ?? null);
     if (Number(updated.changes) !== 1) throw new Error('Supplier request is not pending');
+  }
+
+  exportReceipt({ tenantId, routeId, requestId, action }: SupplierRequest): string | undefined {
+    const row = this.#database.prepare(`
+      SELECT signed_receipt FROM supplier_requests
+      WHERE tenant_id = ? AND route_id = ? AND request_id = ? AND action = ? AND receipt_id IS NOT NULL
+    `).get(tenantId, routeId, requestId, action);
+    return typeof row?.signed_receipt === 'string' ? row.signed_receipt : undefined;
   }
 
   close(): void {
@@ -155,6 +238,7 @@ export interface SupplierHandlerOptions {
 
 export function createSupplierHandler(options: SupplierHandlerOptions): RequestListener {
   const { now = Date.now, store = new MemorySupplierStore(), maxPendingChallenges = 2048 } = options;
+  const receiptStore = supportsReceipts(store) ? store : undefined;
   const origin = normalizeSupplierOrigin(options.origin, options.allowLoopbackHttp ?? false);
   if (typeof options.accessToken !== 'function' && !isAccessToken(options.accessToken)) {
     throw new Error('Invalid supplier access token');
@@ -202,7 +286,21 @@ export function createSupplierHandler(options: SupplierHandlerOptions): RequestL
     }
   }
 
-  async function deliver(challenge: ProofChallenge, envelope: string): Promise<{ receiptId: string }> {
+  async function originalSigningKey(challenge: ProofChallenge, expectedKeyHex: string): Promise<SupplierSigningKey> {
+    let key: SupplierSigningKey;
+    let keyHex: string;
+    try {
+      key = await options.getSigningKey(challenge);
+      if (key.type !== 'private' || ('usages' in key && !key.usages.includes('sign'))) throw new Error('Key cannot sign');
+      keyHex = signingPublicKeyHex(key);
+    } catch {
+      throw new HttpInputError(503, 'SUPPLIER_SIGNING_KEY_UNAVAILABLE');
+    }
+    if (keyHex !== expectedKeyHex) throw new HttpInputError(409, 'AUTHORITY_CHANGED');
+    return key;
+  }
+
+  async function deliver(challenge: ProofChallenge, envelope: string, includeReceipt: boolean): Promise<{ receiptId: string; signedReceipt?: string }> {
     const { challengeId: id, expiresAt } = challenge;
     const pending = challenges.get(id);
     if (pending?.status !== 'ready' || !identicalChallenge(pending.challenge, challenge)) {
@@ -216,12 +314,20 @@ export function createSupplierHandler(options: SupplierHandlerOptions): RequestL
     }
     if (challenges.get(id) !== pending) throw new HttpInputError(409, 'CHALLENGE_ALREADY_USED');
     challenges.set(id, { status: 'used', expiresAt });
+
+    const signingKey = receiptStore ? await originalSigningKey(challenge, pending.keyHex) : undefined;
     await authorize(challenge, pending.keyHex);
-    const claim = store.claim(challenge);
+    const attempt = receiptStore && { challengeId: id, envelopeSha256: deliveryEnvelopeSha256(envelope) };
+    const claim = receiptStore && attempt ? receiptStore.claimDelivery(challenge, attempt) : store.claim(challenge);
     if (claim.status === 'completed') return { receiptId: claim.receiptId };
     if (claim.status !== 'claimed') throw new HttpInputError(409, 'REQUEST_ALREADY_CLAIMED');
     await options.executeJob(challenge, job);
     const receiptId = randomUUID();
+    if (receiptStore && attempt && signingKey) {
+      const signedReceipt = await issueSupplierReceipt(challenge, attempt.envelopeSha256, receiptId, signingKey);
+      receiptStore.completeDelivery(challenge, attempt, receiptId, signedReceipt);
+      return includeReceipt ? { receiptId, signedReceipt } : { receiptId };
+    }
     store.complete(challenge, receiptId);
     return { receiptId };
   }
@@ -257,7 +363,8 @@ export function createSupplierHandler(options: SupplierHandlerOptions): RequestL
         throw new HttpInputError(401, 'UNAUTHORIZED');
       }
       cleanup();
-      const result = envelope === undefined ? await proof(challenge) : await deliver(challenge, envelope);
+      const includeReceipt = request.headers[SUPPLIER_RECEIPT_HEADER] === SUPPLIER_RECEIPT_VERSION;
+      const result = envelope === undefined ? await proof(challenge) : await deliver(challenge, envelope, includeReceipt);
       sendJson(response, 200, result);
     } catch (error) {
       sendHttpError(response, error);

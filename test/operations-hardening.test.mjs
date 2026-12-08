@@ -8,7 +8,7 @@ import { OperationsStore } from '../dist/operations/store.js';
 import { JOB_PATH, PROOF_PATH, signingPublicKeyHex } from '../dist/protocol.js';
 import { SqliteGateStore } from '../dist/store.js';
 import { createRegistrySupplierAuthority } from '../dist/supplier-authority.js';
-import { createSupplierHandler } from '../dist/supplier.js';
+import { createSupplierHandler, MemorySupplierStore } from '../dist/supplier.js';
 
 const routeA = 'customer-route-a';
 const routeB = 'customer-route-b';
@@ -47,6 +47,7 @@ async function withHarness(run) {
   const store = new ObservableOperationsStore(':memory:', randomBytes(32));
   const gateStore = new SqliteGateStore(':memory:');
   const supplierStore = new SqliteGateStore(':memory:');
+  const supplierDeliveries = new MemorySupplierStore();
   const keys = ['owner-a', 'owner-b', 'incorrect-test-key'].map((owner) => {
     const signingKey = generateKeyPairSync('ed25519').privateKey;
     return { owner, signingKey, keyHex: signingPublicKeyHex(signingKey) };
@@ -70,6 +71,7 @@ async function withHarness(run) {
   let position = 0;
   let wrongSignature = false;
   let proofBarrier;
+  let loseDeliveryReply = false;
   const chain = {
     chainId: 'ccd:fixture',
     async read(_, after, until) {
@@ -87,7 +89,14 @@ async function withHarness(run) {
       wire.proofs += 1;
       outgoing.once('finish', () => { if (outgoing.statusCode === 200) wire.successfulProofs += 1; });
     }
-    if (incoming.url === JOB_PATH) wire.deliveries += 1;
+    if (incoming.url === JOB_PATH) {
+      wire.deliveries += 1;
+      if (loseDeliveryReply) {
+        loseDeliveryReply = false;
+        const end = outgoing.end;
+        outgoing.end = (...args) => outgoing.statusCode === 200 ? outgoing.destroy() : end.apply(outgoing, args);
+      }
+    }
     handle(incoming, outgoing);
   });
   let operationsHttp;
@@ -102,7 +111,7 @@ async function withHarness(run) {
       tenantIds: [tenantId], chain, route: offer(id).policy, store: supplierStore,
     })]));
     handle = createSupplierHandler({
-      origin: supplierOrigin, allowLoopbackHttp: true, accessToken: supplierToken,
+      origin: supplierOrigin, allowLoopbackHttp: true, accessToken: supplierToken, store: supplierDeliveries,
       authorize: (context, keyHex) => wrongSignature || authorities.get(context.routeId)?.authorize(context, keyHex) || false,
       async getSigningKey({ owner, requestId }) {
         if (proofBarrier?.requestId === requestId) {
@@ -131,6 +140,8 @@ async function withHarness(run) {
     }
     await run({ service, store, request, offer, successor, wire, receipts,
       move(next) { position = next; }, useWrongSignature(next) { wrongSignature = next; },
+      loseNextDeliveryReply() { loseDeliveryReply = true; },
+      exportReceipt(routeId, requestId) { return supplierDeliveries.exportReceipt({ tenantId, routeId, requestId, action: 'classify' }); },
       pauseProof(requestId) {
         const entered = Promise.withResolvers();
         const resume = Promise.withResolvers();
@@ -151,6 +162,41 @@ function accepted(response, status = 200) {
   assert.equal(response.status, status, JSON.stringify(response.value));
   return response.value;
 }
+
+test('customer verifies a lost signed reply after a handover without touching the payload or supplier', async () => {
+  await withHarness(async ({ service, request, offer, store, wire, receipts, loseNextDeliveryReply, exportReceipt, move }) => {
+    accepted(await request('action', operatorToken, offer(routeA)));
+    const { id } = accepted(await request('intake', intakeA, ticket('lost-positive-reply')), 201);
+    const { id: unrelated } = accepted(await request('intake', intakeA, ticket('different-job')), 201);
+    loseNextDeliveryReply();
+    accepted(await request('action', operatorToken, { type: 'release', routeId: routeA, jobIds: [id] }));
+    const uncertain = store.getJob(id);
+    assert.equal(uncertain.status, 'uncertain');
+    assert.equal(store.loads, 1);
+    assert.deepEqual(receipts, ['lost-positive-reply']);
+    const signature = exportReceipt(routeA, 'lost-positive-reply');
+    assert.equal(typeof signature, 'string');
+    move(2);
+    await service.synchronize();
+    assert.equal(store.getRoute(routeA).review.status, 'held');
+    const action = { type: 'reconcile', jobId: id, signedReceipt: signature };
+    const beforeImport = { ...wire };
+    assert.equal((await request('action', intakeA, action)).status, 401);
+    assert.equal((await request('action', operatorToken, { ...action, jobId: unrelated })).value.error, 'JOB_NOT_UNCERTAIN');
+    assert.equal((await request('action', operatorToken, { ...action, signedReceipt: 'unverified-file' })).value.error, 'RECEIPT_UNVERIFIED');
+    assert.equal(store.getJob(id).status, 'uncertain');
+    accepted(await request('action', operatorToken, action));
+    accepted(await request('action', operatorToken, action));
+    const confirmed = store.getJob(id);
+    assert.equal(confirmed.status, 'delivered');
+    assert.equal(confirmed.result.receiptSource, 'supplier_signature');
+    assert.equal(confirmed.result.evidenceId, uncertain.result.evidenceId);
+    assert.deepEqual(confirmed.result.checkpoint, uncertain.result.checkpoint);
+    assert.equal(store.auditPage({ jobId: id }).events.filter(({ type }) => type === 'job_delivered').length, 1);
+    assert.equal(store.loads, 1);
+    assert.deepEqual(wire, beforeImport);
+  });
+});
 
 test('Operations reserves all successor approval decisions for the customer review', async () => {
   await withHarness(async ({ service, store, request, offer, successor, move, wire }) => {

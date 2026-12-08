@@ -10,6 +10,7 @@ import {
   type JWK,
 } from 'jose';
 import type { ProofChallenge, SupplierTransport } from './types.js';
+import { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES, SUPPLIER_RECEIPT_HEADER, SUPPLIER_RECEIPT_VERSION } from './types.js';
 
 export const PROOF_PATH = '/daleel/v1/proof';
 export const JOB_PATH = '/daleel/v1/jobs';
@@ -224,13 +225,16 @@ export function createSupplierTransport(options: SupplierTransportOptions): Supp
   if (!isAccessToken(accessToken)) throw new Error('Invalid supplier access token');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000) throw new Error('Invalid supplier timeout');
 
-  async function post(path: string, challenge: ProofChallenge, body: unknown): Promise<Record<string, unknown>> {
+  async function post(path: string, challenge: ProofChallenge, body: unknown, signedReceipt = false): Promise<Record<string, unknown>> {
     if (challenge.origin !== origin) throw new ProtocolError('Supplier origin does not match the configured route');
     const response = await fetch(new URL(path, origin), {
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
-      headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json', accept: 'application/json' },
+      headers: {
+        authorization: `Bearer ${accessToken}`, 'content-type': 'application/json', accept: 'application/json',
+        ...(signedReceipt && { [SUPPLIER_RECEIPT_HEADER]: SUPPLIER_RECEIPT_VERSION }),
+      },
       body: JSON.stringify(body),
     });
     if (!response.ok) {
@@ -250,13 +254,16 @@ export function createSupplierTransport(options: SupplierTransportOptions): Supp
       }
       return result.proof;
     },
-    async deliver(challenge, envelope) {
+    async deliver(challenge, envelope, { signedReceipt = false } = {}) {
       if (envelope.length > MAX_ENVELOPE_BYTES) throw new ProtocolError('Envelope exceeds size limit');
-      const result = await post(JOB_PATH, challenge, { challenge, envelope });
-      if (!hasExactKeys(result, ['receiptId']) || !isContextValue(result.receiptId)) {
-        throw new ProtocolError('Missing supplier receipt');
+      const result = await post(JOB_PATH, challenge, { challenge, envelope }, signedReceipt);
+      if (!isContextValue(result.receiptId)) throw new ProtocolError('Missing supplier receipt');
+      if (hasExactKeys(result, ['receiptId'])) return { receiptId: result.receiptId };
+      if (signedReceipt && hasExactKeys(result, ['receiptId', 'signedReceipt']) &&
+          typeof result.signedReceipt === 'string' && Buffer.byteLength(result.signedReceipt, 'utf8') <= MAX_SIGNED_SUPPLIER_RECEIPT_BYTES) {
+        return { receiptId: result.receiptId, signedReceipt: result.signedReceipt };
       }
-      return { receiptId: result.receiptId };
+      throw new ProtocolError('Invalid supplier receipt response');
     },
   };
 }

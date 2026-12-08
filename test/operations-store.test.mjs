@@ -132,6 +132,32 @@ test('closing held work erases its queued envelope and closing cannot interrupt 
   });
 });
 
+test('expired claims recover a confirmed delivery from the gate and retain ambiguity for an incomplete send', () => {
+  let clock = start;
+  const store = new OperationsStore(':memory:', key, () => clock);
+  try {
+    store.createRoute(connect(), 'reviewer');
+    const { job: confirmed } = store.enqueue(input('confirmed'), 'intake');
+    const { job: ambiguous } = store.enqueue(input('ambiguous'), 'intake');
+    for (const job of [confirmed, ambiguous]) assert(store.claim(job.id, 'operator'));
+    const recorded = { ...delivered, receiptSource: 'supplier_signature' };
+    const incomplete = { status: 'uncertain', evidenceId: 'pending-send', reason: 'DELIVERY_RECONCILIATION_REQUIRED', checkpoint: checkpoint(5) };
+    const lookup = (_, requestId) => requestId === confirmed.requestId ? recorded : incomplete;
+    assert.equal(store.recoverExpiredClaims('system', lookup), 0);
+    clock += 180_001;
+    assert.equal(store.recoverExpiredClaims('system', lookup), 2);
+    assert.deepEqual(store.getJob(confirmed.id).result, recorded);
+    assert.equal(store.getJob(confirmed.id).status, 'delivered');
+    assert.equal(store.getJob(ambiguous.id).status, 'uncertain');
+    assert.equal(store.getJob(ambiguous.id).result.evidenceId, incomplete.evidenceId);
+    assert.deepEqual(store.getJob(ambiguous.id).result.checkpoint, incomplete.checkpoint);
+    assert.equal(store.recoverExpiredClaims('system', lookup), 0);
+    assert.equal(store.claim(ambiguous.id, 'operator'), undefined);
+  } finally {
+    store.close();
+  }
+});
+
 test('ticket subject and body, supplier bearer, and operator note stay protected in the database file', async () => {
   await fixtureDatabase(async (path) => {
     const note = 'private reviewer note for customer audit test';

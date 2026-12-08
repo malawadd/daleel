@@ -3,6 +3,7 @@ import type { IncomingMessage, RequestListener, Server, ServerResponse } from 'n
 import { Held } from '../authority.js';
 import { HttpInputError, accessTokenFrom, readJsonRequest, sendJson, tokensMatch } from '../http.js';
 import { hasExactKeys, isAccessToken, isContextValue, isRecord, MAX_JOB_BYTES } from '../protocol.js';
+import { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES } from '../types.js';
 import { OperationsError } from './service.js';
 import type { DaleelOperations } from './service.js';
 import { OperationsStoreError } from './store.js';
@@ -105,6 +106,12 @@ function parseAction(body: unknown): OpsAction {
       text('jobId', 'note');
       if (body.resolution !== 'closed' && body.resolution !== 'completed') invalidAction();
       if (Object.hasOwn(body, 'receiptId')) text('receiptId');
+      break;
+    case 'reconcile':
+      check(['jobId', 'signedReceipt']);
+      text('jobId', 'signedReceipt');
+      if (!isContextValue(body.jobId) || typeof body.signedReceipt !== 'string' ||
+          Buffer.byteLength(body.signedReceipt, 'utf8') > MAX_SIGNED_SUPPLIER_RECEIPT_BYTES) invalidAction();
       break;
     case 'fixture-advance':
       check([]);

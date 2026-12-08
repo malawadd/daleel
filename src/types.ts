@@ -45,9 +45,19 @@ export interface ProofChallenge extends DispatchContext {
   expiresAt: number;
 }
 
+export const SUPPLIER_RECEIPT_HEADER = 'x-daleel-receipt';
+export const SUPPLIER_RECEIPT_VERSION = 'v1';
+export const MAX_SIGNED_SUPPLIER_RECEIPT_BYTES = 8 * 1024;
+
+export interface SupplierSendAttempt {
+  challenge: ProofChallenge;
+  keyHex: string;
+  envelopeSha256: string;
+}
+
 export interface SupplierTransport {
   requestProof(challenge: ProofChallenge): Promise<string>;
-  deliver(challenge: ProofChallenge, envelope: string): Promise<{ receiptId: string }>;
+  deliver(challenge: ProofChallenge, envelope: string, options?: { signedReceipt?: boolean }): Promise<{ receiptId: string; signedReceipt?: string }>;
 }
 
 interface Evidence {
@@ -56,6 +66,6 @@ interface Evidence {
 }
 
 export type DispatchResult = Evidence & (
-  | { status: 'delivered'; receiptId: string }
+  | { status: 'delivered'; receiptId: string; receiptSource?: 'supplier_signature' }
   | { status: 'held' | 'denied' | 'uncertain'; reason: string }
 );

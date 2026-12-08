@@ -109,6 +109,7 @@ export type OpsAction =
   | { type: 'release'; routeId: string; jobIds: string[] }
   | { type: 'pause'; routeId: string; paused: boolean; note: string }
   | { type: 'resolve'; jobId: string; resolution: JobResolution; note: string; receiptId?: string }
+  | { type: 'reconcile'; jobId: string; signedReceipt: string }
   | { type: 'fixture-advance' };
 
 export interface OpsActionResult {
