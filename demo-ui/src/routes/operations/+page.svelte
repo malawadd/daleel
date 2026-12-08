@@ -72,18 +72,20 @@
 	let queueHeading = $state<HTMLHeadingElement>();
 	let workspaceHeading = $state<HTMLHeadingElement>();
 	let selectionSummary = $state<HTMLElement>();
-	let releaseTrigger: HTMLElement | null = null;
-	let lifecycleTrigger: HTMLElement | null = null;
+	let dialogTrigger: HTMLElement | null = null;
 	let modalError = $state('');
 	let formName = $state('');
 	let formPolicy = $state('');
 	let formSecret = $state('');
 	let formEndpointOrigin = $state('');
+	let formEndpointError = $state('');
+	let endpointOriginField = $state<HTMLInputElement>();
 	let formContract = $state<OpsIntakeContract | null>(null);
 	let formRequestId = $state('');
 	let formSubject = $state('');
 	let formPayload = $state('');
 	let formPayloadError = $state('');
+	let jobPayloadField = $state<HTMLTextAreaElement>();
 	let formNote = $state('');
 	let formConfirm = $state(false);
 	let formReconciliationMethod = $state<ReconciliationMethod>('signed');
@@ -289,14 +291,14 @@
 	}
 	function reviewRelease(item: OpsRoute, trigger: HTMLElement) {
 		if (twoPersonReleaseBlock(item, operator?.id) || (item.pendingSuccessorEndpoint && item.review?.status === 'held') || canaryProblem) return;
-		releaseTrigger = trigger;
-		void openModal({ kind: 'release', route: item, jobs: selected.map((job) => ({ ...job, outsideView: !visibleIds.has(job.id) })) });
+		void openModal({ kind: 'release', route: item, jobs: selected.map((job) => ({ ...job, outsideView: !visibleIds.has(job.id) })) }, trigger);
 	}
 
 	async function openCanaryJob(item: OpsRoute, retry: boolean) {
 		const canary = item.successorCanary;
 		const jobId = canary?.jobId;
 		if (!canary || !jobId || busy || modal || canaryJobRequest) return;
+		const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
 		const controller = new AbortController();
 		canaryJobRequest = controller;
 		canaryJobBusy = true;
@@ -324,7 +326,7 @@
 				selectionSummary?.focus({ preventScroll: true });
 				return;
 			}
-			await openModal({ kind: 'job', job });
+			await openModal({ kind: 'job', job }, trigger);
 		} catch (failure) {
 			if (current()) canaryJobError = failure instanceof Error ? failure.message : 'Daleel could not load the canary job.';
 		} finally {
@@ -336,8 +338,7 @@
 	}
 
 	function reviewLifecycle(kind: 'drain-route' | 'retire-route', item: OpsRoute, trigger: HTMLElement) {
-		lifecycleTrigger = trigger;
-		void openModal({ kind, route: item });
+		void openModal({ kind, route: item }, trigger);
 	}
 
 	function openRouteQueue(item: OpsRoute, status: Filter = 'all') {
@@ -682,15 +683,17 @@
 		};
 	});
 
-	async function openModal(kind: DialogView) {
+	async function openModal(kind: DialogView, trigger?: HTMLElement) {
 		if (busy || !permitsDialog(kind)) return;
 		const alreadyOpen = dialog?.open;
+		if (!alreadyOpen) dialogTrigger = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
 		reviewClock = Date.now();
 		modalError = '';
 		formName = '';
 		formPolicy = '';
 		formSecret = '';
 		formEndpointOrigin = '';
+		formEndpointError = '';
 		formContract = null;
 		formRequestId = kind.kind === 'enqueue' ? `job-${globalThis.crypto.randomUUID().slice(0, 12)}` : '';
 		formSubject = '';
@@ -713,12 +716,12 @@
 	}
 
 	async function clearModal() {
-		const trigger = releaseTrigger ?? lifecycleTrigger;
-		releaseTrigger = null;
-		lifecycleTrigger = null;
+		const trigger = dialogTrigger;
+		dialogTrigger = null;
 		modal = null;
 		formSecret = '';
 		formEndpointOrigin = '';
+		formEndpointError = '';
 		formPolicy = '';
 		formPayload = '';
 		formPayloadError = '';
@@ -729,11 +732,17 @@
 		jobHistory = undefined;
 		jobHistoryBusy = false;
 		jobHistoryError = '';
-		if (trigger) {
-			await tick();
-			if (trigger.isConnected && !trigger.matches(':disabled')) trigger.focus({ preventScroll: true });
-			else (queueHeading ?? workspaceHeading)?.focus({ preventScroll: true });
-		}
+		await tick();
+		if (modal || dialog?.open) return;
+		if (trigger?.isConnected && trigger !== document.body && !trigger.matches(':disabled') && trigger.getClientRects().length) {
+			trigger.focus();
+		} else (queueHeading ?? workspaceHeading)?.focus();
+	}
+
+	async function rejectJobBody(message: string) {
+		formPayloadError = message;
+		await tick();
+		jobPayloadField?.focus();
 	}
 
 	async function confirmCloseJob(job: OpsJob) {
@@ -787,7 +796,7 @@
 			const payload: unknown = await response.json();
 			if (!response.ok) {
 				if (fromModal && !refresh && action.type === 'enqueue' && response.status === 422) {
-					formPayloadError = 'Daleel rejected this payload. Use the fields, types, and limits in the buyer’s intake contract.';
+					await rejectJobBody('Daleel rejected this payload. Use the fields, types, and limits in the buyer’s intake contract.');
 					return false;
 				}
 				if (!refresh && response.status === 403) {
@@ -865,9 +874,9 @@
 					formPayloadError = '';
 					let payload: unknown;
 					try { payload = parseJson(formPayload, 'Job body'); }
-					catch { formPayloadError = 'Enter a valid JSON job body.'; return; }
+					catch { await rejectJobBody('Enter a valid JSON job body.'); return; }
 					const issue = modal.route.intakeContract && intakePayloadIssue(modal.route.intakeContract, payload);
-					if (issue) { formPayloadError = issue; return; }
+					if (issue) { await rejectJobBody(issue); return; }
 					action = { type: 'enqueue', routeId: modal.route.id, requestId: formRequestId.trim(), subject: formSubject.trim(), payload };
 					break;
 				}
@@ -879,8 +888,16 @@
 					if (!current?.review || current.review.id !== reviewed.review?.id || !mayStageEndpoint(current, Date.now())) {
 						throw new Error('Check authority and open a fresh review before staging an endpoint.');
 					}
-					const origin = parseSuccessorOrigin(formEndpointOrigin, snapshot?.mode === 'fixture');
-					if (origin === activeOpsSupplierOrigin(current)) throw new Error('This supplier origin is already active.');
+					let origin: string;
+					try {
+						origin = parseSuccessorOrigin(formEndpointOrigin, snapshot?.mode === 'fixture');
+						if (origin === activeOpsSupplierOrigin(current)) throw new Error('This supplier origin is already active.');
+					} catch (failure) {
+						formEndpointError = failure instanceof Error ? failure.message : 'Enter the successor supplier origin.';
+						await tick();
+						endpointOriginField?.focus();
+						return;
+					}
 					action = { type: 'stage-successor-endpoint', routeId: current.id, reviewId: current.review.id,
 						origin, supplierToken, note: formNote.trim() };
 					break;
@@ -1005,7 +1022,7 @@
 		</div>
 	</aside>
 
-	<main class="ops-main" id="ops-main">
+	<main class="ops-main" id="ops-main" tabindex="-1">
 		<div class="ops-top">
 			<div class="ops-breadcrumb">Operations <Icon name="chevron" size={11} /> <strong>{visibleView}</strong></div>
 			<div class="ops-top-tools">
@@ -1373,11 +1390,11 @@
 						{/if}
 						<div class="ops-field">
 							<label for="ops-job-payload">Job body JSON</label>
-							<textarea id="ops-job-payload" class="code-text" bind:value={formPayload} required maxlength="65536" spellcheck={false}
+							<textarea id="ops-job-payload" class="code-text" bind:this={jobPayloadField} bind:value={formPayload} required maxlength="65536" spellcheck={false}
 								placeholder={modal.route.intakeContract ? '{}' : '{"caseId":"1042","message":"Customer requested a replacement"}'}
 								aria-invalid={formPayloadError ? 'true' : undefined} aria-describedby={formPayloadError ? 'ops-payload-error' : undefined}
 								oninput={() => { formPayloadError = ''; }} ></textarea>
-							{#if formPayloadError}<p id="ops-payload-error" class="ops-intake-error" role="alert">{formPayloadError}</p>{/if}
+							{#if formPayloadError}<p id="ops-payload-error" class="ops-field-error" role="alert">{formPayloadError}</p>{/if}
 						</div>
 					{:else if modal.kind === 'intake-contract' && modal.route.intakeContract}
 						<IntakeContractFields contract={modal.route.intakeContract} digest={modal.route.intakeContractDigest} />
@@ -1387,7 +1404,14 @@
 							<div class="ops-kv"><dt>Finalized owner</dt><dd><code>{modal.route.review.owner}</code></dd></div>
 							<div class="ops-kv"><dt>Attached runtime key</dt><dd><code>{modal.route.review.keyHex}</code></dd></div>
 						</dl></div>
-						<div class="ops-field"><label for="ops-successor-origin">Successor HTTPS origin</label><input id="ops-successor-origin" type="url" bind:value={formEndpointOrigin} required maxlength="2048" autocomplete="off" spellcheck={false} placeholder="https://supplier.example.com" aria-describedby="ops-successor-origin-help" /><small id="ops-successor-origin-help">Use an origin on this deployment’s supplier allowlist.{snapshot?.mode === 'fixture' ? ' This fixture also accepts loopback HTTP.' : ''}</small></div>
+						<div class="ops-field">
+							<label for="ops-successor-origin">Successor HTTPS origin</label>
+							<input id="ops-successor-origin" type="url" bind:this={endpointOriginField} bind:value={formEndpointOrigin} required maxlength="2048" autocomplete="off" spellcheck={false}
+								placeholder="https://supplier.example.com" aria-invalid={formEndpointError ? 'true' : undefined} oninput={() => { formEndpointError = ''; }}
+								aria-describedby={formEndpointError ? 'ops-successor-origin-help ops-successor-origin-error' : 'ops-successor-origin-help'} />
+							<small id="ops-successor-origin-help">Use an origin on this deployment’s supplier allowlist.{snapshot?.mode === 'fixture' ? ' This fixture also accepts loopback HTTP.' : ''}</small>
+							{#if formEndpointError}<p id="ops-successor-origin-error" class="ops-field-error" role="alert">{formEndpointError}</p>{/if}
+						</div>
 						<div class="ops-field"><label for="ops-successor-token">Successor access token</label><input id="ops-successor-token" type="password" bind:value={formSecret} required minlength="16" maxlength="256" autocomplete="off" spellcheck={false} aria-describedby="ops-successor-token-help" /><small id="ops-successor-token-help">The console clears this field when you submit.</small></div>
 						<label class="ops-field">Reason<textarea bind:value={formNote} required maxlength="280" placeholder="Why should this supplier endpoint change?" ></textarea></label>
 						{#if !mayStageEndpoint(modal.route)}<p class="ops-endpoint-caution" role="status">Check authority and open a fresh review before staging.</p>{/if}

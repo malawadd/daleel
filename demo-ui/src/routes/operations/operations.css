@@ -236,7 +236,7 @@ button.ops-job-title:hover { color: var(--ops-brand); text-decoration: underline
 .ops-intake-digest code { color: var(--ops-ink); overflow-wrap: anywhere; }
 .ops-intake-details { min-width: 0; }
 .ops-intake-details summary { margin-bottom: .33rem; color: var(--ops-ink); cursor: pointer; font-size: .74rem; font-weight: 810; }
-.ops-intake-error { margin-top: .12rem; color: #814739; font-size: .74rem; line-height: 1.4; }
+.ops-field-error { margin-top: .12rem; color: #814739; font-size: .74rem; line-height: 1.4; overflow-wrap: anywhere; }
 .ops-review-intake { display: grid; gap: .28rem; }
 .ops-mono { color: var(--ops-muted); font: 400 .69rem/1.42 var(--mono); overflow-wrap: anywhere; }
 .ops-busy { margin: .12rem 0 0; color: var(--ops-muted); font-size: .71rem; }
