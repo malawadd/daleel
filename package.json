@@ -30,6 +30,7 @@
     "operations": "node scripts/operations.mjs",
     "operations:console:build": "npm run build && npm --prefix demo-ui run build",
     "operations:console": "npm run operations:console:build && node scripts/operations-console.mjs",
+    "operations:benchmark": "node scripts/operations-benchmark.mjs",
     "operations:verify": "node scripts/operations-verify.mjs",
     "operations:evidence": "node scripts/operations-evidence-verify.mjs",
     "operations:preflight": "node scripts/operations-preflight.mjs",

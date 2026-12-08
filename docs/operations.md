@@ -99,6 +99,19 @@ To leave a supplier, [drain and retire its route](operations-lifecycle.md). Drai
 
 `GET /v1/operations/audit` retrieves the operator's local activity history. Filter by `routeId`, `jobId`, or both. The response lists newest records first and returns a `nextCursor` for older records under the same filters. The default page size is 30 and `limit` may be 1 to 100. Job payloads and subject fields stay out of activity responses. Operator notes are included here for local investigation. For sharing evidence outside the operator console, use the signed, redacted export.
 
+### Queue measurement
+
+Run `npm run build` followed by `npm run operations:benchmark -- --jobs 30000 --routes 4 --samples 100`. The command creates a separate temporary database, loads synthetic tickets with the real storage API, measures the HTTP endpoints on loopback, and removes the temporary test data.
+
+| Local December 8, 2026 run | Median | p95 | Mean response bytes |
+| --- | ---: | ---: | ---: |
+| Legacy fleet snapshot | 7.37 ms | 12.63 ms | 76,754 |
+| Compact snapshot and 30 held jobs on one route | 4.54 ms | 8.47 ms | 19,395 |
+| Same scoped view during concurrent intake | 7.30 ms | 13.41 ms | 19,091 |
+| Concurrent intake acknowledgement | 7.75 ms | 14.70 ms | 81 |
+
+This measures 100 warm loopback requests per scenario on Windows with Node 24.23.0, SQLite 3.54.1, and local WAL storage. The response projections differ because the scoped view requests fewer rows and reports route-wide totals. Network, supplier, and chain latency are outside this benchmark.
+
 ## Recovery and evidence
 
 Use the [paired backup and restore procedure](operations-recovery.md) to keep the queue and authorization ledgers consistent. Restored deployments start with paused supplier routes.
