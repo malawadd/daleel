@@ -3,7 +3,7 @@ import { STANDARD_WEBHOOKS_PATH, listenStandardWebhooks } from '../dist/connecto
 
 async function run(env) {
   const host = env.DALEEL_STANDARD_WEBHOOKS_HOST ?? '127.0.0.1';
-  const port = env.DALEEL_STANDARD_WEBHOOKS_PORT ?? '4415';
+  const port = env.DALEEL_STANDARD_WEBHOOKS_PORT ?? '4419';
   if (!/^\d{1,5}$/.test(port) || Number(port) > 65_535) {
     throw new Error('Set DALEEL_STANDARD_WEBHOOKS_PORT to a valid TCP port.');
   }

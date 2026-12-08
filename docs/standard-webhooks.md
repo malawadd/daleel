@@ -36,7 +36,7 @@ DALEEL_STANDARD_WEBHOOKS_PROFILE=canonical
 DALEEL_STANDARD_WEBHOOKS_EVENT_TYPE=task.ready
 ```
 
-3. Build and start the listener. Its default address is `127.0.0.1:4415`. Use `DALEEL_STANDARD_WEBHOOKS_HOST` and `DALEEL_STANDARD_WEBHOOKS_PORT` to set the bind address and port.
+3. Build and start the listener. Its default address is `127.0.0.1:4419`. Use `DALEEL_STANDARD_WEBHOOKS_HOST` and `DALEEL_STANDARD_WEBHOOKS_PORT` to set the bind address and port.
 
 ```sh
 npm run build

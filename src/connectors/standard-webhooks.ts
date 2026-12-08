@@ -162,7 +162,7 @@ function makeHandler({
 }
 
 export async function listenStandardWebhooks(options: StandardWebhooksOptions): Promise<HttpServer | HttpsServer> {
-  const { host = '127.0.0.1', port = 4415, tls } = options;
+  const { host = '127.0.0.1', port = 4419, tls } = options;
   if (!tls && host !== '127.0.0.1' && host !== '::1') {
     throw new Error('A non-loopback Standard Webhooks listener requires TLS');
   }
