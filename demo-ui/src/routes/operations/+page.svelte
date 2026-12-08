@@ -8,16 +8,18 @@
 	import Icon from './Icon.svelte';
 	import IntakeContractEditor from './IntakeContractEditor.svelte';
 	import IntakeContractFields from './IntakeContractFields.svelte';
+	import SuccessorCanaryCard from './SuccessorCanaryCard.svelte';
 	import SuccessorEndpointReview from './SuccessorEndpointReview.svelte';
 	import './operations.css';
 	import { onMount, tick, untrack } from 'svelte';
 	import {
-		actionPermission, activeOpsSupplierOrigin, defaultOperationsRoute, describeReason, intakePayloadIssue, isCompactSupplierReceipt, isOperationsFleetSummary, isOperationsLiveWorkspace, isOperationsOperatorIdentity,
-		isOpsActionResult, isOpsAuditPage, isOpsIntakeContract, isOpsQueuePage, isOpsSnapshot, jobLabels, MAX_SIGNED_SUPPLIER_RECEIPT_BYTES, operatorRoleLabels,
+		actionPermission, activeOpsSupplierOrigin, canaryAllowsJob, canaryReleaseProblem, canarySelectionLimit, defaultOperationsRoute, describeReason,
+		intakePayloadIssue, isCompactSupplierReceipt, isOperationsFleetSummary, isOperationsLiveWorkspace, isOperationsOperatorIdentity,
+		isOpsActionResult, isOpsAuditPage, isOpsIntakeContract, isOpsJob, isOpsQueuePage, isOpsSnapshot, jobLabels, MAX_SIGNED_SUPPLIER_RECEIPT_BYTES, operatorRoleLabels,
 		observedOwnershipTransfer, parseSuccessorOrigin, readWorkspaceScope, routeLabels, routeState, shortened, successorEndpointStatus, timeText, twoPersonReleaseBlock, workspaceHref,
 		type JobResolution, type OperationsFleetSummary, type OperationsOperatorIdentity, type OperationsView,
 		type OpsAction, type OpsAuditPage, type OpsAuditQuery,
-		type OpsIntakeContract, type OpsJob, type OpsQueuePage, type OpsRoute, type OpsSnapshot, type QueueFilter, type RoutePolicy, type WorkspaceScope
+		type OpsIntakeContract, type OpsJob, type OpsQueuePage, type OpsRoute, type OpsSnapshot, type OpsSuccessorCanary, type QueueFilter, type RoutePolicy, type WorkspaceScope
 	} from '../../lib/operations.js';
 
 	type View = OperationsView;
@@ -62,6 +64,8 @@
 	let jobHistoryHeading = $state<HTMLElement>();
 	let evidenceRouteId = $state('');
 	let liveRefreshFailed = $state(false);
+	let canaryJobBusy = $state(false);
+	let canaryJobError = $state('');
 	let modal = $state<DialogView | null>(null);
 	let dialog = $state<HTMLDialogElement>();
 	let dialogHeading = $state<HTMLHeadingElement>();
@@ -126,6 +130,7 @@
 	let activityDirty = false;
 	let activityRequest: AbortController | undefined;
 	let jobHistoryRequest: AbortController | undefined;
+	let canaryJobRequest: AbortController | undefined;
 	let operatorVersion = 0;
 	let operatorRequest: AbortController | undefined;
 	let receiptFileVersion = 0;
@@ -156,6 +161,13 @@
 	const releaseBlock = $derived(twoPersonReleaseBlock(route, operator?.id));
 	const releaseModalBlock = $derived(modal?.kind === 'release' ? twoPersonReleaseBlock(route, operator?.id) : null);
 	const endpointReleaseHold = $derived(Boolean(route?.pendingSuccessorEndpoint && route.review?.status === 'held'));
+	const successorCanary = $derived(route?.successorCanary);
+	const selectionLimit = $derived(canarySelectionLimit(successorCanary, batchLimit));
+	const canaryReleaseMode = $derived(selectionLimit === 1);
+	const canaryProblem = $derived(canaryReleaseProblem(successorCanary, selected.map((job) => job.id)));
+	const releaseModalCanary = $derived(modal?.kind === 'release' && canarySelectionLimit(modal.route.successorCanary, batchLimit) === 1);
+	const releaseModalCanaryProblem = $derived(modal?.kind === 'release' && route?.id === modal.route.id
+		? canaryManifestProblem(route.successorCanary, modal.route.successorCanary, modal.jobs) : null);
 	const activeApprovalStatus = $derived(modal?.kind === 'approve' ? successorEndpointStatus(modal.route, reviewClock) : null);
 	const approvalExpired = $derived(modal?.kind === 'approve' && !mayReview(modal.route));
 	const visibleJobs = $derived(routeJobs.filter((job) => {
@@ -166,12 +178,17 @@
 	const visibleIds = $derived(new Set(visibleJobs.map((job) => job.id)));
 	const selectedIds = $derived(new Set(selected.map((job) => job.id)));
 	const outsideViewCount = $derived(selected.filter((job) => !visibleIds.has(job.id)).length);
-	const showSelection = $derived(canRelease && !routeRetired);
-	const visibleCandidates = $derived(showSelection ? visibleJobs.filter((job) => eligible(job) && !selectedIds.has(job.id)) : []);
-	const bulkCandidates = $derived(visibleCandidates.slice(0, batchLimit - selected.length));
+	const showSelection = $derived(canRelease && !routeRetired && selectionLimit > 0);
+	const visibleCandidates = $derived(showSelection ? visibleJobs.filter((job) => selectableJob(job) && !selectedIds.has(job.id)) : []);
+	const bulkCandidates = $derived(canaryReleaseMode ? [] : visibleCandidates.slice(0, selectionLimit - selected.length));
 	const summaryCount = $derived(search.trim() ? routeJobs.length : matchingTotal ?? routeJobs.length);
 	const modalJob = $derived(modal?.kind === 'job' || modal?.kind === 'close' ? modal.job : undefined);
-	const selectedModalJob = $derived(modalJob && (routeJobs.find((job) => job.id === modalJob.id) ?? modalJob));
+	const selectedModalJob = $derived.by(() => {
+		if (!modalJob) return undefined;
+		const current = routeJobs.find((job) => job.id === modalJob.id);
+		return current && current.updatedAt > modalJob.updatedAt ? current : modalJob;
+	});
+	const modalIsCanary = $derived(Boolean(selectedModalJob && selectedModalJob.id === successorCanary?.jobId));
 	const displayedActivity = $derived(activityPage?.scope === activityRouteId ? activityPage : undefined);
 	const visibleView = $derived(views.find((item) => item.id === view)?.label ?? 'Delivery queue');
 	const fixtureNext = $derived(snapshot?.fixtureStage === 'original' ? 'Simulate transfer' :
@@ -192,12 +209,21 @@
 	function receiptSource(job: OpsJob): string {
 		if (job.resolution?.receiptId) return 'Operator confirmation';
 		return job.result?.status === 'delivered' && job.result.receiptSource === 'supplier_signature'
-			? 'Verified original supplier signature' : 'Supplier response';
+			? 'Verified supplier signature' : 'Supplier response';
 	}
 
 	function eligible(job: OpsJob): boolean { return job.status === 'queued' || job.status === 'held'; }
+	function selectableJob(job: OpsJob): boolean {
+		return eligible(job) && canaryAllowsJob(successorCanary, job.id);
+	}
+	function canaryManifestProblem(current: OpsSuccessorCanary | undefined, reviewed: OpsSuccessorCanary | undefined, jobs: readonly SelectedJob[]): string | null {
+		if (current?.approvalEventId !== reviewed?.approvalEventId) return 'The approval changed. Close this dialog and review the selection again.';
+		return canaryReleaseProblem(current, jobs.map((job) => job.id));
+	}
 	function chooseRoute(id: string) {
 		if (id === route?.id) return;
+		canaryJobRequest?.abort();
+		canaryJobError = '';
 		routeId = id;
 		selected = [];
 		search = '';
@@ -248,7 +274,7 @@
 		return { id, subject, requestId };
 	}
 	function toggleJob(job: OpsJob, checked: boolean) {
-		if (checked && eligible(job) && !selectedIds.has(job.id) && selected.length < batchLimit) selected = [...selected, identifyJob(job)];
+		if (checked && selectableJob(job) && !selectedIds.has(job.id) && selected.length < selectionLimit) selected = [...selected, identifyJob(job)];
 		else if (!checked) selected = selected.filter((entry) => entry.id !== job.id);
 	}
 	async function addVisibleJobs() {
@@ -262,9 +288,51 @@
 		(selectionSummary ?? queueHeading)?.focus({ preventScroll: true });
 	}
 	function reviewRelease(item: OpsRoute, trigger: HTMLElement) {
-		if (twoPersonReleaseBlock(item, operator?.id) || (item.pendingSuccessorEndpoint && item.review?.status === 'held')) return;
+		if (twoPersonReleaseBlock(item, operator?.id) || (item.pendingSuccessorEndpoint && item.review?.status === 'held') || canaryProblem) return;
 		releaseTrigger = trigger;
 		void openModal({ kind: 'release', route: item, jobs: selected.map((job) => ({ ...job, outsideView: !visibleIds.has(job.id) })) });
+	}
+
+	async function openCanaryJob(item: OpsRoute, retry: boolean) {
+		const canary = item.successorCanary;
+		const jobId = canary?.jobId;
+		if (!canary || !jobId || busy || modal || canaryJobRequest) return;
+		const controller = new AbortController();
+		canaryJobRequest = controller;
+		canaryJobBusy = true;
+		canaryJobError = '';
+		const current = () => !controller.signal.aborted && view === 'queue' && route?.id === item.id &&
+			successorCanary?.approvalEventId === canary.approvalEventId && successorCanary.phase === canary.phase && successorCanary.jobId === jobId;
+		try {
+			const knownStatus = canary.phase === 'retry_pre_send' ? 'held' : canary.phase === 'awaiting_receipt' ? 'uncertain' :
+				canary.phase === 'verified' ? 'delivered' : canary.phase === 'dispatching' ? 'dispatching' : undefined;
+			let job = routeJobs.find((entry) => entry.id === jobId && entry.status === knownStatus);
+			if (!job) {
+				const params = new URLSearchParams({ routeId: item.id, jobId });
+				const response = await fetch(`/api/operations/job?${params}`, {
+					cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)])
+				});
+				if (!response.ok) throw await responseError(response, 'Daleel could not load the canary job.');
+				const result: unknown = await response.json();
+				if (!isOpsJob(result) || result.id !== jobId || result.routeId !== item.id) throw new Error('Daleel returned an invalid canary job.');
+				job = result;
+			}
+			if (!current() || busy || modal) return;
+			if (retry && job.status === 'held' && canRelease && !releaseBlock && !endpointReleaseHold && !route?.paused) {
+				selected = [identifyJob(job)];
+				await tick();
+				selectionSummary?.focus({ preventScroll: true });
+				return;
+			}
+			await openModal({ kind: 'job', job });
+		} catch (failure) {
+			if (current()) canaryJobError = failure instanceof Error ? failure.message : 'Daleel could not load the canary job.';
+		} finally {
+			if (canaryJobRequest === controller) {
+				canaryJobRequest = undefined;
+				canaryJobBusy = false;
+			}
+		}
 	}
 
 	function reviewLifecycle(kind: 'drain-route' | 'retire-route', item: OpsRoute, trigger: HTMLElement) {
@@ -325,6 +393,13 @@
 	}
 
 	function replaceSnapshot(value: OpsSnapshot) {
+		const current = value.routes.find((item) => item.id === route?.id)?.successorCanary;
+		if (current && selected.length) {
+			const safe = selected.filter((job) => canaryAllowsJob(current, job.id));
+			if (safe.length > canarySelectionLimit(current, batchLimit)) selected = [];
+			else if (safe.length !== selected.length) selected = safe;
+		}
+		if (current?.approvalEventId !== successorCanary?.approvalEventId || current?.phase !== successorCanary?.phase) canaryJobError = '';
 		override = value;
 		liveRefreshFailed = false;
 	}
@@ -602,6 +677,7 @@
 			fleetRequest?.abort();
 			activityRequest?.abort();
 			jobHistoryRequest?.abort();
+			canaryJobRequest?.abort();
 			operatorRequest?.abort();
 		};
 	});
@@ -682,8 +758,13 @@
 			const destination = snapshot?.routes.find((item) => item.id === action.routeId);
 			const blocked = twoPersonReleaseBlock(destination, operator?.id);
 			const waitingForEndpoint = destination?.pendingSuccessorEndpoint && destination.review?.status === 'held';
-			if (blocked || waitingForEndpoint) {
-				const message = blocked ? releaseBlockText(blocked) : 'Review and approve the successor endpoint before releasing jobs.';
+			const reviewed = modal?.kind === 'release' ? modal.route.successorCanary : undefined;
+			const canary = destination?.successorCanary;
+			const canaryIssue = fromModal && canary?.approvalEventId !== reviewed?.approvalEventId
+				? 'The approval changed. Close this dialog and review the selection again.' : canaryReleaseProblem(canary, action.jobIds);
+			const message = blocked ? releaseBlockText(blocked) : waitingForEndpoint
+				? 'Review and approve the successor endpoint before releasing jobs.' : canaryIssue;
+			if (message) {
 				if (fromModal) modalError = message;
 				else error = message;
 				return false;
@@ -732,7 +813,11 @@
 				fleetDirty = true;
 				notice = payload.message;
 				if (action.type === 'connect') chooseRoute(action.policy.routeId);
-				if (action.type === 'release') selected = selected.filter((job) => !action.jobIds.includes(job.id));
+				if (action.type === 'release') {
+					const canary = payload.snapshot.routes.find((item) => item.id === action.routeId)?.successorCanary;
+					const retryJobId = canary?.phase === 'retry_pre_send' ? canary.jobId : undefined;
+					selected = selected.filter((job) => !action.jobIds.includes(job.id) || job.id === retryJobId);
+				}
 				if (action.type === 'resolve') selected = selected.filter((job) => job.id !== action.jobId);
 				if (action.type === 'retire-route' && action.routeId === previousRoute) selected = [];
 			} else {
@@ -1000,7 +1085,7 @@
 					<div class="ops-alert" class:is-hold={status !== 'ready' || releaseBlock === 'named-review'}>
 						<div class="ops-alert-copy">
 							<Icon name={status === 'ready' && releaseBlock !== 'named-review' ? 'shield' : 'review'} size={21} />
-							<div><strong>{releaseBlock === 'named-review' ? 'Named review required' : status === 'ready' ? (releaseBlock === 'different-operator' ? 'Supplier binding is verified' : 'Dispatch is authorized') : status === 'paused' ? 'Dispatch paused' : 'Dispatch on hold'}</strong>
+								<div><strong>{releaseBlock === 'named-review' ? 'Named review required' : status === 'ready' ? (releaseBlock === 'different-operator' || (successorCanary && successorCanary.phase !== 'verified') ? 'Supplier binding is verified' : 'Dispatch is authorized') : status === 'paused' ? 'Dispatch paused' : 'Dispatch on hold'}</strong>
 								{#if releaseBlock === 'named-review'}<p id="ops-two-person-hold">{releaseBlockText(releaseBlock)}</p>{:else}<p>{alertLine(route)}</p>{/if}
 								{#if status === 'held' && route.review?.reason === 'CHAIN_HISTORY_CATCHING_UP' && route.review.history}
 									<p>Verified through block <strong class="ops-history-height">#{route.review.history.checkpoint.height}</strong> of <strong class="ops-history-height">#{route.review.history.target.height}</strong>.</p>
@@ -1024,10 +1109,10 @@
 						<section class="ops-panel" aria-labelledby="queued-title" aria-busy={queueBusy}>
 							<div class="ops-panel-head">
 								<div><h2 id="queued-title" bind:this={queueHeading} tabindex="-1">Jobs on {route.name}</h2><p>{route.policy.action} · Agent {route.policy.tokenId}</p></div>
-								{#if canRelease}<button class="ops-button" class:primary={selected.length > 0 && !route.paused && !routeRetired && !releaseBlock && !endpointReleaseHold} type="button"
-									disabled={busy !== null || queueBusy || selected.length === 0 || route.paused || routeRetired || Boolean(releaseBlock) || endpointReleaseHold}
-									aria-describedby={releaseBlock && !routeRetired ? 'ops-two-person-hold' : endpointReleaseHold && !routeRetired ? 'ops-endpoint-release-hold' : undefined} onclick={(event) => reviewRelease(route, event.currentTarget)}>
-									Release selected{selected.length > 0 ? ` (${selected.length})` : ''} <Icon name="arrow" size={14} />
+								{#if canRelease}<button class="ops-button" class:primary={selected.length > 0 && !route.paused && !routeRetired && !releaseBlock && !endpointReleaseHold && !canaryProblem} type="button"
+									disabled={busy !== null || queueBusy || selected.length === 0 || route.paused || routeRetired || Boolean(releaseBlock) || endpointReleaseHold || Boolean(canaryProblem)}
+									aria-describedby={releaseBlock && !routeRetired ? 'ops-two-person-hold' : endpointReleaseHold && !routeRetired ? 'ops-endpoint-release-hold' : successorCanary && successorCanary.phase !== 'verified' ? 'ops-canary-status' : undefined} onclick={(event) => reviewRelease(route, event.currentTarget)}>
+									{canaryReleaseMode ? 'Review canary release' : `Release selected${selected.length > 0 ? ` (${selected.length})` : ''}`} <Icon name="arrow" size={14} />
 								</button>{/if}
 							</div>
 							{#if releaseBlock === 'different-operator' && !routeRetired}
@@ -1035,6 +1120,10 @@
 							{/if}
 							{#if endpointReleaseHold && !releaseBlock && !routeRetired}
 								<p id="ops-endpoint-release-hold" class="ops-release-restriction" role="status">Jobs stay queued while the proposed supplier endpoint awaits handover approval.</p>
+							{/if}
+							{#if successorCanary}
+								<SuccessorCanaryCard canary={successorCanary} canRetry={canRelease && !releaseBlock && !endpointReleaseHold && !route.paused}
+									{canReconcile} busy={canaryJobBusy || busy !== null} error={canaryJobError} openJob={(retry) => openCanaryJob(route, retry)} />
 							{/if}
 							<div class="ops-filters">
 								<div class="ops-filter-tabs" aria-label="Filter jobs by status">
@@ -1048,7 +1137,7 @@
 							{#if showSelection && (visibleCandidates.length || selected.length)}
 								<div class="ops-selection-bar" role="group" aria-label="Release selection">
 									<p class="ops-count" bind:this={selectionSummary} tabindex="-1" aria-live="polite">
-										{selected.length} of {batchLimit} selected on this route{outsideViewCount ? ` · ${outsideViewCount} outside this view` : ''}
+										{selected.length} of {selectionLimit} {canaryReleaseMode ? 'canary job selected' : 'selected on this route'}{outsideViewCount ? ` · ${outsideViewCount} outside this view` : ''}
 									</p>
 									<div class="ops-inline">
 										{#if bulkCandidates.length}
@@ -1071,8 +1160,8 @@
 											{#each visibleJobs as job (job.id)}
 												{@const receipt = rowReceipt(job)}
 												<tr data-selected={selectedIds.has(job.id)}>
-													{#if showSelection}<td><input type="checkbox" aria-label={`Select ${job.subject}, request ID ${job.requestId}`} disabled={!eligible(job) || busy !== null || queueBusy || (selected.length >= batchLimit && !selectedIds.has(job.id))} checked={selectedIds.has(job.id)} onchange={(event) => toggleJob(job, event.currentTarget.checked)} /></td>{/if}
-													<td><button class="ops-job-title" type="button" onclick={() => openModal({ kind: 'job', job })}>{job.subject}</button><span class="ops-job-sub">{job.requestId}</span></td>
+													{#if showSelection}<td><input type="checkbox" aria-label={`Select ${job.subject}, request ID ${job.requestId}`} disabled={!selectableJob(job) || busy !== null || queueBusy || (selected.length >= selectionLimit && !selectedIds.has(job.id))} checked={selectedIds.has(job.id)} onchange={(event) => toggleJob(job, event.currentTarget.checked)} /></td>{/if}
+													<td><button class="ops-job-title" type="button" onclick={() => openModal({ kind: 'job', job })}>{job.subject}</button><span class="ops-job-sub">{job.requestId}{#if job.id === successorCanary?.jobId} · Canary{/if}</span></td>
 													<td><span class="ops-chip {job.status}"><i aria-hidden="true"></i>{jobLabels[job.status]}</span></td>
 													<td class="ops-optional-col"><time class="ops-time" datetime={new Date(job.updatedAt).toISOString()}>{timeText(job.updatedAt)}</time></td>
 													<td class="ops-optional-col">{#if receipt}<code title={receipt}>{shortened(receipt, 8, 4)}</code><span class="ops-receipt-source">{receiptSource(job)}</span>{:else}<span aria-label="No receipt">—</span>{/if}</td>
@@ -1252,7 +1341,7 @@
 			<form onsubmit={submitModal}>
 				<header class="ops-dialog-head">
 					<div>
-					<h2 id="ops-dialog-heading" bind:this={dialogHeading} tabindex="-1">{modal.kind === 'pause' && modal.route.paused ? 'Resume route' : dialogTitles[modal.kind]}</h2>
+					<h2 id="ops-dialog-heading" bind:this={dialogHeading} tabindex="-1">{modal.kind === 'pause' && modal.route.paused ? 'Resume route' : releaseModalCanary ? 'Review canary release' : dialogTitles[modal.kind]}</h2>
 						{#if modal.kind === 'connect'}<p>Use the connection policy and token shared by the supplier.</p>
 						{:else if modal.kind === 'enqueue'}<p>Queue a job for {modal.route.name}. The body is encrypted in local storage.</p>
 						{:else if modal.kind === 'intake-contract'}<p>{modal.route.name}. The contract is fixed to this route ID.</p>
@@ -1260,7 +1349,7 @@
 						{:else if modal.kind === 'approve'}<p>Compare the approved and observed operator before changing this route.</p>
 						{:else if modal.kind === 'stage-successor-endpoint'}<p>Job payloads stay in the customer queue until release. Approval verifies that the proposed endpoint controls the attached runtime key.</p>
 						{:else if modal.kind === 'cancel-successor-endpoint'}<p>Discard the proposed endpoint for {modal.route.name} and record your reason.</p>
-						{:else if modal.kind === 'release'}<p>Daleel rechecks authority before sending each selected job.</p>
+						{:else if modal.kind === 'release'}<p>{releaseModalCanary ? 'Daleel rechecks authority and sends only this job. More jobs require its verified signed receipt.' : 'Daleel rechecks authority before sending each selected job.'}</p>
 						{:else if modal.kind === 'drain-route'}<p>{modal.route.name} will permanently stop accepting new jobs from the console and integrations. Existing jobs can still be released, closed, or reconciled.</p>
 						{:else if modal.kind === 'retire-route'}<p>Daleel will remove the stored token for {modal.route.name}. Receipts, audit history, and any signed handover evidence remain available.</p>
 						{:else if modal.kind === 'pause'}<p>{modal.route.name}. This action is recorded in the audit trail.</p>
@@ -1351,6 +1440,7 @@
 							{#if modal.route.twoPersonRelease?.approverId}<div class="ops-kv"><dt>Approving operator</dt><dd>{modal.route.twoPersonRelease.approverId}</dd></div>{/if}
 						</dl></div>
 						{#if releaseModalBlock}<p class="ops-release-restriction" role="alert">{releaseBlockText(releaseModalBlock)}</p>{/if}
+						{#if releaseModalCanaryProblem}<p class="ops-release-restriction" role="alert">{releaseModalCanaryProblem}</p>{/if}
 						<ol class="ops-release-list" aria-label="Jobs in this release">
 							{#each modal.jobs as job (job.id)}
 								<li>
@@ -1364,6 +1454,7 @@
 							<div class="ops-kv"><dt>Job</dt><dd>{selectedModalJob.subject}</dd></div>
 							<div class="ops-kv"><dt>Request ID</dt><dd><code>{selectedModalJob.requestId}</code></dd></div>
 						</dl></div>
+						{#if modalIsCanary && successorCanary?.phase === 'retry_pre_send'}<p class="ops-endpoint-caution" role="status">Closing this canary keeps wider release blocked for this approval.</p>{/if}
 						<label class="ops-field">Closure reason<textarea bind:this={closeReason} bind:value={formNote} required maxlength="280" placeholder="Why should this request be closed?" ></textarea></label>
 						<label class="ops-confirm"><input type="checkbox" bind:checked={formConfirm} required /> I confirm this job should close without sending it to the supplier.</label>
 					{:else if modal.kind === 'job' && selectedModalJob}
@@ -1394,11 +1485,12 @@
 										<label for="ops-receipt-file">Supplier receipt file</label>
 										<input id="ops-receipt-file" type="file" accept=".jws,.txt,text/plain,application/jose" aria-invalid={displayedReceiptError ? 'true' : undefined}
 											aria-describedby={displayedReceiptError ? 'ops-receipt-hint ops-receipt-error' : 'ops-receipt-hint'} onchange={(event) => readReceiptFile(event.currentTarget)} />
-										<small id="ops-receipt-hint">Choose a .jws or .txt file from the original supplier, up to 8 KiB. Daleel verifies it against the original send.</small>
+										<small id="ops-receipt-hint">{modalIsCanary && successorCanary?.phase === 'awaiting_receipt' ? 'Choose the signed .jws or .txt receipt for this canary, up to 8 KiB. Verification lets operators release more jobs separately.' : 'Choose a .jws or .txt file from the original supplier, up to 8 KiB. Daleel verifies it against the original send.'}</small>
 									</div>
 									{#if receiptReading || signedReceipt}<p class="ops-receipt-read" role="status">{receiptReading ? 'Reading receipt…' : 'Receipt ready to verify.'}</p>{/if}
 									{#if displayedReceiptError}<p class="ops-receipt-error" id="ops-receipt-error" role="alert">{displayedReceiptError}</p>{/if}
 								{:else}
+									{#if modalIsCanary && successorCanary?.phase === 'awaiting_receipt'}<p class="ops-endpoint-caution" role="status">Recording a manual outcome keeps wider release blocked for this approval.</p>{/if}
 									<div class="ops-select"><label for="ops-outcome">Verified outcome</label><select id="ops-outcome" bind:value={formResolution}><option value="completed">Supplier confirmed delivery</option><option value="closed">Close after investigation</option></select></div>
 									{#if formResolution === 'completed'}<label class="ops-field">Supplier-provided receipt ID<input type="text" bind:value={formReceipt} required maxlength="128" spellcheck={false} /></label>{/if}
 									<label class="ops-field">Resolution note<textarea bind:value={formNote} maxlength="280" required ></textarea></label>
@@ -1429,10 +1521,10 @@
 					{:else if showSubmit}
 						<button class="ops-button" class:primary={modal.kind !== 'close' && modal.kind !== 'retire-route' && modal.kind !== 'cancel-successor-endpoint'} class:o-warning={modal.kind === 'close' || modal.kind === 'retire-route' || modal.kind === 'cancel-successor-endpoint'} type="submit"
 							disabled={busy !== null || ((modal.kind === 'approve' || modal.kind === 'close' || modal.kind === 'retire-route' || (modal.kind === 'job' && !signedReconciliation)) && !formConfirm) ||
-								((modal.kind === 'close' || modal.kind === 'drain-route' || modal.kind === 'retire-route') && !formNote.trim()) || (signedReconciliation && (!signedReceipt || receiptReading)) || Boolean(releaseModalBlock) ||
+								((modal.kind === 'close' || modal.kind === 'drain-route' || modal.kind === 'retire-route') && !formNote.trim()) || (signedReconciliation && (!signedReceipt || receiptReading)) || Boolean(releaseModalBlock) || Boolean(releaseModalCanaryProblem) ||
 								(modal.kind === 'approve' && (approvalExpired || activeApprovalStatus === 'expired' || activeApprovalStatus === 'stale')) ||
 								(modal.kind === 'stage-successor-endpoint' && !mayStageEndpoint(modal.route)) || (modal.kind === 'release' && endpointReleaseHold)}>
-						{busy === 'reconcile' ? 'Verifying receipt…' : busy === 'approve' ? 'Verifying supplier…' : busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? `Release ${modal.jobs.length} ${modal.jobs.length === 1 ? 'job' : 'jobs'}` : modal.kind === 'stage-successor-endpoint' ? 'Stage endpoint' : modal.kind === 'cancel-successor-endpoint' ? 'Discard endpoint' : modal.kind === 'drain-route' ? 'Start draining' : modal.kind === 'retire-route' ? 'Retire this route' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close job' : signedReconciliation ? 'Verify signed receipt' : 'Record resolution'}
+						{busy === 'reconcile' ? 'Verifying receipt…' : busy === 'approve' ? 'Verifying supplier…' : busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? (releaseModalCanary ? 'Release canary job' : `Release ${modal.jobs.length} ${modal.jobs.length === 1 ? 'job' : 'jobs'}`) : modal.kind === 'stage-successor-endpoint' ? 'Stage endpoint' : modal.kind === 'cancel-successor-endpoint' ? 'Discard endpoint' : modal.kind === 'drain-route' ? 'Start draining' : modal.kind === 'retire-route' ? 'Retire this route' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close job' : signedReconciliation ? 'Verify signed receipt' : 'Record resolution'}
 						</button>
 					{/if}
 				</footer>

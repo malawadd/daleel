@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
-	isJobStatus, isOperationsFleetSummary, isOperationsOperatorIdentity, isOpsActionResult, isOpsAuditPage, isOpsEvidenceEnvelope, isOpsQueuePage, isOpsSnapshot,
-	type OperationsFleetSummary, type OperationsOperatorIdentity, type OpsAction, type OpsActionResult, type OpsAuditPage, type OpsAuditQuery,
+	isJobStatus, isOperationsFleetSummary, isOperationsOperatorIdentity, isOpsActionResult, isOpsAuditPage, isOpsEvidenceEnvelope, isOpsJob, isOpsQueuePage, isOpsSnapshot,
+	type OperationsFleetSummary, type OperationsOperatorIdentity, type OpsAction, type OpsActionResult, type OpsAuditPage, type OpsAuditQuery, type OpsJob,
 	type OpsQueuePage, type OpsQueueQuery, type OpsSnapshot, type SignedHandoverEvidence
 } from '../operations.js';
 
@@ -38,7 +38,7 @@ async function operationsToken(): Promise<string> {
 	return 'daleel-operations-local-fixture';
 }
 
-type OperationsPath = 'snapshot' | 'action' | 'queue' | 'audit' | 'evidence' | 'fleet' | 'operator';
+type OperationsPath = 'snapshot' | 'action' | 'queue' | 'job' | 'audit' | 'evidence' | 'fleet' | 'operator';
 
 function bridgeUrl(path: OperationsPath, query: URLSearchParams): URL {
 	const url = new URL(process.env.DALEEL_OPERATIONS_URL || 'http://127.0.0.1:4410');
@@ -175,6 +175,23 @@ export function readEvidenceQuery(query: URLSearchParams): EvidenceQuery {
 
 function isContextId(value: string): boolean {
 	return /^[\x21-\x7e]{1,256}$/.test(value);
+}
+
+type JobQuery = { routeId: string; jobId: string };
+
+export function readJobQuery(query: URLSearchParams): JobQuery {
+	const routeId = query.get('routeId');
+	const jobId = query.get('jobId');
+	if ([...query.keys()].length !== 2 || routeId === null || jobId === null || !isContextId(routeId) || !isContextId(jobId)) {
+		throw new OperationsBridgeError(400, 'Select one job and its supplier route.');
+	}
+	return { routeId, jobId };
+}
+
+export async function readOperationsJob(query: JobQuery, bearer?: string): Promise<OpsJob> {
+	const job = await request('job', new URLSearchParams(query), bearer);
+	if (!isOpsJob(job) || job.id !== query.jobId || job.routeId !== query.routeId) throw new Error('The operations bridge returned an invalid job.');
+	return job;
 }
 
 export async function readOperationsAudit({ routeId, jobId, limit, cursor }: OpsAuditQuery, bearer?: string): Promise<OpsAuditPage> {

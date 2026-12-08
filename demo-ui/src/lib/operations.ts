@@ -1,4 +1,4 @@
-import type { JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsJob, OpsQueuePage, OpsRoute, OpsSnapshot, OpsSuccessorEndpoint } from '../../../src/operations/types.js';
+import type { JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsJob, OpsQueuePage, OpsRoute, OpsSnapshot, OpsSuccessorCanary, OpsSuccessorEndpoint } from '../../../src/operations/types.js';
 import type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
 import type { OpsIntakeContract, OpsIntakeField } from '../../../src/operations/intake-contract.js';
 import type { OperationsOperatorIdentity, OperationsPermission } from '../../../src/operations/operators.js';
@@ -6,7 +6,7 @@ import { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES } from '../../../src/types.js';
 
 export type {
 	FixtureStage, JobResolution, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsAuditQuery,
-	OpsJob, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSnapshot, OpsSuccessorEndpoint
+	OpsJob, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSnapshot, OpsSuccessorCanary, OpsSuccessorEndpoint
 } from '../../../src/operations/types.js';
 export type { RoutePolicy } from '../../../src/policy.js';
 export type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
@@ -62,7 +62,7 @@ export function workspaceHref({ view, routeId, filter }: WorkspaceScope): string
 	return search ? `/operations?${search}` : '/operations';
 }
 
-function isOpsJob(value: unknown): value is OpsJob {
+export function isOpsJob(value: unknown): value is OpsJob {
 	return record(value) && typeof value.id === 'string' && typeof value.routeId === 'string' &&
 		typeof value.subject === 'string' && typeof value.requestId === 'string' && isJobStatus(value.status) &&
 		typeof value.updatedAt === 'number' && Number.isFinite(value.updatedAt);
@@ -166,6 +166,14 @@ function isSuccessorEndpoint(value: unknown): value is OpsSuccessorEndpoint {
 		typeof value.owner === 'string' && typeof value.keyHex === 'string' && typeof value.custodyEpoch === 'string' && typeof value.bindingRevision === 'string';
 }
 
+const canaryJobPhases = ['dispatching', 'retry_pre_send', 'awaiting_receipt', 'verified', 'blocked'] as const;
+
+function isSuccessorCanary(value: unknown): value is OpsSuccessorCanary {
+	if (!record(value) || typeof value.approvalEventId !== 'number' || !Number.isSafeInteger(value.approvalEventId) || value.approvalEventId < 1) return false;
+	if (value.phase === 'awaiting_selection') return value.jobId === undefined;
+	return canaryJobPhases.some((phase) => phase === value.phase) && typeof value.jobId === 'string' && value.jobId.length > 0;
+}
+
 export function actionPermission(action: OpsAction): OperationsPermission {
 	return action.type === 'pause' && action.paused === false ? 'resume' : action.type;
 }
@@ -183,6 +191,7 @@ export function isOpsSnapshot(value: unknown): value is OpsSnapshot {
 			typeof item.name === 'string' && typeof item.paused === 'boolean' && record(item.policy) && record(item.policy.enrollment) &&
 			(item.lifecycle === undefined || item.lifecycle === 'active' || item.lifecycle === 'draining' || item.lifecycle === 'retired') &&
 			(item.twoPersonRelease === undefined || isTwoPersonRelease(item.twoPersonRelease)) &&
+			(item.successorCanary === undefined || isSuccessorCanary(item.successorCanary)) &&
 			(item.pendingSuccessorEndpoint === undefined || isSuccessorEndpoint(item.pendingSuccessorEndpoint)) &&
 			(item.intakeContract === undefined ? item.intakeContractDigest === undefined : isOpsIntakeContract(item.intakeContract) && isIntakeContractDigest(item.intakeContractDigest))) &&
 		Array.isArray(value.jobs) && value.jobs.every(isOpsJob) &&
@@ -199,6 +208,24 @@ export function defaultOperationsRoute(routes: readonly OpsRoute[]): OpsRoute | 
 
 export function activeOpsSupplierOrigin(route: OpsRoute): string {
 	return route.policy.reviewedApproval?.origin ?? route.policy.origin;
+}
+
+export function canarySelectionLimit(canary: OpsSuccessorCanary | undefined, batchLimit: number): number {
+	if (!canary || canary.phase === 'verified') return batchLimit;
+	return canary.phase === 'awaiting_selection' || canary.phase === 'retry_pre_send' ? 1 : 0;
+}
+
+export function canaryAllowsJob(canary: OpsSuccessorCanary | undefined, jobId: string): boolean {
+	return !canary || canary.phase === 'verified' || canary.phase === 'awaiting_selection' ||
+		(canary.phase === 'retry_pre_send' && canary.jobId === jobId);
+}
+
+export function canaryReleaseProblem(canary: OpsSuccessorCanary | undefined, jobs: readonly string[]): string | null {
+	if (!canary || canary.phase === 'verified') return null;
+	if (canary.phase === 'dispatching') return 'Wait for the canary delivery to finish.';
+	if (canary.phase === 'awaiting_receipt' || canary.phase === 'blocked') return 'A verified signed canary receipt is required before releasing more jobs.';
+	if (jobs.length === 1 && canaryAllowsJob(canary, jobs[0])) return null;
+	return canary.phase === 'retry_pre_send' ? 'Select the same canary job for retry.' : 'Select one job for the canary delivery.';
 }
 
 export function observedOwnershipTransfer(route: OpsRoute): boolean {

@@ -6,6 +6,8 @@ Set `DALEEL_OPERATIONS_REQUIRE_VERIFIED_CANARY=1` on the Operations backend to r
 2. Select exactly one queued or held job and use the regular release action. Daleel reserves the canary and claims the selected job together. Concurrent releases cannot select another job or send the same job again.
 3. Confirm the signed receipt. A verified receipt for that release allows the operator to submit a separate release for more jobs. Held jobs remain in the buyer's queue until explicitly selected.
 
+The console shows the current canary phase beside the delivery queue. Use **Open canary job** to review the selected attempt or import its signed receipt. The link opens that exact job even when the current queue filter or page excludes it.
+
 An operator can explicitly retry the same canary if Daleel recorded a failure before the send and there is no durable delivery fence. For an uncertain send or unsigned reply, request the archived signed receipt and use the existing [offline import](operations.md#recovery-and-evidence). Import checks the original attempt and never sends the job again. A receipt from a prior approval or a manual completion record cannot satisfy the canary.
 
 If the supplier never issued a signed receipt, keep wider release held. Follow the [pilot fallback](pilot.md#stop-or-exit-the-pilot) to continue eligible work in the staffed helpdesk. Confirm the uncertain job's downstream outcome before reassigning work. An approval that remains current keeps its selected job even if the operator closes it or manually records completion. Later approval still requires the regular fresh authority review and starts with a fresh canary. Pause, resume, restart, and repeated release requests do not reset a selection.

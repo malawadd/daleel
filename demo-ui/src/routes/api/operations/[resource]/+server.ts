@@ -1,8 +1,8 @@
 import { json } from '@sveltejs/kit';
 import { evidenceFilename, type OperationsLiveWorkspace } from '../../../../lib/operations.js';
 import {
-	isOperationsReadAllowed, OperationsBridgeError, readAuditQuery, readEvidenceQuery, readLiveWorkspaceQuery,
-	readOperations, readOperationsAudit, readOperationsEvidence, readOperationsFleet, readOperationsOperator, readOperationsQueue, readQueueQuery
+	isOperationsReadAllowed, OperationsBridgeError, readAuditQuery, readEvidenceQuery, readJobQuery, readLiveWorkspaceQuery,
+	readOperations, readOperationsAudit, readOperationsEvidence, readOperationsFleet, readOperationsJob, readOperationsOperator, readOperationsQueue, readQueueQuery
 } from '../../../../lib/server/operations-bridge.js';
 import type { RequestHandler } from './$types';
 
@@ -28,6 +28,9 @@ export const GET: RequestHandler = async ({ params, url, request, getClientAddre
 		}
 		if (params.resource === 'queue') {
 			return json(await readOperationsQueue(readQueueQuery(url.searchParams), bearer), { headers: noCache });
+		}
+		if (params.resource === 'job') {
+			return json(await readOperationsJob(readJobQuery(url.searchParams), bearer), { headers: noCache });
 		}
 		if (params.resource === 'audit') {
 			return json(await readOperationsAudit(readAuditQuery(url.searchParams), bearer), { headers: noCache });
