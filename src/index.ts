@@ -7,6 +7,8 @@ export { createSupplierHandler, MemorySupplierStore, SqliteSupplierStore } from 
 export type { SupplierDeliveryAttempt, SupplierHandlerOptions, SupplierReceiptStore, SupplierRequest, SupplierStore } from './supplier.js';
 export { createRegistrySupplierAuthority } from './supplier-authority.js';
 export type { RegistrySupplierAuthorityOptions } from './supplier-authority.js';
+export { createLoopbackSupplierWorker } from './supplier-worker.js';
+export type { LoopbackSupplierWorkerOptions } from './supplier-worker.js';
 export { issueSupplierReceipt, verifySupplierReceipt } from './receipts.js';
 export type { SupplierReceipt } from './receipts.js';
 export { reconcileSupplierReceipt, SupplierReceiptReconciliationError } from './reconciliation.js';

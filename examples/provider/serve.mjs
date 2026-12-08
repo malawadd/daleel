@@ -5,7 +5,7 @@ import { createServer } from 'node:https';
 import { join, resolve } from 'node:path';
 import {
   ConcordiumTestnetReader, SqliteGateStore, SqliteSupplierStore, TESTNET_CHAIN_ID,
-  createRegistrySupplierAuthority, createSupplierHandler,
+  createLoopbackSupplierWorker, createRegistrySupplierAuthority, createSupplierHandler,
 } from '@malawadd/daleel';
 
 function requireSetting(name) {
@@ -15,10 +15,19 @@ function requireSetting(name) {
 
 const policy = JSON.parse(await readFile(requireSetting('DALEEL_ROUTE_POLICY_FILE'), 'utf8'));
 const { successor: _buyerApproval, reviewedApproval: _buyerReview, ...route } = policy;
-const origin = new URL(route.origin);
-if (route.chainId !== TESTNET_CHAIN_ID || origin.protocol !== 'https:') throw new Error('Set a Testnet policy and an HTTPS supplier origin');
+const origin = new URL(process.env.DALEEL_SUPPLIER_PUBLIC_ORIGIN ?? route.origin);
+if (route.chainId !== TESTNET_CHAIN_ID || origin.protocol !== 'https:' || origin.username || origin.password ||
+    origin.pathname !== '/' || origin.search || origin.hash) throw new Error('Set a Testnet policy and a valid HTTPS supplier origin');
+route.origin = origin.origin;
 const tenant = requireSetting('DALEEL_TENANT_ID');
 const accessToken = requireSetting('DALEEL_SUPPLIER_TOKEN');
+const workerToken = requireSetting('DALEEL_SUPPLIER_WORKER_TOKEN');
+if (workerToken === accessToken) throw new Error('Use different buyer-facing and worker tokens');
+const executeJob = createLoopbackSupplierWorker({
+  endpoint: requireSetting('DALEEL_SUPPLIER_WORKER_URL'),
+  workerToken,
+  timeoutMs: Number(process.env.DALEEL_SUPPLIER_WORKER_TIMEOUT_MS ?? 2000),
+});
 const runtime = createPrivateKey({
   key: JSON.parse(await readFile(requireSetting('DALEEL_SUPPLIER_SIGNER_FILE'), 'utf8')), format: 'jwk',
 });
@@ -40,11 +49,7 @@ const authority = createRegistrySupplierAuthority({ chain, store: authorityStore
 const handler = createSupplierHandler({
   origin: route.origin, accessToken, store: receipts, authorize: authority.authorize,
   getSigningKey: () => runtime,
-  async executeJob(context, job) {
-    if (job === null || typeof job !== 'object' || Array.isArray(job)) throw new Error('Expected a ticket object');
-    // Replace this demo handler with the supplier's existing, idempotent tool execution.
-    console.info('Accepted authorized test ticket', context.requestId);
-  },
+  executeJob,
 });
 const server = createServer({ ...tls, requestTimeout: 15_000, headersTimeout: 5000 }, handler);
 const port = Number(process.env.DALEEL_SUPPLIER_PORT ?? (origin.port || 443));

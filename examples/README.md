@@ -70,4 +70,14 @@ A reviewed preapproval can add `successor: { owner, keyHex, expiresAt }` for a s
 
 The supplier runs the proof and delivery handler at the approved HTTPS origin. Both buyers and supplier use the same finalized enrollment checkpoint for that route. Each buyer makes its own decision about the successor. The supplier keeps its account signing credentials separate from the registered runtime key used by the handler.
 
-`node --env-file=.env examples/provider/serve.mjs` starts the sample HTTPS listener. Set the supplier variables in [`.env.example`](../.env.example) and use a certificate for the policy's origin. The sample independently checks the current key, owner, and authority revision before issuing a proof and again before accepting a job. Replace its fictional ticket handler with the supplier's idempotent action. [Wire protocol](../docs/protocol.md)
+`node --env-file=.env examples/provider/serve.mjs` starts the sample HTTPS listener. Set the supplier variables in [`.env.example`](../.env.example) and use a certificate for the approved origin. The sample independently checks the current key, owner, and authority revision before issuing a proof and again before accepting a job. For a new reviewed endpoint, set `DALEEL_SUPPLIER_PUBLIC_ORIGIN` to the new origin and keep the original enrollment in the policy file. [Wire protocol](../docs/protocol.md)
+
+The HTTPS listener forwards authorized work to an existing service on the same host. It reads `DALEEL_SUPPLIER_WORKER_URL` and `DALEEL_SUPPLIER_WORKER_TOKEN` from its settings. Use a different token from `DALEEL_SUPPLIER_TOKEN`. Configure the worker to listen only on loopback and give it just the worker token. Start the included standard-library Python worker with the `classify-ticket` action to rehearse the integration.
+
+```sh
+python examples/provider/worker.py --port 7758 --database .daleel-private/worker.sqlite
+```
+
+The worker accepts `POST /v1/supplier-work` with the bearer token and the JSON fields `tenantId`, `routeId`, `action`, `requestId`, and `job`. Its `Idempotency-Key` is the lowercase SHA-256 of the UTF-8 JSON array `[tenantId, routeId, action, requestId]` without extra spaces. Use it as the unique key for the action's durable write. Return HTTP `204` and echo the same `Idempotency-Key` header after committing the work. Return the same confirmation if a repeated request matches the already committed work. Refuse different content under that key. The Python sample uses one SQLite transaction for the synthetic result and its key.
+
+The listener archives a signed receipt after the worker confirms that exact action. An HTTP `202`, timeout, or mismatched key leaves the buyer's job uncertain. Compare the worker's committed records before any retry or manual resolution. The worker call defaults to a two-second deadline. Keep it within the buyer's delivery timeout. To use an existing JavaScript runtime directly, supply its idempotent action to `createSupplierHandler` as `executeJob`. To call a local service from another Node process, use `createLoopbackSupplierWorker` with that handler. [Signed receipt recovery](../docs/protocol.md#signed-completion-receipts)
