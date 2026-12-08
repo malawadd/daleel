@@ -25,7 +25,7 @@ console.log(job.id, job.status, new Date(job.updatedAt).toISOString());
 
 `enqueue` returns `{ id, status, duplicate }`. Save the ID from this acknowledgement in the originating system. `status` returns `{ id, status, updatedAt }` with the Operations update time in Unix milliseconds. Each request has a deadline that covers response reading. The default is 10 seconds, configurable from 1 to 30,000 milliseconds. Either method also accepts a caller cancellation signal.
 
-The client follows the configured origin only, rejects redirects, and validates bounded JSON responses. Failures surface as `OperationsIntakeClientError` with a fixed `code`, a `status` when an HTTP status is available, and a `retryable` flag for transport deadlines, connection failures, or temporary HTTP errors. Error messages come from the client. It makes one request per call.
+The client follows the configured origin only, rejects redirects, and validates bounded JSON responses. Loopback HTTP intake and the signed helpdesk adapters use direct local connections even when the Node process has an HTTP proxy configured. Failures surface as `OperationsIntakeClientError` with a fixed `code`, a `status` when an HTTP status is available, and a `retryable` flag for transport deadlines, connection failures, or temporary HTTP errors. Error messages come from the client. It makes one request per call.
 
 | Example code | Response |
 | --- | --- |

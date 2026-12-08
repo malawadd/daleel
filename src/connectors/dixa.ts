@@ -3,7 +3,7 @@ import { createServer as createHttpServer, type RequestListener, type Server as 
 import { createServer as createHttpsServer, type Server as HttpsServer, type ServerOptions as HttpsServerOptions } from 'node:https';
 import { HttpInputError, sendHttpError, sendJson } from '../http.js';
 import { isRecord } from '../protocol.js';
-import { intakeEndpoint, parseWebhookJson, readRawJson, singleHeader } from './webhook-intake.js';
+import { intakeEndpoint, parseWebhookJson, postWebhookIntake, readRawJson, singleHeader } from './webhook-intake.js';
 
 export const DIXA_TAG_ADDED_PATH = '/webhooks/dixa/tag-added';
 const tagAdded = 'CONVERSATION_TAG_ADDED';
@@ -59,7 +59,7 @@ function projectEvent(event: unknown, organizationId: string, tag: string, queue
 
 function makeHandler({
   operationsUrl, intakeToken, signingSecret, subscriptionId, organizationId, tag, queueId,
-  now = Date.now, fetch = globalThis.fetch,
+  now = Date.now, fetch,
 }: DixaWebhookOptions): RequestListener {
   const intake = intakeEndpoint(operationsUrl, intakeToken);
   if (typeof signingSecret !== 'string' || !/^(?:[a-f0-9]{2}){16,128}$/i.test(signingSecret)) {
@@ -95,12 +95,8 @@ function makeHandler({
 
       let status: number | undefined;
       try {
-        const accepted = await fetch(intake, {
-          method: 'POST', redirect: 'error',
-          headers: { authorization: `Bearer ${intakeToken}`, 'content-type': 'application/json' },
-          body: JSON.stringify(job),
-          signal: AbortSignal.any([deadline, AbortSignal.timeout(2_500)]),
-        });
+        const signal = AbortSignal.any([deadline, AbortSignal.timeout(2_500)]);
+        const accepted = await postWebhookIntake(intake, intakeToken, JSON.stringify(job), signal, fetch);
         status = accepted.status;
         void accepted.body?.cancel().catch(() => {});
       } catch { /* Return 503 so Dixa can redeliver after a transient outage. */ }

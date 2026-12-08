@@ -3,7 +3,7 @@ import { createServer as createHttpServer, type RequestListener, type Server as 
 import { createServer as createHttpsServer, type Server as HttpsServer, type ServerOptions as HttpsServerOptions } from 'node:https';
 import { HttpInputError, sendHttpError, sendJson } from '../http.js';
 import { hasExactKeys, isRecord } from '../protocol.js';
-import { intakeEndpoint, parseWebhookJson, readRawJson, singleHeader } from './webhook-intake.js';
+import { intakeEndpoint, parseWebhookJson, postWebhookIntake, readRawJson, singleHeader } from './webhook-intake.js';
 
 export const ZENDESK_TICKET_CREATED_PATH = '/webhooks/zendesk/ticket-created';
 export const ZENDESK_TICKET_CREATED_TRIGGER_PATH = '/webhooks/zendesk/trigger/ticket-created';
@@ -80,7 +80,7 @@ function projectTriggerEvent(event: unknown, accountId: string) {
 }
 
 function makeHandler({
-  operationsUrl, intakeToken, signingSecret, accountId, mode = 'native', now = Date.now, fetch = globalThis.fetch,
+  operationsUrl, intakeToken, signingSecret, accountId, mode = 'native', now = Date.now, fetch,
 }: ZendeskWebhookOptions): RequestListener {
   const intake = intakeEndpoint(operationsUrl, intakeToken);
   if (typeof signingSecret !== 'string' || !/^[!-~]{16,256}$/.test(signingSecret)) {
@@ -113,13 +113,7 @@ function makeHandler({
 
       let status: number | undefined;
       try {
-        const accepted = await fetch(intake, {
-          method: 'POST',
-          headers: { authorization: `Bearer ${intakeToken}`, 'content-type': 'application/json' },
-          body: JSON.stringify(job),
-          redirect: 'error',
-          signal: AbortSignal.timeout(3_000),
-        });
+        const accepted = await postWebhookIntake(intake, intakeToken, JSON.stringify(job), AbortSignal.timeout(3_000), fetch);
         status = accepted.status;
         void accepted.body?.cancel().catch(() => {});
       } catch {

@@ -1,6 +1,7 @@
 import { hasExactKeys, isAccessToken, isRecord, MAX_JOB_BYTES } from '../protocol.js';
 import { describeIntakeContract, MAX_OPERATIONS_INTAKE_REQUEST_BYTES } from './intake-contract.js';
 import type { OpsIntakeContractInfo } from './intake-contract.js';
+import { requestOperationsLoopback } from './loopback-http.js';
 import { jobStatuses } from './types.js';
 import type { EnqueueJob, JobStatus, OpsIntakeJobStatus } from './types.js';
 
@@ -189,14 +190,16 @@ export function createOperationsIntakeClient({
     const deadline = AbortSignal.timeout(timeoutMs);
     const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
     try {
-      const response = await fetch(url, {
+      const init = {
         method: body === undefined ? 'GET' : 'POST',
         headers: {
           authorization: `Bearer ${intakeToken}`, accept: 'application/json',
           ...(body !== undefined && { 'content-type': 'application/json' }),
         },
-        body, redirect: 'manual', cache: 'no-store', signal: active,
-      });
+        body, signal: active,
+      } as const;
+      const response = url.protocol === 'http:' ? await requestOperationsLoopback(url, init)
+        : await fetch(url, { ...init, redirect: 'manual', cache: 'no-store' });
       if (response.status >= 300 && response.status < 400) {
         discardBody(response);
         throw new OperationsIntakeClientError('REDIRECT_REJECTED', response.status);

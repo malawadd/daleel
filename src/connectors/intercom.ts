@@ -3,7 +3,7 @@ import { createServer as createHttpServer, type RequestListener, type Server as 
 import { createServer as createHttpsServer, type Server as HttpsServer, type ServerOptions as HttpsServerOptions } from 'node:https';
 import { HttpInputError, sendHttpError, sendJson } from '../http.js';
 import { isRecord } from '../protocol.js';
-import { intakeEndpoint, parseWebhookJson, readRawJson, singleHeader } from './webhook-intake.js';
+import { intakeEndpoint, parseWebhookJson, postWebhookIntake, readRawJson, singleHeader } from './webhook-intake.js';
 
 export const INTERCOM_TICKET_CREATED_PATH = '/webhooks/intercom/ticket-created';
 const ticketCreated = 'ticket.created';
@@ -55,7 +55,7 @@ function projectNotification(event: unknown, appId: string, ticketTypeId: string
 }
 
 function makeHandler({
-  operationsUrl, intakeToken, clientSecret, appId, ticketTypeId, now = Date.now, fetch = globalThis.fetch,
+  operationsUrl, intakeToken, clientSecret, appId, ticketTypeId, now = Date.now, fetch,
 }: IntercomWebhookOptions): RequestListener {
   const intake = intakeEndpoint(operationsUrl, intakeToken);
   if (typeof clientSecret !== 'string' || !/^[!-~]{16,256}$/.test(clientSecret)) {
@@ -80,12 +80,8 @@ function makeHandler({
 
       let status: number | undefined;
       try {
-        const accepted = await fetch(intake, {
-          method: 'POST', redirect: 'error',
-          headers: { authorization: `Bearer ${intakeToken}`, 'content-type': 'application/json' },
-          body: JSON.stringify(job),
-          signal: AbortSignal.any([deadline, AbortSignal.timeout(2_500)]),
-        });
+        const signal = AbortSignal.any([deadline, AbortSignal.timeout(2_500)]);
+        const accepted = await postWebhookIntake(intake, intakeToken, JSON.stringify(job), signal, fetch);
         status = accepted.status;
         void accepted.body?.cancel().catch(() => {});
       } catch { /* A transient local outage requests an Intercom retry. */ }

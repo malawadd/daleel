@@ -1,6 +1,14 @@
 import type { IncomingMessage } from 'node:http';
 import { HttpInputError } from '../http.js';
+import { requestOperationsLoopback } from '../operations/loopback-http.js';
 import { isAccessToken } from '../protocol.js';
+
+export function postWebhookIntake(url: URL, intakeToken: string, body: string, signal: AbortSignal, fetch?: typeof globalThis.fetch): Promise<Response> {
+  const init = {
+    method: 'POST', headers: { authorization: `Bearer ${intakeToken}`, 'content-type': 'application/json' }, body, signal,
+  } as const;
+  return fetch ? fetch(url, { ...init, redirect: 'error' }) : requestOperationsLoopback(url, init);
+}
 
 export function intakeEndpoint(operationsUrl: string, intakeToken: string): URL {
   const operations = new URL(operationsUrl);
