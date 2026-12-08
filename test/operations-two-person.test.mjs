@@ -77,13 +77,15 @@ test('a separate named administrator releases held work after a restart without 
     const original = await enqueue(running, approver.token, 'original-work');
     const { snapshot: originalResult } = expect(await action(running, approver.token, release(original)), 200);
     assert.equal(originalResult.jobs.find(({ id }) => id === original).status, 'delivered');
+    assert.deepEqual(originalResult.routes[0].twoPersonRelease, { approverId: null });
 
     const job = await enqueue(running, approver.token, 'held-work');
     const reviewId = await rebound(running, approver.token);
     await assert.rejects(running.service.act(approval(reviewId), `operator:${approver.id}`), {
       status: 403, code: 'NAMED_HANDOVER_APPROVAL_REQUIRED',
     });
-    expect(await action(running, approver.token, approval(reviewId)), 200);
+    const { snapshot: acceptedApproval } = expect(await action(running, approver.token, approval(reviewId)), 200);
+    assert.deepEqual(acceptedApproval.routes[0].twoPersonRelease, { approverId: approver.id });
     await running.close();
 
     // Rotating the authenticator token does not rotate the stable approval identity.
@@ -137,6 +139,7 @@ test('older shared approvals require a new named review before release and an ap
     expect(await action(running, fixtureOperatorToken, approval(reviewId)), 200);
     const { snapshot } = expect(await action(running, fixtureOperatorToken, release(oldJob)), 200);
     assert.equal(snapshot.jobs.find(({ id }) => id === oldJob).status, 'delivered');
+    assert.equal(Object.hasOwn(snapshot.routes[0], 'twoPersonRelease'), false);
   } finally {
     await running.close();
   }
@@ -153,6 +156,7 @@ test('older shared approvals require a new named review before release and an ap
     expect(await action(running, admin.token, release(job)), 403, 'NAMED_HANDOVER_APPROVAL_REQUIRED');
     const { snapshot } = expect(await action(running, reviewer.token, { type: 'observe', routeId }), 200);
     const held = snapshot.routes[0].review;
+    assert.deepEqual(snapshot.routes[0].twoPersonRelease, { approverId: null });
     assert.equal(held.status, 'held');
     assert.equal(held.reason, 'NAMED_HANDOVER_APPROVAL_REQUIRED');
     expect(await action(running, admin.token, approval(held.id)), 403, 'SECOND_OPERATOR_REQUIRED');

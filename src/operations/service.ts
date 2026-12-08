@@ -83,8 +83,15 @@ export class DaleelOperations {
 
   snapshot(compact = false): OpsSnapshot {
     const { mode, fixture, store } = this.options;
+    const routes = store.listRoutes();
     return {
-      mode, fixtureStage: fixture?.stage(), routes: store.listRoutes(),
+      mode, fixtureStage: fixture?.stage(),
+      routes: this.requiresDistinctSuccessorReleaser ? routes.map((route) => ({
+        ...route,
+        twoPersonRelease: {
+          approverId: route.policy.reviewedApproval ? store.getNamedHandoverApprover(route.id, route.version) ?? null : null,
+        },
+      })) : routes,
       jobs: compact ? [] : store.listJobs(200), audit: store.listAudit(compact ? 25 : 120),
     };
   }

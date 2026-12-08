@@ -237,6 +237,9 @@ button.ops-job-title:hover { color: var(--ops-brand); text-decoration: underline
 .ops-release-list li strong { display: block; }
 .ops-release-list li div > span { display: block; margin-top: .12rem; color: var(--ops-muted); font-size: .69rem; }
 .ops-release-outside { display: inline-block; margin-top: .23rem; padding: .13rem .36rem; border-radius: .26rem; background: #faecd1; color: #754b0a; font-size: .66rem; font-weight: 760; }
+.ops-release-restriction { padding: .52rem .85rem; border-block-start: 1px solid #ead6a9; background: #fff6e5; color: #714b1c; font-size: .74rem; line-height: 1.43; }
+.ops-two-person-review > h3 { margin-bottom: .19rem; color: var(--ops-ink); font-size: .76rem; font-weight: 820; }
+.ops-two-person-review > p + p { margin-top: .15rem; }
 .ops-checkpoint-link { margin-top: .35rem; }
 
 @media (max-width: 68rem) {

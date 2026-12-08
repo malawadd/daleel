@@ -40,6 +40,8 @@ npm run dev
 
 When the bridge uses a [named Operations credential](../docs/operations-operators.md), the console identifies the operator and their role. Operator permissions control which changes are available. Queue, activity, and evidence remain accessible with a read role.
 
+With [two-person handover](../docs/operations-two-person.md) enabled, the queue shows the named approver on the route. A different named operator releases every job under the reviewed approval, including jobs that arrive later. An older approval without a named operator needs a new review.
+
 To run the earlier walkthrough, start `npm run demo` from the repository root and open `/replay`. Its default bridge is `http://127.0.0.1:4401`, and `DALEEL_DEMO_URL` sets a different loopback origin. [Recording and replay instructions](../docs/testnet.md)
 
 ## Check and run the Node build

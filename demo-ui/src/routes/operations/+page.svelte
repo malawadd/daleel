@@ -12,7 +12,7 @@
 	import {
 		actionPermission, defaultOperationsRoute, describeReason, evidenceFilename, intakePayloadIssue, isCompactSupplierReceipt, isOperationsFleetSummary, isOperationsOperatorIdentity,
 		isOpsActionResult, isOpsAuditPage, isOpsIntakeContract, isOpsQueuePage, isOpsSnapshot, jobLabels, MAX_SIGNED_SUPPLIER_RECEIPT_BYTES, operatorRoleLabels,
-		readWorkspaceScope, routeLabels, routeState, shortened, timeText, workspaceHref,
+		readWorkspaceScope, routeLabels, routeState, shortened, timeText, twoPersonReleaseBlock, workspaceHref,
 		type JobResolution, type OperationsFleetSummary, type OperationsOperatorIdentity, type OperationsView,
 		type OpsAction, type OpsAuditPage, type OpsAuditQuery,
 		type OpsIntakeContract, type OpsJob, type OpsQueuePage, type OpsRoute, type OpsSnapshot, type QueueFilter, type RoutePolicy, type WorkspaceScope
@@ -142,6 +142,8 @@
 	const openJobs = $derived(counts ? counts.queued + counts.held + counts.dispatching + counts.uncertain : null);
 	const routeRetired = $derived(route?.lifecycle === 'retired');
 	const routeDraining = $derived(route?.lifecycle === 'draining');
+	const releaseBlock = $derived(twoPersonReleaseBlock(route, operator?.id));
+	const releaseModalBlock = $derived(modal?.kind === 'release' ? twoPersonReleaseBlock(route, operator?.id) : null);
 	const visibleJobs = $derived(routeJobs.filter((job) => {
 		const match = search.trim().toLowerCase();
 		return !match || `${job.subject} ${job.requestId} ${job.resolution?.receiptId ??
@@ -248,6 +250,7 @@
 		(selectionSummary ?? queueHeading)?.focus({ preventScroll: true });
 	}
 	function reviewRelease(item: OpsRoute, trigger: HTMLElement) {
+		if (twoPersonReleaseBlock(item, operator?.id)) return;
 		releaseTrigger = trigger;
 		void openModal({ kind: 'release', route: item, jobs: selected.map((job) => ({ ...job, outsideView: !visibleIds.has(job.id) })) });
 	}
@@ -644,6 +647,15 @@
 			else error = message;
 			return false;
 		}
+		if (action !== 'refresh' && action.type === 'release') {
+			const destination = snapshot?.routes.find((item) => item.id === action.routeId);
+			const blocked = twoPersonReleaseBlock(destination, operator?.id);
+			if (blocked) {
+				if (fromModal) modalError = releaseBlockText(blocked);
+				else error = releaseBlockText(blocked);
+				return false;
+			}
+		}
 		const previousRoute = route?.id;
 		snapshotVersion++;
 		const refresh = action === 'refresh';
@@ -787,6 +799,12 @@
 		return item.policy.reviewedApproval ?? item.policy.enrollment;
 	}
 
+	function releaseBlockText(block: 'named-review' | 'different-operator') {
+		return block === 'named-review'
+			? 'This approval needs a named review. Check authority and approve the binding again before releasing any work.'
+			: 'You approved this binding. A different named operator must release work under this approval.';
+	}
+
 	function mayReview(item: OpsRoute): boolean {
 		const invalid = ['CHAIN_STATE_UNAVAILABLE', 'CHAIN_HISTORY_UNVERIFIED', 'CHAIN_HISTORY_CATCHING_UP', 'ROUTE_UNAVAILABLE', 'CHAIN_STATE_STALE', 'ENROLLMENT_UNVERIFIED'];
 		return Boolean(item.lifecycle !== 'retired' && !liveRefreshFailed && item.review?.keyHex && item.review.status === 'held' &&
@@ -902,10 +920,11 @@
 						</section>
 					{/if}
 					{#if !routeRetired}
-					<div class="ops-alert" class:is-hold={status !== 'ready'}>
+					<div class="ops-alert" class:is-hold={status !== 'ready' || releaseBlock === 'named-review'}>
 						<div class="ops-alert-copy">
-							<Icon name={status === 'ready' ? 'shield' : 'review'} size={21} />
-							<div><strong>{status === 'ready' ? 'Dispatch is authorized' : status === 'paused' ? 'Dispatch paused' : 'Dispatch on hold'}</strong><p>{alertLine(route)}</p>
+							<Icon name={status === 'ready' && releaseBlock !== 'named-review' ? 'shield' : 'review'} size={21} />
+							<div><strong>{releaseBlock === 'named-review' ? 'Named review required' : status === 'ready' ? (releaseBlock === 'different-operator' ? 'Supplier binding is verified' : 'Dispatch is authorized') : status === 'paused' ? 'Dispatch paused' : 'Dispatch on hold'}</strong>
+								{#if releaseBlock === 'named-review'}<p id="ops-two-person-hold">{releaseBlockText(releaseBlock)}</p>{:else}<p>{alertLine(route)}</p>{/if}
 								{#if status === 'held' && route.review?.reason === 'CHAIN_HISTORY_CATCHING_UP' && route.review.history}
 									<p>Verified through block <strong class="ops-history-height">#{route.review.history.checkpoint.height}</strong> of <strong class="ops-history-height">#{route.review.history.target.height}</strong>.</p>
 								{/if}
@@ -927,10 +946,15 @@
 						<section class="ops-panel" aria-labelledby="queued-title" aria-busy={queueBusy}>
 							<div class="ops-panel-head">
 								<div><h2 id="queued-title" bind:this={queueHeading} tabindex="-1">Jobs on {route.name}</h2><p>{route.policy.action} · Agent {route.policy.tokenId}</p></div>
-								{#if canRelease}<button class="ops-button" class:primary={selected.length > 0 && !route.paused && !routeRetired} type="button" disabled={busy !== null || queueBusy || selected.length === 0 || route.paused || routeRetired} onclick={(event) => reviewRelease(route, event.currentTarget)}>
+								{#if canRelease}<button class="ops-button" class:primary={selected.length > 0 && !route.paused && !routeRetired && !releaseBlock} type="button"
+									disabled={busy !== null || queueBusy || selected.length === 0 || route.paused || routeRetired || Boolean(releaseBlock)}
+									aria-describedby={releaseBlock && !routeRetired ? 'ops-two-person-hold' : undefined} onclick={(event) => reviewRelease(route, event.currentTarget)}>
 									Release selected{selected.length > 0 ? ` (${selected.length})` : ''} <Icon name="arrow" size={14} />
 								</button>{/if}
 							</div>
+							{#if releaseBlock === 'different-operator' && !routeRetired}
+								<p id="ops-two-person-hold" class="ops-release-restriction" role="status">{releaseBlockText(releaseBlock)}</p>
+							{/if}
 							<div class="ops-filters">
 								<div class="ops-filter-tabs" aria-label="Filter jobs by status">
 									{#each filters as item (item.id)}
@@ -1001,7 +1025,11 @@
 									<div class="ops-kv"><dt>Authority</dt><dd><span class="ops-chip {status}"><i aria-hidden="true"></i>{routeLabels[status]}</span></dd></div>
 									<div class="ops-kv"><dt>Agent token</dt><dd><code>{route.policy.tokenId}</code></dd></div>
 									<div class="ops-kv"><dt>Last checked</dt><dd>{timeText(route.review?.observedAt)}</dd></div>
+									{#if route.twoPersonRelease && route.policy.reviewedApproval}
+										<div class="ops-kv"><dt>Approving operator</dt><dd>{route.twoPersonRelease.approverId ?? 'Named review required'}</dd></div>
+									{/if}
 								</dl>
+								{#if !routeRetired && route.twoPersonRelease?.approverId}<p class="ops-copy">A different named operator releases every job under this approval.</p>{/if}
 								<div class="ops-inline">
 									{#if route.intakeContract}<button class="ops-button tiny" type="button" onclick={() => openModal({ kind: 'intake-contract', route })}>View intake contract</button>{/if}
 									<button class="ops-button tiny" type="button" onclick={() => openView('routes')}>Manage routes <Icon name="chevron" size={13} /></button>
@@ -1046,6 +1074,7 @@
 									<div class="ops-kv"><dt>Supplier origin</dt><dd><code>{item.policy.origin}</code></dd></div>
 									<div class="ops-kv"><dt>Approved owner</dt><dd><code title={previousOperator(item).owner}>{shortened(previousOperator(item).owner)}</code></dd></div>
 									<div class="ops-kv"><dt>Observed owner</dt><dd><code title={item.review?.owner}>{shortened(item.review?.owner)}</code></dd></div>
+									{#if item.twoPersonRelease && item.policy.reviewedApproval}<div class="ops-kv"><dt>Approving operator</dt><dd>{item.twoPersonRelease.approverId ?? 'Named review required'}</dd></div>{/if}
 									<div class="ops-kv"><dt>Last checked</dt><dd>{timeText(item.review?.observedAt)}</dd></div>
 									<div class="ops-kv"><dt>Buyer intake</dt><dd>{item.intakeContract ? `${item.intakeContract.fields.length} declared ${item.intakeContract.fields.length === 1 ? 'field' : 'fields'}` : 'Any JSON'}</dd></div>
 								</dl>
@@ -1178,6 +1207,13 @@
 							<div><h3>Observed on finalized chain</h3><dl><div class="ops-kv"><dt>Owner</dt><dd><code>{review.owner}</code></dd></div><div class="ops-kv"><dt>Runtime key</dt><dd><code>{review.keyHex ?? 'Detached'}</code></dd></div></dl></div>
 						</div>
 						<div class="ops-item"><dl><div class="ops-kv"><dt>Allowed action</dt><dd><code>{modal.route.policy.action}</code></dd></div><div class="ops-kv"><dt>Finalized checkpoint</dt><dd><code title={review.checkpoint.hash}>#{review.checkpoint.height} · {shortened(review.checkpoint.hash)}</code></dd></div></dl></div>
+						{#if modal.route.twoPersonRelease}
+							<section class="ops-item ops-two-person-review" aria-labelledby="ops-two-person-review-title">
+								<h3 id="ops-two-person-review-title">Two-person handover</h3>
+								{#if modal.route.policy.reviewedApproval}<p class="ops-copy">Previous approving operator <strong>{modal.route.twoPersonRelease.approverId ?? 'No named approver'}</strong></p>{/if}
+								<p class="ops-copy">{operator?.id ? `${operator.id} will be recorded as the approver. ` : ''}A different named operator must release held and new jobs under this approval.</p>
+							</section>
+						{/if}
 						<section class="ops-review-intake" aria-labelledby="ops-review-intake-title">
 							<h3 id="ops-review-intake-title">Buyer intake scope</h3>
 							{#if modal.route.intakeContract}<IntakeContractFields contract={modal.route.intakeContract} digest={review.intakeContractDigest ?? modal.route.intakeContractDigest} />
@@ -1195,7 +1231,9 @@
 							<div class="ops-kv"><dt>Supplier</dt><dd>{modal.route.name}</dd></div>
 							<div class="ops-kv"><dt>Supplier origin</dt><dd><code>{modal.route.policy.origin}</code></dd></div>
 							<div class="ops-kv"><dt>Selected jobs</dt><dd>{modal.jobs.length}</dd></div>
+							{#if modal.route.twoPersonRelease?.approverId}<div class="ops-kv"><dt>Approving operator</dt><dd>{modal.route.twoPersonRelease.approverId}</dd></div>{/if}
 						</dl></div>
+						{#if releaseModalBlock}<p class="ops-release-restriction" role="alert">{releaseBlockText(releaseModalBlock)}</p>{/if}
 						<ol class="ops-release-list" aria-label="Jobs in this release">
 							{#each modal.jobs as job (job.id)}
 								<li>
@@ -1274,7 +1312,7 @@
 					{:else if showSubmit}
 						<button class="ops-button" class:primary={modal.kind !== 'close' && modal.kind !== 'retire-route'} class:o-warning={modal.kind === 'close' || modal.kind === 'retire-route'} type="submit"
 							disabled={busy !== null || ((modal.kind === 'approve' || modal.kind === 'close' || modal.kind === 'retire-route' || (modal.kind === 'job' && !signedReconciliation)) && !formConfirm) ||
-								((modal.kind === 'close' || modal.kind === 'drain-route' || modal.kind === 'retire-route') && !formNote.trim()) || (signedReconciliation && (!signedReceipt || receiptReading))}>
+								((modal.kind === 'close' || modal.kind === 'drain-route' || modal.kind === 'retire-route') && !formNote.trim()) || (signedReconciliation && (!signedReceipt || receiptReading)) || Boolean(releaseModalBlock)}>
 							{busy === 'reconcile' ? 'Verifying receipt…' : busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? `Release ${modal.jobs.length} ${modal.jobs.length === 1 ? 'job' : 'jobs'}` : modal.kind === 'drain-route' ? 'Start draining' : modal.kind === 'retire-route' ? 'Retire this route' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close job' : signedReconciliation ? 'Verify signed receipt' : 'Record resolution'}
 						</button>
 					{/if}

@@ -16,6 +16,7 @@ export { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES };
 
 const actionTypes = ['connect', 'enqueue', 'observe', 'approve', 'release', 'pause', 'drain-route', 'retire-route', 'resolve', 'reconcile', 'fixture-advance'] as const;
 const permissions = [...actionTypes, 'resume'] as const satisfies readonly OperationsPermission[];
+const namedOperatorId = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const statuses = ['queued', 'held', 'dispatching', 'delivered', 'uncertain', 'closed'] as const satisfies readonly JobStatus[];
 export const intakeFieldTypes = ['string', 'number', 'boolean'] as const;
 export const defaultIntakeStringLimit = 256;
@@ -135,9 +136,13 @@ function isIntakeContractDigest(value: unknown): value is string {
 }
 
 export function isOperationsOperatorIdentity(value: unknown): value is OperationsOperatorIdentity {
-	return record(value) && Object.keys(value).length === 3 && typeof value.id === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(value.id) &&
+	return record(value) && Object.keys(value).length === 3 && typeof value.id === 'string' && namedOperatorId.test(value.id) &&
 		(value.role === 'admin' || value.role === 'reviewer' || value.role === 'dispatcher' || value.role === 'observer') &&
 		Array.isArray(value.allowedActions) && value.allowedActions.every((entry) => permissions.some((permission) => entry === permission));
+}
+
+function isTwoPersonRelease(value: unknown): boolean {
+	return record(value) && Object.keys(value).length === 1 && (value.approverId === null || typeof value.approverId === 'string' && namedOperatorId.test(value.approverId));
 }
 
 export function actionPermission(action: OpsAction): OperationsPermission {
@@ -156,6 +161,7 @@ export function isOpsSnapshot(value: unknown): value is OpsSnapshot {
 		Array.isArray(value.routes) && value.routes.every((item) => record(item) && typeof item.id === 'string' &&
 			typeof item.name === 'string' && typeof item.paused === 'boolean' && record(item.policy) && record(item.policy.enrollment) &&
 			(item.lifecycle === undefined || item.lifecycle === 'active' || item.lifecycle === 'draining' || item.lifecycle === 'retired') &&
+			(item.twoPersonRelease === undefined || isTwoPersonRelease(item.twoPersonRelease)) &&
 			(item.intakeContract === undefined ? item.intakeContractDigest === undefined : isOpsIntakeContract(item.intakeContract) && isIntakeContractDigest(item.intakeContractDigest))) &&
 		Array.isArray(value.jobs) && value.jobs.every(isOpsJob) &&
 		Array.isArray(value.audit) && value.audit.every(isOpsAuditEvent);
@@ -167,6 +173,12 @@ export function isOpsActionResult(value: unknown): value is OpsActionResult {
 
 export function defaultOperationsRoute(routes: readonly OpsRoute[]): OpsRoute | undefined {
 	return routes.find((route) => (route.lifecycle ?? 'active') === 'active') ?? routes.find((route) => route.lifecycle === 'draining') ?? routes[0];
+}
+
+export function twoPersonReleaseBlock(route: OpsRoute | undefined, operatorId: string | undefined): 'named-review' | 'different-operator' | null {
+	if (!route?.twoPersonRelease || !route.policy.reviewedApproval) return null;
+	if (!route.twoPersonRelease.approverId) return 'named-review';
+	return route.twoPersonRelease.approverId === operatorId ? 'different-operator' : null;
 }
 
 export function routeState(route: OpsRoute): 'retired' | 'paused' | 'ready' | 'held' | 'unavailable' {
@@ -193,6 +205,8 @@ const reasonLabels: Record<string, string> = {
 	CHAIN_HISTORY_CATCHING_UP: 'Daleel is checking finalized chain history.',
 	ENROLLMENT_UNVERIFIED: 'The enrolled owner and key could not be confirmed.',
 	REVIEW_REQUIRED: 'Review the current operator before releasing any job.',
+	NAMED_HANDOVER_APPROVAL_REQUIRED: 'A named operator must review and approve this supplier binding again.',
+	SECOND_OPERATOR_REQUIRED: 'A different named operator must release work under this approval.',
 	REAUTHORIZATION_REQUIRED: 'Review the current operator before releasing any job.',
 	SUCCESSOR_NOT_APPROVED: 'This route has no approval for the successor.',
 	BINDING_CHANGED: 'The runtime key changed after approval.',

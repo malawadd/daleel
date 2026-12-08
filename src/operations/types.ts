@@ -34,6 +34,8 @@ export interface OpsRoute {
   review?: OpsReview;
   intakeContract?: OpsIntakeContract;
   intakeContractDigest?: string;
+  /** Present on snapshots when reviewed releases require a different named operator. */
+  twoPersonRelease?: { approverId: string | null };
 }
 
 export interface ConnectRoute {
