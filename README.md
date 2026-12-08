@@ -4,9 +4,9 @@ Daleel gives customers control over queued work when a third-party agent changes
 
 On Concordium Testnet agent **2006**, two jobs remained held after transfer and through a restart. After explicit approval, only the selected job went to the successor. On agent **2044**, Daleel recovered a signed receipt from the original supplier after the successor attached its key. The buyer verified the saved delivery without another execution. [Selected release evidence](docs/operations-testnet-evidence.json) · [Historical receipt evidence](docs/operations-historical-receipt-evidence.json)
 
-On agent **2045**, the buyer switched to a different HTTPS listener, verified the old receipt offline, and released only one job through a separate named dispatcher. [Endpoint handover evidence](docs/operations-endpoint-handover-evidence.json) · [Rehearsal steps](docs/operations-successor-endpoint.md#testnet-rehearsal)
+On agent **2045**, the buyer switched to a different HTTPS listener, verified the old receipt offline, and released only one job through a separate named dispatcher. A later rehearsal used the standalone HTTPS runner to deliver to a Python worker and verify its signed supplier receipt. [Endpoint handover evidence](docs/operations-endpoint-handover-evidence.json) · [Python worker evidence](docs/operations-provider-worker-evidence.json)
 
-[Watch the buyer handover walkthrough](https://github.com/malawadd/daleel/releases/download/v0.3.0/Daleel-Buyer-Handover.mp4) · [Original Testnet walkthrough](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
+[Watch the buyer handover walkthrough](https://github.com/malawadd/daleel/releases/latest/download/Daleel-Buyer-Handover.mp4) · [Original Testnet walkthrough](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
 
 ## Run Daleel Operations
 
@@ -47,7 +47,7 @@ Download a versioned tarball and `SHA256SUMS` from GitHub Releases. Verify the c
 
 ```sh
 npm pkg set 'overrides.@concordium/web-sdk.uuid=11.1.1'
-npm install ./malawadd-daleel-0.3.0.tgz
+npm install ./malawadd-daleel-0.4.0.tgz
 ```
 
 The root override keeps the Concordium SDK on a patched transitive UUID release. npm takes overrides from the consuming app's `package.json`. [npm overrides](https://docs.npmjs.com/cli/v11/configuring-npm/package-json#overrides) · [UUID advisory](https://github.com/advisories/GHSA-w5hq-g745-h8pq)
