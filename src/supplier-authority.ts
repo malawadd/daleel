@@ -9,7 +9,7 @@ export interface RegistrySupplierAuthorityOptions {
   chain: ChainReader;
   store: SqliteGateStore;
   /** Supplier-owned route and enrollment. Customer-specific successor permissions are evaluated by each buyer. */
-  route: Omit<RoutePolicy, 'successor'>;
+  route: Omit<RoutePolicy, 'successor' | 'reviewedApproval'>;
   tenantIds: readonly string[];
   maxCheckpointAgeMs?: number;
 }

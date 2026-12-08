@@ -1,0 +1,453 @@
+import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
+import type { ReviewedApproval, RoutePolicy } from '../policy.js';
+import { MAX_JOB_BYTES } from '../protocol.js';
+import type { DispatchResult } from '../types.js';
+import type { ConnectRoute, EnqueueJob, JobResolution, OpsAuditEvent, OpsJob, OpsReview, OpsRoute } from './types.js';
+
+const CLAIM_LIFETIME_MS = 180_000;
+const MAX_SUBJECT_BYTES = 512;
+const NONCE_BYTES = 12;
+const TAG_BYTES = 16;
+const ENVELOPE_VERSION = 1;
+const SUMMARY_LIMIT = 200;
+
+export class OperationsStoreError extends Error {
+  constructor(readonly code: string) {
+    super(code);
+    this.name = 'OperationsStoreError';
+  }
+}
+
+function canonicalJson(raw: string): string {
+  return JSON.stringify(JSON.parse(raw), (_key, value: unknown) => {
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
+    }
+    return value;
+  });
+}
+
+function aad(...parts: string[]): Buffer {
+  return Buffer.from(JSON.stringify(['daleel-operations-v1', ...parts]), 'utf8');
+}
+
+function boundedLimit(limit: number): number {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new OperationsStoreError('INVALID_LIMIT');
+  return limit;
+}
+
+class StoreCrypto {
+  private readonly encryptionKey: Buffer;
+  private readonly identityKey: Buffer;
+
+  constructor(key: Uint8Array, salt: Uint8Array) {
+    this.encryptionKey = Buffer.from(hkdfSync('sha256', key, salt, 'daleel operations encryption v1', 32));
+    this.identityKey = Buffer.from(hkdfSync('sha256', key, salt, 'daleel operations index v1', 32));
+  }
+
+  keyCheck(): Buffer {
+    return createHmac('sha256', this.identityKey).update('daleel operations key verification v1').digest();
+  }
+
+  fingerprint(routeId: string, requestId: string, subject: string, raw: string): Buffer {
+    return createHmac('sha256', this.identityKey)
+      .update(aad('intake', routeId, requestId, subject))
+      .update(canonicalJson(raw), 'utf8')
+      .digest();
+  }
+
+  seal(raw: string, scope: Buffer): Buffer {
+    const nonce = randomBytes(NONCE_BYTES);
+    const cipher = createCipheriv('aes-256-gcm', this.encryptionKey, nonce);
+    cipher.setAAD(scope);
+    const body = Buffer.concat([cipher.update(raw, 'utf8'), cipher.final()]);
+    return Buffer.concat([Buffer.from([ENVELOPE_VERSION]), nonce, cipher.getAuthTag(), body]);
+  }
+
+  open(blob: Uint8Array, scope: Buffer): string {
+    if (blob[0] !== ENVELOPE_VERSION || blob.length < 1 + NONCE_BYTES + TAG_BYTES) {
+      throw new OperationsStoreError('STORE_RECORD_UNREADABLE');
+    }
+    const tagStart = 1 + NONCE_BYTES;
+    const bodyStart = tagStart + TAG_BYTES;
+    const decipher = createDecipheriv('aes-256-gcm', this.encryptionKey, blob.subarray(1, tagStart), { authTagLength: TAG_BYTES });
+    decipher.setAAD(scope);
+    decipher.setAuthTag(blob.subarray(tagStart, bodyStart));
+    try {
+      return Buffer.concat([decipher.update(blob.subarray(bodyStart)), decipher.final()]).toString('utf8');
+    } catch {
+      throw new OperationsStoreError('STORE_RECORD_UNREADABLE');
+    }
+  }
+
+  close(): void {
+    this.encryptionKey.fill(0);
+    this.identityKey.fill(0);
+  }
+}
+
+const schema = `
+  PRAGMA busy_timeout = 5000;
+  PRAGMA foreign_keys = ON;
+  PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = FULL;
+  CREATE TABLE IF NOT EXISTS ops_meta (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1), salt BLOB NOT NULL, key_check BLOB NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS ops_routes (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, policy TEXT NOT NULL, supplier_token BLOB NOT NULL,
+    review TEXT, paused INTEGER NOT NULL CHECK (paused IN (0, 1)), version INTEGER NOT NULL,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS ops_jobs (
+    id TEXT PRIMARY KEY, route_id TEXT NOT NULL REFERENCES ops_routes(id), request_id TEXT NOT NULL,
+    subject BLOB NOT NULL, payload BLOB, fingerprint BLOB NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'held', 'dispatching', 'delivered', 'uncertain', 'closed')),
+    attempts INTEGER NOT NULL, evidence TEXT, resolution BLOB,
+    claim_id TEXT, claim_expires_at INTEGER,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+    UNIQUE(route_id, request_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS ops_jobs_by_creation ON ops_jobs(created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS ops_jobs_by_claim ON ops_jobs(claim_expires_at) WHERE status = 'dispatching';
+  CREATE TABLE IF NOT EXISTS ops_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
+    actor TEXT NOT NULL, route_id TEXT NOT NULL REFERENCES ops_routes(id), job_id TEXT REFERENCES ops_jobs(id),
+    details BLOB NOT NULL
+  ) STRICT;
+`;
+
+type Row = Record<string, SQLOutputValue>;
+type AuditDetails = Pick<OpsAuditEvent, 'note' | 'evidenceId' | 'approval'>;
+
+const routeColumns = 'id, name, policy, review, paused, version, created_at';
+const jobColumns = 'id, route_id, request_id, subject, status, created_at, updated_at, attempts, evidence, resolution';
+
+function blob(value: SQLOutputValue | undefined): Uint8Array {
+  if (!(value instanceof Uint8Array)) throw new OperationsStoreError('STORE_RECORD_UNREADABLE');
+  return value;
+}
+
+function parseJson<T>(value: string): T {
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    throw new OperationsStoreError('STORE_RECORD_UNREADABLE');
+  }
+}
+
+function normalizeRoute(row: Row): OpsRoute {
+  return {
+    id: String(row.id), name: String(row.name), policy: parseJson<RoutePolicy>(String(row.policy)),
+    paused: row.paused === 1, version: Number(row.version), createdAt: Number(row.created_at),
+    ...(row.review === null ? {} : { review: parseJson<OpsReview>(String(row.review)) }),
+  };
+}
+
+function approvalMatches(approval: ReviewedApproval, review: OpsReview | undefined): boolean {
+  return !!review && review.keyHex !== null && approval.owner === review.owner && approval.keyHex === review.keyHex &&
+    approval.custodyEpoch === review.custodyEpoch && approval.bindingRevision === review.bindingRevision &&
+    approval.checkpoint.hash === review.checkpoint.hash && approval.checkpoint.height === review.checkpoint.height &&
+    approval.checkpoint.timeMs === review.checkpoint.timeMs;
+}
+
+function changedAuthority(current: OpsReview, previous?: OpsReview): boolean {
+  return !previous || current.owner !== previous.owner || current.keyHex !== previous.keyHex ||
+    current.custodyEpoch !== previous.custodyEpoch || current.bindingRevision !== previous.bindingRevision ||
+    current.status !== previous.status || current.reason !== previous.reason;
+}
+
+export class OperationsStore {
+  private readonly database: DatabaseSync;
+  private readonly crypto: StoreCrypto;
+
+  constructor(path: string, key: Uint8Array, private readonly now: () => number = Date.now) {
+    if (key.length !== 32) throw new OperationsStoreError('INVALID_STORE_KEY');
+    this.database = new DatabaseSync(path);
+    try {
+      this.database.exec(schema);
+      this.crypto = this.transaction(() => {
+        const meta = this.database.prepare('SELECT salt, key_check FROM ops_meta WHERE singleton = 1').get();
+        if (!meta) {
+          const salt = randomBytes(32);
+          const crypto = new StoreCrypto(key, salt);
+          this.database.prepare('INSERT INTO ops_meta VALUES (1, ?, ?)').run(salt, crypto.keyCheck());
+          return crypto;
+        }
+        const crypto = new StoreCrypto(key, blob(meta.salt));
+        const expected = crypto.keyCheck();
+        const actual = blob(meta.key_check);
+        if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+          crypto.close();
+          throw new OperationsStoreError('INVALID_STORE_KEY');
+        }
+        return crypto;
+      });
+    } catch (error) {
+      this.database.close();
+      throw error;
+    }
+  }
+
+  private transaction<T>(apply: () => T): T {
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const result = apply();
+      this.database.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private audit(type: string, actor: string, routeId: string, jobId?: string, details: AuditDetails = {}): void {
+    const row = this.database.prepare(`
+      INSERT INTO ops_audit (at, kind, actor, route_id, job_id, details) VALUES (?, ?, ?, ?, ?, x'')
+    `).run(this.now(), type, actor, routeId, jobId ?? null);
+    const sealed = this.crypto.seal(JSON.stringify(details), aad('audit', routeId, String(row.lastInsertRowid)));
+    this.database.prepare('UPDATE ops_audit SET details = ? WHERE id = ?').run(sealed, row.lastInsertRowid);
+  }
+
+  createRoute({ name, policy, supplierToken }: ConnectRoute, actor: string): OpsRoute {
+    const { routeId } = policy;
+    return this.transaction(() => {
+      const timestamp = this.now();
+      const sealed = this.crypto.seal(supplierToken, aad('token', routeId));
+      const result = this.database.prepare(`
+        INSERT INTO ops_routes (id, name, policy, supplier_token, paused, version, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 0, 1, ?, ?) ON CONFLICT (id) DO NOTHING
+      `).run(routeId, name, JSON.stringify(policy), sealed, timestamp, timestamp);
+      if (Number(result.changes) !== 1) throw new OperationsStoreError('ROUTE_EXISTS');
+      this.audit('route_connected', actor, routeId);
+      return { id: routeId, name, policy: structuredClone(policy), paused: false, version: 1, createdAt: timestamp };
+    });
+  }
+
+  getRoute(routeId: string): OpsRoute | undefined {
+    const row = this.database.prepare(`SELECT ${routeColumns} FROM ops_routes WHERE id = ?`).get(routeId);
+    return row && normalizeRoute(row);
+  }
+
+  listRoutes(): OpsRoute[] {
+    return this.database.prepare(`SELECT ${routeColumns} FROM ops_routes ORDER BY created_at, id`).all().map(normalizeRoute);
+  }
+
+  getSupplierToken(routeId: string): string {
+    const row = this.database.prepare('SELECT supplier_token FROM ops_routes WHERE id = ?').get(routeId);
+    if (!row) throw new OperationsStoreError('ROUTE_NOT_FOUND');
+    return this.crypto.open(blob(row.supplier_token), aad('token', routeId));
+  }
+
+  saveReview(routeId: string, review: OpsReview, expectedVersion: number, actor = 'system'): boolean {
+    return this.transaction(() => {
+      const route = this.getRoute(routeId);
+      if (!route || route.version !== expectedVersion) return false;
+      const previous = route.review;
+      if (previous && (BigInt(review.checkpoint.height) < BigInt(previous.checkpoint.height) ||
+          (review.checkpoint.height === previous.checkpoint.height &&
+            (review.checkpoint.hash !== previous.checkpoint.hash || review.checkpoint.timeMs !== previous.checkpoint.timeMs ||
+              review.observedAt < previous.observedAt)))) return false;
+      this.database.prepare('UPDATE ops_routes SET review = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(review), this.now(), routeId);
+      if (changedAuthority(review, previous)) {
+        this.audit('authority_observed', actor, routeId, undefined, { evidenceId: review.id, note: review.reason });
+      }
+      return true;
+    });
+  }
+
+  approve(routeId: string, expectedVersion: number, approval: ReviewedApproval, actor: string, note: string): boolean {
+    return this.transaction(() => {
+      const route = this.getRoute(routeId);
+      if (!route || route.version !== expectedVersion || !approvalMatches(approval, route.review)) return false;
+      const policy = { ...route.policy, reviewedApproval: approval };
+      this.database.prepare('UPDATE ops_routes SET policy = ?, version = version + 1, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(policy), this.now(), routeId);
+      this.audit('successor_approved', actor, routeId, undefined, { note, approval, evidenceId: route.review?.id });
+      return true;
+    });
+  }
+
+  setPaused(routeId: string, expectedVersion: number, paused: boolean, actor: string, note: string): boolean {
+    return this.transaction(() => {
+      const route = this.getRoute(routeId);
+      if (!route || route.version !== expectedVersion) return false;
+      if (route.paused === paused) return true;
+      this.database.prepare('UPDATE ops_routes SET paused = ?, version = version + 1, updated_at = ? WHERE id = ?')
+        .run(paused ? 1 : 0, this.now(), routeId);
+      this.audit(paused ? 'route_paused' : 'route_resumed', actor, routeId, undefined, { note });
+      return true;
+    });
+  }
+
+  enqueue({ routeId, requestId, subject, payload }: EnqueueJob, actor: string): { job: OpsJob; duplicate: boolean } {
+    let raw: string | undefined;
+    try {
+      raw = JSON.stringify(payload);
+    } catch {
+      throw new OperationsStoreError('INVALID_PAYLOAD');
+    }
+    if (raw === undefined || Buffer.byteLength(raw, 'utf8') > MAX_JOB_BYTES) throw new OperationsStoreError('INVALID_PAYLOAD');
+    if (typeof subject !== 'string' || !subject.trim() || Buffer.byteLength(subject, 'utf8') > MAX_SUBJECT_BYTES) {
+      throw new OperationsStoreError('INVALID_SUBJECT');
+    }
+    const fingerprint = this.crypto.fingerprint(routeId, requestId, subject, raw);
+    return this.transaction(() => {
+      const previous = this.database.prepare(`SELECT ${jobColumns}, fingerprint FROM ops_jobs WHERE route_id = ? AND request_id = ?`)
+        .get(routeId, requestId);
+      if (previous) {
+        const stored = blob(previous.fingerprint);
+        if (stored.length !== fingerprint.length || !timingSafeEqual(stored, fingerprint)) throw new OperationsStoreError('REQUEST_CONFLICT');
+        return { job: this.normalizeJob(previous), duplicate: true };
+      }
+      if (!this.database.prepare('SELECT 1 FROM ops_routes WHERE id = ?').get(routeId)) throw new OperationsStoreError('ROUTE_NOT_FOUND');
+      const id = randomUUID();
+      const timestamp = this.now();
+      this.database.prepare(`
+        INSERT INTO ops_jobs (id, route_id, request_id, subject, payload, fingerprint, status, attempts, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?)
+      `).run(id, routeId, requestId, this.crypto.seal(subject, aad('subject', routeId, id)),
+        this.crypto.seal(raw, aad('body', routeId, id)), fingerprint, timestamp, timestamp);
+      this.audit('job_queued', actor, routeId, id);
+      return { job: { id, routeId, requestId, subject, status: 'queued', createdAt: timestamp, updatedAt: timestamp, attempts: 0 }, duplicate: false };
+    });
+  }
+
+  private normalizeJob(row: Row): OpsJob {
+    const id = String(row.id);
+    const routeId = String(row.route_id);
+    return {
+      id, routeId, requestId: String(row.request_id),
+      subject: this.crypto.open(blob(row.subject), aad('subject', routeId, id)), status: row.status as OpsJob['status'],
+      createdAt: Number(row.created_at), updatedAt: Number(row.updated_at), attempts: Number(row.attempts),
+      ...(row.evidence === null ? {} : { result: parseJson<DispatchResult>(String(row.evidence)) }),
+      ...(row.resolution === null ? {} : {
+        resolution: parseJson<NonNullable<OpsJob['resolution']>>(this.crypto.open(blob(row.resolution), aad('resolution', routeId, id))),
+      }),
+    };
+  }
+
+  getJob(id: string): OpsJob | undefined {
+    const row = this.database.prepare(`SELECT ${jobColumns} FROM ops_jobs WHERE id = ?`).get(id);
+    return row && this.normalizeJob(row);
+  }
+
+  listJobs(limit = SUMMARY_LIMIT): OpsJob[] {
+    return this.database.prepare(`SELECT ${jobColumns} FROM ops_jobs ORDER BY created_at DESC, id DESC LIMIT ?`)
+      .all(boundedLimit(limit)).map((row) => this.normalizeJob(row));
+  }
+
+  holdQueued(routeId: string, result: DispatchResult, actor: string): number {
+    if (result.status !== 'held') throw new OperationsStoreError('INVALID_HOLD');
+    return this.transaction(() => {
+      const held = this.database.prepare(`
+        UPDATE ops_jobs SET status = 'held', evidence = ?, updated_at = ?
+        WHERE route_id = ? AND status = 'queued' RETURNING id
+      `).all(JSON.stringify(result), this.now(), routeId);
+      for (const row of held) {
+        this.audit('job_held', actor, routeId, String(row.id), { evidenceId: result.evidenceId });
+      }
+      return held.length;
+    });
+  }
+
+  claim(id: string, actor: string): { id: string; claimId: string } | undefined {
+    return this.transaction(() => {
+      const claimId = randomUUID();
+      const timestamp = this.now();
+      const row = this.database.prepare(`
+        UPDATE ops_jobs SET status = 'dispatching', attempts = attempts + 1, updated_at = ?, claim_id = ?, claim_expires_at = ?
+        WHERE id = ? AND status IN ('queued', 'held') AND EXISTS (
+          SELECT 1 FROM ops_routes AS route WHERE route.id = ops_jobs.route_id AND route.paused = 0
+        )
+        RETURNING route_id
+      `).get(timestamp, claimId, timestamp + CLAIM_LIFETIME_MS, id);
+      if (!row) return undefined;
+      this.audit('release_started', actor, String(row.route_id), id);
+      return { id, claimId };
+    });
+  }
+
+  loadClaimPayload(id: string, claimId: string): unknown {
+    const row = this.database.prepare(`
+      SELECT route_id, payload FROM ops_jobs WHERE id = ? AND claim_id = ? AND status = 'dispatching' AND claim_expires_at > ?
+        AND EXISTS (SELECT 1 FROM ops_routes AS route WHERE route.id = ops_jobs.route_id AND route.paused = 0)
+    `).get(id, claimId, this.now());
+    if (!row) throw new OperationsStoreError('CLAIM_UNAVAILABLE');
+    return parseJson<unknown>(this.crypto.open(blob(row.payload), aad('body', String(row.route_id), id)));
+  }
+
+  settle(id: string, claimId: string, result: DispatchResult, actor: string): OpsJob | undefined {
+    const terminal = result.status === 'delivered';
+    const status = result.status === 'denied' ? 'held' : result.status;
+    return this.transaction(() => {
+      const row = this.database.prepare(`
+        UPDATE ops_jobs SET status = ?, evidence = ?, updated_at = ?, claim_id = NULL, claim_expires_at = NULL,
+          payload = CASE WHEN ? = 1 THEN NULL ELSE payload END
+        WHERE id = ? AND claim_id = ? AND (status = 'dispatching' OR (status = 'uncertain' AND resolution IS NULL))
+        RETURNING ${jobColumns}
+      `).get(status, JSON.stringify(result), this.now(), terminal ? 1 : 0, id, claimId);
+      if (!row) return undefined;
+      this.audit(`job_${status}`, actor, String(row.route_id), id, { evidenceId: result.evidenceId });
+      return this.normalizeJob(row);
+    });
+  }
+
+  resolve(id: string, resolution: JobResolution, actor: string, note: string, receiptId?: string): OpsJob | undefined {
+    if ((resolution !== 'completed' && resolution !== 'closed') || !note.trim() || (resolution === 'completed' && !receiptId?.trim())) {
+      throw new OperationsStoreError('INVALID_RESOLUTION');
+    }
+    return this.transaction(() => {
+      const job = this.getJob(id);
+      if (!job || job.status !== 'uncertain') return undefined;
+      const resolvedAt = this.now();
+      const details = { outcome: resolution, note, ...(receiptId ? { receiptId } : {}), resolvedAt };
+      const protectedResolution = this.crypto.seal(JSON.stringify(details), aad('resolution', job.routeId, id));
+      const row = this.database.prepare(`
+        UPDATE ops_jobs SET status = ?, resolution = ?, updated_at = ?, claim_id = NULL, claim_expires_at = NULL, payload = NULL
+        WHERE id = ? RETURNING ${jobColumns}
+      `).get(resolution === 'completed' ? 'delivered' : 'closed', protectedResolution, resolvedAt, id);
+      if (!row) return undefined;
+      this.audit('job_resolved', actor, job.routeId, id, { note, evidenceId: job.result?.evidenceId });
+      return this.normalizeJob(row);
+    });
+  }
+
+  recoverExpiredClaims(actor = 'system'): number {
+    return this.transaction(() => {
+      const timestamp = this.now();
+      const expired = this.database.prepare(`
+        SELECT id, route_id FROM ops_jobs WHERE status = 'dispatching' AND claim_expires_at <= ?
+      `).all(timestamp);
+      const update = this.database.prepare(`
+        UPDATE ops_jobs SET status = 'uncertain', evidence = ?, updated_at = ?, claim_expires_at = NULL WHERE id = ?
+      `);
+      for (const row of expired) {
+        const evidenceId = randomUUID();
+        const id = String(row.id);
+        update.run(JSON.stringify({ status: 'uncertain', evidenceId, reason: 'RELEASE_INTERRUPTED' } satisfies DispatchResult), timestamp, id);
+        this.audit('job_uncertain', actor, String(row.route_id), id, { evidenceId });
+      }
+      return expired.length;
+    });
+  }
+
+  listAudit(limit = SUMMARY_LIMIT): OpsAuditEvent[] {
+    return this.database.prepare('SELECT * FROM ops_audit ORDER BY id DESC LIMIT ?').all(boundedLimit(limit)).map((row) => {
+      const id = Number(row.id);
+      const routeId = String(row.route_id);
+      const details = parseJson<AuditDetails>(this.crypto.open(blob(row.details), aad('audit', routeId, String(id))));
+      return {
+        id, type: String(row.kind), at: Number(row.at), actor: String(row.actor), routeId,
+        ...(row.job_id === null ? {} : { jobId: String(row.job_id) }), ...details,
+      };
+    });
+  }
+
+  close(): void {
+    this.database.close();
+    this.crypto.close();
+  }
+}

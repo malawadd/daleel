@@ -1,0 +1,290 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { Held } from '../authority.js';
+import { DaleelGate } from '../gate.js';
+import type { AuthorityInspection } from '../gate.js';
+import type { ReviewedApproval } from '../policy.js';
+import { createSupplierTransport, hasExactKeys, isAccessToken, isRecord, normalizeSupplierOrigin, verifySupplierProof } from '../protocol.js';
+import type { SqliteGateStore } from '../store.js';
+import type { ChainReader, DispatchResult, ProofChallenge, SupplierTransport } from '../types.js';
+import type { OperationsStore } from './store.js';
+import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsMode, OpsReview, OpsRoute, OpsSnapshot } from './types.js';
+
+export class OperationsError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+}
+
+export interface DaleelOperationsOptions {
+  mode: OpsMode;
+  tenantId: string;
+  chain: ChainReader;
+  store: OperationsStore;
+  gateStore: SqliteGateStore;
+  allowedSupplierOrigins: readonly string[];
+  maxCheckpointAgeMs?: number;
+  fixture?: { stage(): FixtureStage; advance(): Promise<void> };
+}
+
+const identifier = /^[a-zA-Z0-9._:-]{1,128}$/;
+const reviewWindowMs = 10 * 60 * 1000;
+const approvalLifetimeMs = 7 * 24 * 60 * 60 * 1000;
+
+function supportedPolicy(value: unknown): boolean {
+  if (!isRecord(value) || !hasExactKeys(value, [
+    'routeId', 'action', 'origin', 'chainId', 'tokenId', 'enrollment', 'expiresAt',
+    ...(Object.hasOwn(value, 'successor') ? ['successor'] : []),
+  ]) || !isRecord(value.enrollment) || !hasExactKeys(value.enrollment, ['checkpoint', 'owner', 'keyHex']) ||
+      !isRecord(value.enrollment.checkpoint) || !hasExactKeys(value.enrollment.checkpoint, ['height', 'hash', 'timeMs'])) return false;
+  return !Object.hasOwn(value, 'successor') || (isRecord(value.successor) && hasExactKeys(value.successor, ['owner', 'keyHex', 'expiresAt']));
+}
+
+function requiredText(value: string, max: number, code: string, label: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) {
+    throw new OperationsError(400, code, `Enter a valid ${label}.`);
+  }
+  return value.trim();
+}
+
+function reviewPoint(route: OpsRoute, authority: AuthorityInspection): OpsReview {
+  const { routeId: _id, ...point } = authority;
+  const id = createHash('sha256').update(JSON.stringify([
+    route.id, route.version, point.owner, point.keyHex, point.custodyEpoch, point.bindingRevision,
+  ])).digest('hex');
+  return { ...point, id, observedAt: Date.now() };
+}
+
+export class DaleelOperations {
+  private readonly origins: Set<string>;
+  private synchronizing = false;
+
+  constructor(private readonly options: DaleelOperationsOptions) {
+    if (!identifier.test(options.tenantId) || (options.mode === 'fixture') !== Boolean(options.fixture)) {
+      throw new Error('Invalid Daleel operations configuration');
+    }
+    this.origins = new Set(options.allowedSupplierOrigins.map((origin) => normalizeSupplierOrigin(origin, options.mode === 'fixture')));
+  }
+
+  snapshot(): OpsSnapshot {
+    const { mode, fixture, store } = this.options;
+    return { mode, fixtureStage: fixture?.stage(), routes: store.listRoutes(), jobs: store.listJobs(200), audit: store.listAudit(120) };
+  }
+
+  private route(id: string): OpsRoute {
+    const route = this.options.store.getRoute(id);
+    if (!route) throw new OperationsError(404, 'ROUTE_NOT_FOUND', 'That supplier route does not exist.');
+    return route;
+  }
+
+  private transport(route: OpsRoute, token?: string): SupplierTransport {
+    if (!this.origins.has(route.policy.origin)) throw new OperationsError(409, 'ORIGIN_NOT_ALLOWED', 'The supplier origin is outside this deployment’s allowlist.');
+    return createSupplierTransport({
+      origin: route.policy.origin, accessToken: token ?? this.options.store.getSupplierToken(route.id),
+      allowLoopbackHttp: this.options.mode === 'fixture',
+    });
+  }
+
+  private gate(route: OpsRoute, transport: SupplierTransport): DaleelGate {
+    const { tenantId, chain, gateStore, maxCheckpointAgeMs, store } = this.options;
+    return new DaleelGate({
+      tenantId, chain, store: gateStore, maxCheckpointAgeMs, routes: [{ policy: route.policy, transport }],
+      canRelease: () => {
+        const current = store.getRoute(route.id);
+        return Boolean(current && !current.paused && current.version === route.version);
+      },
+    });
+  }
+
+  private async inspect(route: OpsRoute, gate: DaleelGate): Promise<OpsReview> {
+    return reviewPoint(route, await gate.inspect(route.id));
+  }
+
+  private holdQueue(routeId: string, actor: string, reason: string, review?: OpsReview): number {
+    return this.options.store.holdQueued(routeId, { status: 'held', reason, evidenceId: randomUUID(), checkpoint: review?.checkpoint }, actor);
+  }
+
+  private async connect(input: ConnectRoute, actor: string): Promise<string> {
+    const { store } = this.options;
+    const name = requiredText(input.name, 100, 'INVALID_NAME', 'supplier name');
+    if (!supportedPolicy(input.policy) || !isAccessToken(input.supplierToken)) {
+      throw new OperationsError(400, 'INVALID_CONNECTION', 'Use a supplier connection offer with a route policy and a valid supplier token.');
+    }
+    const id = input.policy.routeId;
+    if (store.getRoute(id)) throw new OperationsError(409, 'ROUTE_EXISTS', 'A route already uses that ID.');
+    const draft: OpsRoute = { id, name, policy: input.policy, version: 1, paused: false, createdAt: Date.now() };
+    const transport = this.transport(draft, input.supplierToken);
+    let gate;
+    try { gate = this.gate(draft, transport); }
+    catch { throw new OperationsError(400, 'INVALID_CONNECTION', 'The supplier policy or enrollment checkpoint is invalid.'); }
+    const observed = await this.inspect(draft, gate);
+    if (!observed.keyHex) throw new OperationsError(409, 'SUPPLIER_KEY_MISSING', 'Connect once the supplier has attached a verified runtime key.');
+    const challenge: ProofChallenge = {
+      tenantId: this.options.tenantId, routeId: id, action: draft.policy.action, origin: draft.policy.origin,
+      chainId: draft.policy.chainId, tokenId: draft.policy.tokenId, owner: observed.owner,
+      custodyEpoch: observed.custodyEpoch, bindingRevision: observed.bindingRevision, requestId: `connect-${randomUUID()}`,
+      challengeId: randomUUID(), expiresAt: Date.now() + 15_000,
+    };
+    try { await verifySupplierProof(await transport.requestProof(challenge), challenge, observed.keyHex); }
+    catch { throw new OperationsError(409, 'SUPPLIER_PROOF_UNVERIFIED', 'The supplier could not prove control of the currently verified key. Check the endpoint and token.'); }
+    const confirmed = await this.inspect(draft, gate);
+    if (confirmed.id !== observed.id) throw new OperationsError(409, 'AUTHORITY_CHANGED', 'The supplier authority changed during connection. Review the offer again.');
+    const route = store.createRoute({ ...input, name }, actor);
+    store.saveReview(route.id, reviewPoint(route, { ...confirmed, routeId: route.id }), route.version, actor);
+    return `Connected ${route.name} after verifying its authority and supplier proof.`;
+  }
+
+  private async observe(route: OpsRoute, actor: string): Promise<OpsReview> {
+    const { store } = this.options;
+    let review: OpsReview;
+    try { review = await this.inspect(route, this.gate(route, this.transport(route))); }
+    catch (error) {
+      if (store.getRoute(route.id)?.version === route.version) {
+        const reason = error instanceof Held ? error.reason : 'ROUTE_UNAVAILABLE';
+        if (route.review) store.saveReview(route.id, { ...route.review, status: 'held', reason }, route.version, actor);
+        this.holdQueue(route.id, actor, reason);
+      }
+      throw error;
+    }
+    if (!store.saveReview(route.id, review, route.version, actor)) {
+      throw new OperationsError(409, 'ROUTE_CHANGED', 'The route settings changed. Inspect the latest state again.');
+    }
+    if (route.paused || review.status === 'held') {
+      this.holdQueue(route.id, actor, route.paused ? 'LOCAL_RELEASE_PAUSED' : review.reason ?? 'REAUTHORIZATION_REQUIRED', review);
+    }
+    return review;
+  }
+
+  async synchronize(actor = 'authority-monitor'): Promise<void> {
+    if (this.synchronizing) return;
+    this.synchronizing = true;
+    try {
+      this.options.store.recoverExpiredClaims(actor);
+      for (const route of this.options.store.listRoutes()) {
+        try { await this.observe(route, actor); } catch { /* Queue status already records a failed observation. */ }
+      }
+    } finally { this.synchronizing = false; }
+  }
+
+  private async approve(input: Extract<OpsAction, { type: 'approve' }>, actor: string): Promise<string> {
+    const route = this.route(input.routeId);
+    const reviewed = route.review;
+    if (!reviewed || reviewed.id !== input.reviewId || Date.now() - reviewed.observedAt >= reviewWindowMs) {
+      throw new OperationsError(409, 'STALE_REVIEW', 'Inspect the latest finalized authority before approving a successor.');
+    }
+    const note = requiredText(input.note, 280, 'INVALID_NOTE', 'review reason');
+    const current = await this.observe(route, actor);
+    if (current.id !== reviewed.id) throw new OperationsError(409, 'STALE_REVIEW', 'The owner or runtime binding changed. Review the latest authority.');
+    if (!current.keyHex) throw new OperationsError(409, 'SUPPLIER_KEY_MISSING', 'Wait for the successor to attach a verified runtime key.');
+    if (current.status === 'ready') throw new OperationsError(409, 'ALREADY_APPROVED', 'The current owner and key are already approved.');
+    if (route.policy.expiresAt <= Date.now()) throw new OperationsError(409, 'POLICY_EXPIRED', 'This connection expired. Review a new supplier connection.');
+    const approval: ReviewedApproval = {
+      checkpoint: current.checkpoint, owner: current.owner, keyHex: current.keyHex,
+      custodyEpoch: current.custodyEpoch, bindingRevision: current.bindingRevision,
+      expiresAt: Math.min(route.policy.expiresAt, Date.now() + approvalLifetimeMs),
+    };
+    if (!this.options.store.approve(route.id, route.version, approval, actor, note)) {
+      throw new OperationsError(409, 'ROUTE_CHANGED', 'The route settings changed. Inspect the latest state again.');
+    }
+    await this.observe(this.route(route.id), actor);
+    return 'Recorded the reviewed owner and key. Select the held jobs you want to release.';
+  }
+
+  enqueue(input: EnqueueJob, actor: string) {
+    if (typeof input.requestId !== 'string' || !identifier.test(input.requestId)) {
+      throw new OperationsError(400, 'INVALID_REQUEST_ID', 'Use a stable request ID with letters, numbers, dots, underscores, colons or hyphens.');
+    }
+    const route = this.route(input.routeId);
+    const subject = requiredText(input.subject, 160, 'INVALID_SUBJECT', 'job subject');
+    if (input.payload === undefined) throw new OperationsError(400, 'INVALID_PAYLOAD', 'Provide a JSON payload for the job.');
+    const result = this.options.store.enqueue({ ...input, subject }, actor);
+    if (!result.duplicate && (route.paused || route.review?.status === 'held')) {
+      this.holdQueue(route.id, actor, route.paused ? 'LOCAL_RELEASE_PAUSED' : route.review?.reason ?? 'REAUTHORIZATION_REQUIRED', route.review);
+      return { ...result, job: this.options.store.getJob(result.job.id) ?? result.job };
+    }
+    return result;
+  }
+
+  private async release(input: Extract<OpsAction, { type: 'release' }>, actor: string): Promise<string> {
+    const route = this.route(input.routeId);
+    const { store } = this.options;
+    if (input.jobIds.length < 1 || input.jobIds.length > 12 || new Set(input.jobIds).size !== input.jobIds.length) {
+      throw new OperationsError(400, 'INVALID_SELECTION', 'Select up to 12 different jobs from the active route.');
+    }
+    const jobs = input.jobIds.map((id) => store.getJob(id));
+    if (jobs.some((job) => job?.routeId !== route.id)) throw new OperationsError(404, 'JOB_NOT_FOUND', 'One or more selected jobs are outside this supplier route.');
+    if (route.paused) {
+      this.holdQueue(route.id, actor, 'LOCAL_RELEASE_PAUSED', route.review);
+      return 'This route is paused. The selected jobs stay on hold.';
+    }
+    const review = await this.observe(route, actor);
+    if (review.status === 'held') return 'The route needs an authority review. The selected jobs stay on hold.';
+    const gate = this.gate(route, this.transport(route));
+    const outcomes: DispatchResult[] = [];
+    for (let from = 0; from < jobs.length; from += 3) {
+      await Promise.all(jobs.slice(from, from + 3).map(async (job) => {
+        if (!job) return;
+        const claim = store.claim(job.id, actor);
+        if (!claim) return;
+        const result = await gate.dispatch({ routeId: route.id, action: route.policy.action, requestId: job.requestId },
+          () => store.loadClaimPayload(job.id, claim.claimId));
+        store.settle(job.id, claim.claimId, result, actor);
+        outcomes.push(result);
+      }));
+    }
+    if (outcomes.length === 0) return 'Those jobs already have a final state or are being dispatched.';
+    const delivered = outcomes.filter((result) => result.status === 'delivered').length;
+    const uncertain = outcomes.filter((result) => result.status === 'uncertain').length;
+    return [
+      delivered ? `${delivered} delivered` : '',
+      outcomes.length - delivered - uncertain ? `${outcomes.length - delivered - uncertain} held or denied` : '',
+      uncertain ? `${uncertain} need reconciliation` : '',
+    ].filter(Boolean).join(' · ');
+  }
+
+  async act(input: OpsAction, actor: string): Promise<OpsActionResult> {
+    const { store, fixture } = this.options;
+    store.recoverExpiredClaims(actor);
+    let message: string;
+    switch (input.type) {
+      case 'connect': message = await this.connect(input, actor); break;
+      case 'enqueue': {
+        const queued = this.enqueue(input, actor);
+        message = queued.duplicate ? 'This request already exists in the queue.' : 'Job stored in the customer queue.';
+        break;
+      }
+      case 'observe':
+        await this.observe(this.route(input.routeId), actor);
+        message = 'Read the latest finalized supplier authority.';
+        break;
+      case 'approve': message = await this.approve(input, actor); break;
+      case 'release': message = await this.release(input, actor); break;
+      case 'pause': {
+        const route = this.route(input.routeId);
+        const note = requiredText(input.note, 280, 'INVALID_NOTE', 'pause or resume reason');
+        if (!store.setPaused(route.id, route.version, input.paused, actor, note)) {
+          throw new OperationsError(409, 'ROUTE_CHANGED', 'The route settings changed. Inspect the latest state again.');
+        }
+        if (input.paused) this.holdQueue(route.id, actor, 'LOCAL_RELEASE_PAUSED', route.review);
+        message = input.paused ? 'Route paused. Queued jobs remain with the customer.' : 'Route resumed. Held jobs still require an explicit release.';
+        break;
+      }
+      case 'resolve': {
+        const note = requiredText(input.note, 280, 'INVALID_NOTE', 'reconciliation reason');
+        if (input.resolution === 'completed' && (!input.receiptId || !identifier.test(input.receiptId))) {
+          throw new OperationsError(400, 'RECEIPT_REQUIRED', 'Record the receipt confirmed by the supplier.');
+        }
+        if (!store.resolve(input.jobId, input.resolution, actor, note, input.receiptId)) {
+          throw new OperationsError(409, 'JOB_NOT_UNCERTAIN', 'Only a job pending reconciliation can be resolved.');
+        }
+        message = 'Recorded the operator’s reconciliation decision.';
+        break;
+      }
+      case 'fixture-advance':
+        if (!fixture) throw new OperationsError(404, 'NOT_FOUND', 'This deployment reads the live Testnet.');
+        if (fixture.stage() === 'rebound') throw new OperationsError(409, 'FIXTURE_COMPLETE', 'The practice supplier has completed its handover.');
+        await fixture.advance();
+        await this.synchronize(actor);
+        message = 'Advanced the practice supplier and checked its custody.';
+        break;
+    }
+    return { snapshot: this.snapshot(), message };
+  }
+}

@@ -19,6 +19,7 @@
     "test": "npm run build && node --test test/*.test.mjs",
     "test:pack": "node scripts/check-package.mjs",
     "demo": "node scripts/demo.mjs",
+    "operations": "node scripts/operations.mjs",
     "testnet:read": "node scripts/testnet-smoke.mjs",
     "testnet:full": "node scripts/testnet-full-flow.mjs",
     "prepack": "npm run build"

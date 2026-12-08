@@ -1,5 +1,5 @@
 export { DaleelGate } from './gate.js';
-export type { AuthorityStatus, DaleelGateOptions } from './gate.js';
+export type { AuthorityInspection, AuthorityStatus, DaleelGateOptions } from './gate.js';
 export { SqliteGateStore } from './store.js';
 export { createSupplierTransport } from './protocol.js';
 export type { SupplierTransportOptions } from './protocol.js';
@@ -11,8 +11,14 @@ export { createBuyerHttpHandler, listenBuyerHttp } from './http.js';
 export type { BuyerHttpOptions, BuyerListenOptions } from './http.js';
 export { ConcordiumTestnetReader, TESTNET_CHAIN_ID, accountAliasEqual } from './concordium.js';
 export type { ConcordiumTestnetOptions } from './concordium.js';
-export type { Enrollment, RoutePolicy, SuccessorApproval } from './policy.js';
+export type { Enrollment, ReviewedApproval, RoutePolicy, SuccessorApproval } from './policy.js';
 export type {
   AuthorityEvent, ChainReader, ChainSnapshot, Checkpoint, DispatchRequest, DispatchContext,
   DispatchResult, ProofChallenge, SupplierTransport,
 } from './types.js';
+export { OperationsStore, OperationsStoreError } from './operations/store.js';
+export { DaleelOperations, OperationsError } from './operations/service.js';
+export type { DaleelOperationsOptions } from './operations/service.js';
+export { createOperationsHttpHandler, listenOperationsHttp } from './operations/http.js';
+export type { OperationsHttpOptions, OperationsListenOptions } from './operations/http.js';
+export type { ConnectRoute, EnqueueJob, FixtureStage, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsJob, OpsMode, OpsReview, OpsRoute, OpsSnapshot } from './operations/types.js';

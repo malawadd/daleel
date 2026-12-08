@@ -18,12 +18,25 @@ export interface DaleelGateOptions {
   routes: Route[];
   /** Rejects stale finalized chain observations. Defaults to 90 seconds. */
   maxCheckpointAgeMs?: number;
+  /** Optional local administrative interlock, checked before loading a job and again immediately before sending. */
+  canRelease?: (request: Readonly<DispatchRequest>) => boolean;
 }
 
 export type AuthorityStatus = { routeId: string; checkpoint?: Checkpoint } & (
   | { status: 'ready' }
   | { status: 'held'; reason: string }
 );
+
+export interface AuthorityInspection {
+  routeId: string;
+  status: 'ready' | 'held';
+  reason?: string;
+  checkpoint: Checkpoint;
+  owner: string;
+  keyHex: string | null;
+  custodyEpoch: string;
+  bindingRevision: string;
+}
 
 const identifier = /^[a-zA-Z0-9._:-]{1,128}$/;
 const key = /^[a-f0-9]{64}$/;
@@ -45,11 +58,21 @@ function validateRoute(policy: RoutePolicy): void {
       !Number.isSafeInteger(next.expiresAt) || next.expiresAt <= policy.enrollment.checkpoint.timeMs)) {
     throw new Error('Invalid successor approval');
   }
+  const reviewed = policy.reviewedApproval;
+  if (reviewed) {
+    validateCheckpoint(reviewed.checkpoint);
+    if (!identifier.test(reviewed.owner) || !key.test(reviewed.keyHex) ||
+        !/^[\x21-\x7e]{1,256}$/.test(reviewed.custodyEpoch) || !/^[\x21-\x7e]{1,256}$/.test(reviewed.bindingRevision) ||
+        !Number.isSafeInteger(reviewed.expiresAt) || reviewed.expiresAt <= reviewed.checkpoint.timeMs ||
+        reviewed.expiresAt > policy.expiresAt || BigInt(reviewed.checkpoint.height) < BigInt(policy.enrollment.checkpoint.height)) {
+      throw new Error('Invalid reviewed approval');
+    }
+  }
 }
 
 function matchesProof(challenge: ProofChallenge, state: AuthorityState, keyHex: string): boolean {
   return sameAccount(challenge.owner, state.owner) && challenge.custodyEpoch === state.custodyEpoch &&
-    challenge.bindingRevision === state.bindingRevision && keyHex === state.referenceKeyHex;
+    challenge.bindingRevision === state.bindingRevision && keyHex === state.verifiedKeyHex;
 }
 
 export class DaleelGate {
@@ -67,7 +90,8 @@ export class DaleelGate {
         throw new Error('Route and chain reader must use the same network');
       }
       if (this.routes.has(policy.routeId)) throw new Error('Route IDs must be unique');
-      const fingerprint = createHash('sha256').update(JSON.stringify(policy)).digest('hex');
+      const { reviewedApproval: _decision, ...historyPolicy } = policy;
+      const fingerprint = createHash('sha256').update(JSON.stringify(historyPolicy)).digest('hex');
       this.routes.set(policy.routeId, { ...route, policy, stateKey: JSON.stringify([options.tenantId, policy.routeId, fingerprint]) });
     }
   }
@@ -77,6 +101,18 @@ export class DaleelGate {
     const reason = holdReason(state, Date.now(), policy);
     if (reason) throw new Held(reason, state.checkpoint);
     return state;
+  }
+
+  /** Read the finalized state for human review without proving a supplier or materializing a job. */
+  async inspect(routeId: string): Promise<AuthorityInspection> {
+    const route = this.routes.get(routeId);
+    if (!route) throw new Held('UNKNOWN_ROUTE');
+    const state = await observeAuthority(this.options.chain, this.options.store, route.policy, route.stateKey, this.maxCheckpointAgeMs);
+    const reason = holdReason(state, Date.now(), route.policy);
+    return {
+      routeId, status: reason ? 'held' : 'ready', reason, checkpoint: state.checkpoint, owner: state.owner,
+      keyHex: state.verifiedKeyHex, custodyEpoch: state.custodyEpoch, bindingRevision: state.bindingRevision,
+    };
   }
 
   /** Persist finalized authority while idle. This neither requests a proof nor dispatches a job. */
@@ -98,7 +134,7 @@ export class DaleelGate {
   async dispatch(request: DispatchRequest, loadJob: () => unknown | Promise<unknown>): Promise<DispatchResult> {
     const evidenceId = randomUUID();
     const route = this.routes.get(request.routeId);
-    if (!route || request.action !== route.policy.action || !identifier.test(request.requestId)) {
+    if (!route || request.action !== route.policy.action || typeof request.requestId !== 'string' || !identifier.test(request.requestId)) {
       return { evidenceId, status: 'denied', reason: 'UNAPPROVED_REQUEST' };
     }
     const { policy, transport, stateKey } = route;
@@ -113,7 +149,7 @@ export class DaleelGate {
       if (previous) return previous;
       const initial = await this.enforce(policy, stateKey);
       checkpoint = initial.checkpoint;
-      const keyHex = initial.referenceKeyHex;
+      const keyHex = initial.verifiedKeyHex;
       if (!keyHex) throw new Held('REBIND_REQUIRED', checkpoint);
       const challenge: ProofChallenge = {
         routeId: request.routeId, action: request.action, requestId: request.requestId,
@@ -133,6 +169,7 @@ export class DaleelGate {
       if (!matchesProof(challenge, beforeLoad, keyHex) || Date.now() >= challenge.expiresAt) {
         throw new Held('AUTHORITY_OR_PROOF_CHANGED', checkpoint);
       }
+      if (this.options.canRelease && !this.options.canRelease(request)) throw new Held('LOCAL_RELEASE_PAUSED', checkpoint);
       reserved = store.beginDelivery(requestKey, evidenceId, checkpoint);
       if (!reserved) return store.getDelivery(requestKey) ?? { evidenceId, checkpoint, status: 'held', reason: 'DELIVERY_IN_PROGRESS' };
 
@@ -153,6 +190,7 @@ export class DaleelGate {
         throw new Error('Could not persist the final dispatch checkpoint');
       }
       if (Date.now() >= challenge.expiresAt) throw new Held('AUTHORITY_OR_PROOF_CHANGED', checkpoint);
+      if (this.options.canRelease && !this.options.canRelease(request)) throw new Held('LOCAL_RELEASE_PAUSED', checkpoint);
       sendAttempted = true;
       const { receiptId } = await transport.deliver(challenge, envelope);
       if (!identifier.test(receiptId) || !store.recordDelivery(requestKey, evidenceId, receiptId)) {

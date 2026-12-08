@@ -1,0 +1,90 @@
+import type { ReviewedApproval, RoutePolicy } from '../policy.js';
+import type { Checkpoint, DispatchResult } from '../types.js';
+
+export type OpsMode = 'fixture' | 'testnet';
+export type FixtureStage = 'original' | 'transferred' | 'rebound';
+export type JobStatus = 'queued' | 'held' | 'dispatching' | 'delivered' | 'uncertain' | 'closed';
+export type JobResolution = 'completed' | 'closed';
+
+export interface OpsReview {
+  id: string;
+  status: 'ready' | 'held';
+  reason?: string;
+  observedAt: number;
+  checkpoint: Checkpoint;
+  owner: string;
+  keyHex: string | null;
+  custodyEpoch: string;
+  bindingRevision: string;
+}
+
+export interface OpsRoute {
+  id: string;
+  name: string;
+  policy: RoutePolicy;
+  paused: boolean;
+  version: number;
+  createdAt: number;
+  review?: OpsReview;
+}
+
+export interface ConnectRoute {
+  name: string;
+  policy: RoutePolicy;
+  supplierToken: string;
+}
+
+export interface EnqueueJob {
+  routeId: string;
+  requestId: string;
+  subject: string;
+  payload: unknown;
+}
+
+export interface OpsJob {
+  id: string;
+  routeId: string;
+  requestId: string;
+  subject: string;
+  status: JobStatus;
+  createdAt: number;
+  updatedAt: number;
+  attempts: number;
+  result?: DispatchResult;
+  resolution?: { outcome: JobResolution; note: string; receiptId?: string; resolvedAt: number };
+}
+
+export interface OpsAuditEvent {
+  id: number;
+  type: string;
+  at: number;
+  actor: string;
+  routeId: string;
+  jobId?: string;
+  note?: string;
+  evidenceId?: string;
+  approval?: ReviewedApproval;
+}
+
+export interface OpsSnapshot {
+  mode: OpsMode;
+  routes: OpsRoute[];
+  jobs: OpsJob[];
+  audit: OpsAuditEvent[];
+  fixtureStage?: FixtureStage;
+}
+
+export type OpsAction =
+  | ({ type: 'connect' } & ConnectRoute)
+  | ({ type: 'enqueue' } & EnqueueJob)
+  | { type: 'observe'; routeId: string }
+  | { type: 'approve'; routeId: string; reviewId: string; note: string }
+  | { type: 'release'; routeId: string; jobIds: string[] }
+  | { type: 'pause'; routeId: string; paused: boolean; note: string }
+  | { type: 'resolve'; jobId: string; resolution: JobResolution; note: string; receiptId?: string }
+  | { type: 'fixture-advance' };
+
+export interface OpsActionResult {
+  snapshot: OpsSnapshot;
+  message: string;
+}

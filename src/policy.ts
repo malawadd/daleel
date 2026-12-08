@@ -13,6 +13,15 @@ export interface SuccessorApproval {
   expiresAt: number;
 }
 
+export interface ReviewedApproval {
+  checkpoint: Checkpoint;
+  owner: string;
+  keyHex: string;
+  custodyEpoch: string;
+  bindingRevision: string;
+  expiresAt: number;
+}
+
 export interface RoutePolicy {
   routeId: string;
   action: string;
@@ -22,6 +31,7 @@ export interface RoutePolicy {
   enrollment: Enrollment;
   expiresAt: number;
   successor?: SuccessorApproval;
+  reviewedApproval?: ReviewedApproval;
 }
 
 export interface AuthorityState {
@@ -162,6 +172,18 @@ export function advanceAuthority(previous: AuthorityState, chain: ChainSnapshot,
 export function holdReason(state: AuthorityState, now: number, policy: RoutePolicy): string | undefined {
   if (policy.expiresAt <= now) return 'POLICY_EXPIRED';
   if (!state.active) return 'AGENT_INACTIVE';
+  const approval = policy.reviewedApproval;
+  if (approval) {
+    if (now >= approval.expiresAt) return 'REVIEW_APPROVAL_EXPIRED';
+    if (!state.verifiedKeyHex) return 'REBIND_REQUIRED';
+    if (state.custodyEpoch !== approval.custodyEpoch || state.bindingRevision !== approval.bindingRevision ||
+        !sameAccount(state.owner, approval.owner) || state.verifiedKeyHex !== approval.keyHex ||
+        BigInt(state.checkpoint.height) < BigInt(approval.checkpoint.height) ||
+        (state.checkpoint.height === approval.checkpoint.height && state.checkpoint.hash !== approval.checkpoint.hash)) {
+      return 'REVIEW_APPROVAL_CHANGED';
+    }
+    return undefined;
+  }
   if (state.grant === 'invalid' || state.grant === 'waiting') return state.reason ?? 'REAUTHORIZATION_REQUIRED';
   if (state.grant === 'successor' && policy.successor && policy.successor.expiresAt <= now) return 'SUCCESSOR_APPROVAL_EXPIRED';
   if (state.referenceKeyHex === null) return 'REBIND_REQUIRED';

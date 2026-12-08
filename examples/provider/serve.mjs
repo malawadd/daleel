@@ -14,7 +14,7 @@ function requireSetting(name) {
 }
 
 const policy = JSON.parse(await readFile(requireSetting('DALEEL_ROUTE_POLICY_FILE'), 'utf8'));
-const { successor: _buyerApproval, ...route } = policy;
+const { successor: _buyerApproval, reviewedApproval: _buyerReview, ...route } = policy;
 const origin = new URL(route.origin);
 if (route.chainId !== TESTNET_CHAIN_ID || origin.protocol !== 'https:') throw new Error('Set a Testnet policy and an HTTPS supplier origin');
 const tenant = requireSetting('DALEEL_TENANT_ID');
