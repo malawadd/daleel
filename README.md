@@ -4,7 +4,7 @@ Daleel gives customers control over queued work when a third-party agent changes
 
 The full Operations workflow passed on Concordium Testnet agent **2006**. Two jobs remained held after transfer and through a restart. A stale review was rejected. After explicit successor approval, only one selected job went to the successor and received a receipt. [Public evidence](docs/operations-testnet-evidence.json) · [Transfer on CCDExplorer](https://ccdexplorer.io/testnet/transaction/85089015df99f57c7a1629592f0fb11b6af000fb7cac378e6e31d35c3b81f9c1)
 
-[Watch the Testnet walkthrough](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
+[Watch the Operations walkthrough](https://github.com/malawadd/daleel/releases/download/v0.2.0/Daleel-Operations-Walkthrough.mp4) · [Original Testnet walkthrough](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
 
 ## Run Daleel Operations
 
@@ -45,7 +45,7 @@ Download a versioned tarball and `SHA256SUMS` from GitHub Releases. Verify the c
 
 ```sh
 npm pkg set 'overrides.@concordium/web-sdk.uuid=11.1.1'
-npm install ./malawadd-daleel-0.1.0.tgz
+npm install ./malawadd-daleel-0.2.0.tgz
 ```
 
 The root override keeps the Concordium SDK on a patched transitive UUID release. npm takes overrides from the consuming app's `package.json`. [npm overrides](https://docs.npmjs.com/cli/v11/configuring-npm/package-json#overrides) · [UUID advisory](https://github.com/advisories/GHSA-w5hq-g745-h8pq)

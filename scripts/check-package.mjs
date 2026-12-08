@@ -35,6 +35,13 @@ try {
     type: 'module', private: true, overrides: { '@concordium/web-sdk': { uuid: '11.1.1' } },
   }));
   await run(process.execPath, [npm, 'install', '--ignore-scripts', '--no-fund', '--no-audit', join(consumer, artifact.filename)], { cwd: consumer, timeout: 120_000 });
+  await run(process.execPath, ['--input-type=module', '--eval', `
+    import assert from 'node:assert/strict';
+    import { DaleelOperations, listenZendeskWebhook, preflightConcordiumSupplier, verifyHandoverEvidence } from '@malawadd/daleel';
+    for (const api of [DaleelOperations, listenZendeskWebhook, preflightConcordiumSupplier, verifyHandoverEvidence]) {
+      assert.equal(typeof api, 'function');
+    }
+  `], { cwd: consumer, timeout: 30_000 });
 
   const demo = join(repository, 'scripts', 'demo.mjs');
   bridge = spawn(process.execPath, [demo, '--port', '0', '--buyer-port', '0'], { cwd: repository, stdio: ['ignore', 'pipe', 'inherit'] });
