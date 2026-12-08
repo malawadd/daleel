@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Held, observeAuthority } from './authority.js';
-import { holdReason, sameAccount, validateCheckpoint } from './policy.js';
+import { holdReason, sameAccount, supplierOrigin, validateCheckpoint } from './policy.js';
 import type { AuthorityState, RoutePolicy } from './policy.js';
 import { sealJob, verifySupplierProof } from './protocol.js';
 import { deliveryEnvelopeSha256, verifySupplierReceipt } from './receipts.js';
@@ -45,11 +45,17 @@ export interface AuthorityInspection {
 const identifier = /^[a-zA-Z0-9._:-]{1,128}$/;
 const key = /^[a-f0-9]{64}$/;
 
-function validateRoute(policy: RoutePolicy): void {
-  const origin = new URL(policy.origin);
+function validateOrigin(value: string): void {
+  const origin = new URL(value);
   const local = ['127.0.0.1', '[::1]'].includes(origin.hostname);
-  if (origin.origin !== policy.origin || (origin.protocol !== 'https:' && !(local && origin.protocol === 'http:')) ||
-      !identifier.test(policy.routeId) || !identifier.test(policy.action) || !identifier.test(policy.chainId) ||
+  if (origin.origin !== value || (origin.protocol !== 'https:' && !(local && origin.protocol === 'http:'))) {
+    throw new Error('Invalid supplier origin');
+  }
+}
+
+function validateRoute(policy: RoutePolicy): void {
+  validateOrigin(policy.origin);
+  if (!identifier.test(policy.routeId) || !identifier.test(policy.action) || !identifier.test(policy.chainId) ||
       !identifier.test(policy.enrollment.owner) || !/^(0|[1-9]\d{0,19})$/.test(policy.tokenId) ||
       BigInt(policy.tokenId) > 0xffffffffffffffffn || !key.test(policy.enrollment.keyHex) ||
       !Number.isSafeInteger(policy.expiresAt) || policy.expiresAt <= policy.enrollment.checkpoint.timeMs) {
@@ -64,6 +70,7 @@ function validateRoute(policy: RoutePolicy): void {
   }
   const reviewed = policy.reviewedApproval;
   if (reviewed) {
+    if (reviewed.origin !== undefined) validateOrigin(reviewed.origin);
     validateCheckpoint(reviewed.checkpoint);
     if (!identifier.test(reviewed.owner) || !key.test(reviewed.keyHex) ||
         !/^[\x21-\x7e]{1,256}$/.test(reviewed.custodyEpoch) || !/^[\x21-\x7e]{1,256}$/.test(reviewed.bindingRevision) ||
@@ -158,7 +165,7 @@ export class DaleelGate {
       if (!keyHex) throw new Held('REBIND_REQUIRED', checkpoint);
       const challenge: ProofChallenge = {
         routeId: request.routeId, action: request.action, requestId: request.requestId,
-        tenantId, origin: policy.origin, chainId: policy.chainId, tokenId: policy.tokenId,
+        tenantId, origin: supplierOrigin(policy), chainId: policy.chainId, tokenId: policy.tokenId,
         owner: initial.owner, custodyEpoch: initial.custodyEpoch, bindingRevision: initial.bindingRevision,
         challengeId: randomUUID(), expiresAt: Date.now() + 15_000,
       };

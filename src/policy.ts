@@ -20,6 +20,8 @@ export interface ReviewedApproval {
   custodyEpoch: string;
   bindingRevision: string;
   expiresAt: number;
+  /** A reviewed successor recipient. The policy's enrollment origin anchors authority history. */
+  origin?: string;
 }
 
 export interface RoutePolicy {
@@ -32,6 +34,10 @@ export interface RoutePolicy {
   expiresAt: number;
   successor?: SuccessorApproval;
   reviewedApproval?: ReviewedApproval;
+}
+
+export function supplierOrigin(policy: Pick<RoutePolicy, 'origin' | 'reviewedApproval'>): string {
+  return policy.reviewedApproval?.origin ?? policy.origin;
 }
 
 export interface AuthorityState {

@@ -30,6 +30,7 @@ function harness({ steps = turns, store = new SqliteGateStore(':memory:'), polic
   let position = 0;
   let out = false;
   const receipts = [];
+  const proofOrigins = [];
   const proofs = new Map();
   const replayStarts = [];
   const chain = {
@@ -55,6 +56,7 @@ function harness({ steps = turns, store = new SqliteGateStore(':memory:'), polic
   }
   const transport = {
     async requestProof(challenge) {
+      proofOrigins.push(challenge.origin);
       const { proof, recipientKey } = await issueSupplierProof(challenge, challenge.owner === oldOwner ? outgoing : successor);
       proofs.set(challenge.challengeId, recipientKey);
       return proof;
@@ -72,11 +74,11 @@ function harness({ steps = turns, store = new SqliteGateStore(':memory:'), polic
     enrollment: { checkpoint: initial.checkpoint, owner: oldOwner, keyHex: oldHex },
     expiresAt: timeMs + 60_000, ...policyChanges,
   };
-  const makeGate = (tenantId, approval) => new DaleelGate({ tenantId, chain, store, routes: [{
-    policy: { ...policy, ...(approval === true ? { successor: { owner: newOwner, keyHex: newHex, expiresAt: timeMs + 60_000 } } : approval ? { successor: approval } : {}) },
+  const makeGate = (tenantId, approval, reviewedApproval) => new DaleelGate({ tenantId, chain, store, routes: [{
+    policy: { ...policy, ...(approval === true ? { successor: { owner: newOwner, keyHex: newHex, expiresAt: timeMs + 60_000 } } : approval ? { successor: approval } : {}), reviewedApproval },
     transport,
   }] });
-  return { store, receipts, replayStarts, chain, makeGate, move(next) { position = next; }, setOut(next) { out = next; } };
+  return { store, receipts, proofOrigins, replayStarts, chain, makeGate, move(next) { position = next; }, setOut(next) { out = next; } };
 }
 
 const request = (requestId) => ({ routeId: 'support', action: 'triage', requestId });
@@ -109,6 +111,37 @@ test('two customer policies differ after finalized transfer and reattachment', a
   assert.deepEqual(h.receipts.map((row) => row.tenant), ['customer-a', 'customer-b', 'customer-a', 'customer-a']);
   assert.equal(loaded, 4);
   h.store.close();
+});
+
+test('a reviewed successor endpoint uses the new proof origin with the existing chain and delivery history', async () => {
+  const h = harness({ replayBatch: 1 });
+  try {
+    const tenant = 'persistent-successor-endpoint';
+    const gate = h.makeGate(tenant);
+    const original = await gate.dispatch(request('finished-before-handover'), () => ({ original: true }));
+    assert.equal(original.status, 'delivered');
+    h.move(2);
+    await assert.rejects(gate.inspect('support'), { reason: 'CHAIN_HISTORY_CATCHING_UP' });
+    const binding = await gate.inspect('support');
+    assert.equal(binding.status, 'held');
+    const approval = {
+      checkpoint: binding.checkpoint, owner: binding.owner, keyHex: binding.keyHex,
+      custodyEpoch: binding.custodyEpoch, bindingRevision: binding.bindingRevision,
+      expiresAt: timeMs + 50_000, origin: 'https://successor.example',
+    };
+    assert.throws(() => h.makeGate(tenant, undefined, { ...approval, origin: 'http://successor.example' }), /Invalid supplier origin/);
+    const updated = h.makeGate(tenant, undefined, approval);
+    assert.equal((await updated.inspect('support')).status, 'ready');
+    assert.equal(h.replayStarts.at(-1), '12');
+    const duplicate = await updated.dispatch(request('finished-before-handover'), () => assert.fail('Previously delivered work was reloaded'));
+    assert.equal(duplicate.receiptId, original.receiptId);
+    const after = await updated.dispatch(request('selected-after-handover'), () => ({ successor: true }));
+    assert.equal(after.status, 'delivered');
+    assert.deepEqual(h.proofOrigins, ['https://supplier.example', 'https://successor.example']);
+    assert.deepEqual(h.receipts.map(({ job }) => job), [{ original: true }, { successor: true }]);
+  } finally {
+    h.store.close();
+  }
 });
 
 test('a missed checkpoint replays the transfer while an A to B to A round-trip never revives approval', async () => {
