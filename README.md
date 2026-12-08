@@ -69,6 +69,7 @@ const result = await gate.dispatch(
 - [Standard Webhooks](docs/standard-webhooks.md) accepts buyer-owned producers and Hookdeck relay deliveries, plus narrowly scoped Dodo and Replicate events.
 - [Salesforce Service Cloud intake](docs/salesforce.md) receives an authenticated Flow callout for one buyer-owned Case record type.
 - [Linear issue intake](docs/linear.md) queues approved-team escalations through a signed issue-created webhook.
+- [Multi-source deployment](docs/source-stack.md) checks each connector’s route binding and launches the configured local listeners together.
 - [MCP integrations](examples/customer-mcp/README.md) include route-bound adapters over stdio and authenticated HTTP, plus a direct gate for existing supplier tools.
 - [One-route pilot](docs/pilot.md) covers buyer-owned routing, separate operator roles, rollout acceptance, and fallback. [Market research](docs/market-research.md) compares alternative controls. [Adoption research](docs/adoption-research.md) maps specific buyer and integrator prospects across regions.
 - [Private team console](docs/operations-oidc.md) maps authenticated identities to distinct Operations roles. [Two-person handover](docs/operations-two-person.md) can require a different operator for release.

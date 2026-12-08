@@ -49,6 +49,7 @@
     "operations:salesforce": "node scripts/salesforce-webhook.mjs",
     "operations:linear": "node scripts/linear-webhook.mjs",
     "operations:check-source": "node scripts/check-intake-profile.mjs",
+    "operations:sources": "node scripts/source-stack.mjs",
     "testnet:read": "node scripts/testnet-smoke.mjs",
     "testnet:full": "node scripts/testnet-full-flow.mjs",
     "prepack": "npm run build"

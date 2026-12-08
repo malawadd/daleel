@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { DaleelOperations, OperationsStore, SqliteGateStore, listenOperationsHttp } from '@malawadd/daleel';
+
+const launcher = fileURLToPath(new URL('../scripts/source-stack.mjs', import.meta.url));
+const jiraSecret = 'synthetic-signing-key-for-jira-source';
+const flowSecret = 'synthetic-salesforce-flow-credential-at-least-32';
+const routeTokens = { 'jira-pilot': 'synthetic-jira-route-bearer-secret', 'sf-pilot': 'synthetic-salesforce-route-bearer-secret' };
+const organization = '00D000000000001EAA';
+const recordType = '012000000000001AAA';
+const caseId = '500000000000001AAA';
+
+function openLauncher(path) {
+  const proc = spawn(process.execPath, [launcher, '--manifest', path], { windowsHide: true,
+    env: { ...process.env, DALEEL_INTAKE_TOKEN: 'configured-parent-credential-is-ignored' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const lines = createInterface({ input: proc.stdout });
+  let errorText = '';
+  proc.stderr.setEncoding('utf8').on('data', (chunk) => { errorText += chunk; });
+  return {
+    proc, lines, closed: once(proc, 'close'), stderr: () => errorText,
+    async stop() {
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill();
+      await this.closed;
+      lines.close();
+    },
+  };
+}
+
+function send(url, body, headers) {
+  return fetch(url, { method: 'POST', body, headers: { 'content-type': 'application/json', ...headers },
+    signal: AbortSignal.timeout(5000) });
+}
+
+test('source stack verifies route binding, launches independent adapters, and closes their sockets', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'daleel-source-stack-'));
+  const store = new OperationsStore(':memory:', Buffer.alloc(32, 88));
+  const gateStore = new SqliteGateStore(':memory:');
+  let listener, started;
+  t.after(async () => {
+    try { await started?.stop(); }
+    finally {
+      await listener?.closeAfterHandlers();
+      gateStore.close();
+      store.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  const checkpoint = { height: '1', hash: 'c'.repeat(64), timeMs: Date.now() };
+  for (const routeId of Object.keys(routeTokens)) {
+    store.createRoute({ name: routeId, supplierToken: 'unused-synthetic-supplier-secret',
+      policy: { routeId, action: 'classify-ticket', tokenId: '1', origin: 'https://supplier.invalid', chainId: 'ccd:synthetic',
+        enrollment: { owner: 'synthetic-owner', keyHex: 'b'.repeat(64), checkpoint }, expiresAt: checkpoint.timeMs + 600_000 },
+    }, 'fixture-operator');
+  }
+  const service = new DaleelOperations({ mode: 'testnet', tenantId: 'synthetic-buyer', store, gateStore, allowedSupplierOrigins: [],
+    chain: { async read() { throw new Error('Source stack must never read Concordium'); } } });
+  listener = await listenOperationsHttp({ service, port: 0, operatorToken: 'synthetic-private-operations-operator',
+    intake: Object.entries(routeTokens).map(([routeId, token]) => ({ routeId, token })) });
+  const target = `DALEEL_OPERATIONS_URL=http://127.0.0.1:${listener.address().port}`;
+  await writeFile(join(directory, 'jira.env'), `${target}\nDALEEL_INTAKE_TOKEN=${routeTokens['jira-pilot']}\nDALEEL_JIRA_PORT=0\nDALEEL_JIRA_SIGNING_SECRET=${jiraSecret}\nDALEEL_JIRA_PROJECT_ID=76603\n`);
+  await writeFile(join(directory, 'salesforce.env'), `${target}\nDALEEL_INTAKE_TOKEN=${routeTokens['sf-pilot']}\nDALEEL_SALESFORCE_PORT=0\nDALEEL_SALESFORCE_FLOW_TOKEN=${flowSecret}\nDALEEL_SALESFORCE_ORG_ID=${organization}\nDALEEL_SALESFORCE_RECORD_TYPE_ID=${recordType}\n`);
+  const sources = [
+    { id: 'jira', connector: 'jira', routeId: 'jira-pilot', envFile: 'jira.env' },
+    { id: 'service-cloud', connector: 'salesforce', routeId: 'sf-pilot', envFile: 'salesforce.env' },
+  ];
+  const manifest = join(directory, 'sources.json');
+  const config = (sources) => writeFile(manifest, JSON.stringify({ version: 1, sources }));
+
+  await config([{ ...sources[0], routeId: sources[1].routeId }, sources[1]]);
+  started = openLauncher(manifest);
+  const [wrongRoute] = await started.closed;
+  assert.equal(wrongRoute, 1);
+  assert.match(started.stderr(), /bound to a different route/);
+  await started.stop();
+
+  await config(sources);
+  started = openLauncher(manifest);
+  const [line] = await Promise.race([once(started.lines, 'line', { signal: AbortSignal.timeout(15_000) }),
+    started.closed.then(() => assert.fail(started.stderr() || 'Source stack stopped before readiness'))]);
+  assert(!line.includes(jiraSecret) && !line.includes(flowSecret) && !Object.values(routeTokens).some((token) => line.includes(token)));
+  const [jira, salesforce] = JSON.parse(line).sources;
+  assert.deepEqual([jira.routeId, salesforce.routeId], ['jira-pilot', 'sf-pilot']);
+  const jiraBody = JSON.stringify({ timestamp: Date.now(), webhookEvent: 'jira:issue_created',
+    issue: { id: '5158', fields: { project: { id: '76603' } } } });
+  const jiraHeaders = { 'x-hub-signature': 'sha256=' + createHmac('sha256', jiraSecret).update(jiraBody).digest('hex') };
+  const salesforceBody = JSON.stringify({ schema: 'daleel.salesforce.case-created.v1', orgId: organization, recordTypeId: recordType, caseId });
+  const salesforceHeaders = { authorization: `Bearer ${flowSecret}` };
+  const deliveries = await Promise.all([send(jira.url, jiraBody, jiraHeaders), send(salesforce.url, salesforceBody, salesforceHeaders)]);
+  for (const delivery of deliveries) assert.deepEqual(await delivery.json(), { accepted: true, duplicate: false });
+  assert.equal(service.jobByRequestId('jira-pilot', 'jira:76603:5158').status, 'queued');
+  assert.equal(service.jobByRequestId('sf-pilot', `salesforce:${organization}:${caseId}`).status, 'queued');
+
+  await started.stop();
+  started = undefined;
+  for (const url of [jira.url, salesforce.url]) {
+    let closed = false;
+    for (let check = 0; check < 40 && !closed; check++) {
+      try { await (await fetch(url, { signal: AbortSignal.timeout(400) })).body?.cancel(); }
+      catch { closed = true; }
+      if (!closed) await delay(100);
+    }
+    assert.equal(closed, true, 'The adapter must close when its supervisor exits');
+  }
+
+  const occupied = createServer().listen(0, '127.0.0.1');
+  await once(occupied, 'listening');
+  try {
+    const occupiedPort = occupied.address().port;
+    const salesforceEnv = join(directory, 'salesforce.env');
+    await writeFile(salesforceEnv, `DALEEL_SALESFORCE_PORT=${occupiedPort}\n` +
+      (await readFile(salesforceEnv, 'utf8')).replace('DALEEL_SALESFORCE_PORT=0\n', ''));
+    started = openLauncher(manifest);
+    const [failure] = await started.closed;
+    assert.equal(failure, 1);
+    assert.match(started.stderr(), /Connector service-cloud (exited|did not report a ready listener)/);
+  } finally { await new Promise((done) => occupied.close(done)); }
+});
