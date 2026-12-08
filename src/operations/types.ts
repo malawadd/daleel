@@ -81,6 +81,18 @@ export interface OpsAuditEvent {
   observation?: Pick<OpsReview, 'owner' | 'keyHex' | 'custodyEpoch' | 'bindingRevision' | 'checkpoint'>;
 }
 
+export interface OpsAuditQuery {
+  routeId?: string;
+  jobId?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface OpsAuditPage {
+  events: OpsAuditEvent[];
+  nextCursor: string | null;
+}
+
 export interface OpsSnapshot {
   mode: OpsMode;
   routes: OpsRoute[];

@@ -89,6 +89,8 @@ Reuse the same stable `requestId` for a retry of the same payload, such as the s
 
 The operator API can page through the whole queue using `GET /v1/operations/queue`. Use `routeId` to select a supplier and `status` to filter jobs. Each page returns route-wide counts by status and a `nextCursor` to use with the same filters. Pages contain 30 jobs by default and accept `limit` from 1 to 100. New jobs above the current page are visible on refresh. The console uses the compact snapshot for route state and recent activity.
 
+`GET /v1/operations/audit` retrieves the operator's local activity history. Filter by `routeId`, `jobId`, or both. The response lists newest records first and returns a `nextCursor` for older records under the same filters. The default page size is 30 and `limit` may be 1 to 100. Job payloads and subject fields stay out of activity responses. Operator notes are included here for local investigation. For sharing evidence outside the operator console, use the signed, redacted export.
+
 ## Recovery and evidence
 
 Operations encrypts queued payloads and supplier tokens at rest. It shares authorized supplier trust between the queued operation and the existing final dispatch gate so a reviewed approval remains bounded to the observed owner, runtime key, custody revision and attachment revision. An approval expires and never triggers automatic delivery. Jobs whose completion is uncertain remain in review. Confirm the supplier outcome before recording its receipt or closing the job.

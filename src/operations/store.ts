@@ -6,7 +6,7 @@ import type { DispatchResult } from '../types.js';
 import { createHandoverEvidenceSigner } from './evidence.js';
 import type { HandoverEvidenceJob, HandoverEvidenceSigner, SignedHandoverEvidence } from './evidence.js';
 import { jobStatuses } from './types.js';
-import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute } from './types.js';
+import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute } from './types.js';
 
 const CLAIM_LIFETIME_MS = 180_000;
 const MAX_SUBJECT_BYTES = 512;
@@ -51,6 +51,17 @@ function queuePosition(cursor: string, routeId?: string, status?: JobStatus): [n
       return [decoded[2], decoded[3]];
     }
   } catch { /* Invalid cursors use the same public error. */ }
+  throw new OperationsStoreError('INVALID_CURSOR');
+}
+
+function auditPosition(cursor: string, routeId?: string, jobId?: string): number {
+  if (/^[A-Za-z0-9_-]{1,512}$/.test(cursor)) {
+    try {
+      const value: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+      if (Array.isArray(value) && value.length === 3 && value[0] === (routeId ?? null) &&
+          value[1] === (jobId ?? null) && Number.isSafeInteger(value[2]) && value[2] > 0) return value[2];
+    } catch { /* Reject the cursor below. */ }
+  }
   throw new OperationsStoreError('INVALID_CURSOR');
 }
 
@@ -138,6 +149,7 @@ const schema = `
   ) STRICT;
   CREATE INDEX IF NOT EXISTS ops_audit_by_route_kind ON ops_audit(route_id, kind, id);
   CREATE INDEX IF NOT EXISTS ops_audit_by_route ON ops_audit(route_id, id);
+  CREATE INDEX IF NOT EXISTS ops_audit_by_job ON ops_audit(job_id, id) WHERE job_id IS NOT NULL;
 `;
 
 type Row = Record<string, SQLOutputValue>;
@@ -520,6 +532,35 @@ export class OperationsStore {
   listAudit(limit = SUMMARY_LIMIT): OpsAuditEvent[] {
     return this.database.prepare('SELECT * FROM ops_audit ORDER BY id DESC LIMIT ?')
       .all(boundedLimit(limit)).map((row) => this.normalizeAudit(row));
+  }
+
+  auditPage({ routeId, jobId, limit = 30, cursor }: OpsAuditQuery = {}): OpsAuditPage {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new OperationsStoreError('INVALID_LIMIT');
+    const conditions: string[] = [];
+    const values: Array<number | string> = [];
+    if (routeId !== undefined) {
+      if (!this.database.prepare('SELECT 1 FROM ops_routes WHERE id = ?').get(routeId)) throw new OperationsStoreError('ROUTE_NOT_FOUND');
+      conditions.push('route_id = ?');
+      values.push(routeId);
+    }
+    if (jobId !== undefined) {
+      const job = this.database.prepare('SELECT route_id FROM ops_jobs WHERE id = ?').get(jobId);
+      if (!job || (routeId !== undefined && job.route_id !== routeId)) throw new OperationsStoreError('JOB_NOT_FOUND');
+      conditions.push('job_id = ?');
+      values.push(jobId);
+    }
+    if (cursor !== undefined) {
+      conditions.push('id < ?');
+      values.push(auditPosition(cursor, routeId, jobId));
+    }
+    const filter = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = this.database.prepare(`SELECT * FROM ops_audit ${filter} ORDER BY id DESC LIMIT ?`).all(...values, limit + 1);
+    const events = rows.slice(0, limit).map((row) => this.normalizeAudit(row));
+    const last = events.at(-1);
+    const nextCursor = rows.length > limit && last
+      ? Buffer.from(JSON.stringify([routeId ?? null, jobId ?? null, last.id])).toString('base64url')
+      : null;
+    return { events, nextCursor };
   }
 
   private evidenceJobs(routeId: string, events: readonly OpsAuditEvent[]): HandoverEvidenceJob[] {

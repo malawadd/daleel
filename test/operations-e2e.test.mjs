@@ -205,6 +205,18 @@ test('operators can filter and page queue jobs with compact action and summary r
       assert(!first.jobs.some(({ id }) => id === second.jobs[0].id));
       assert.equal(second.nextCursor, null);
       assert.equal((await read(`${filtered}&cursor=invalid`)).value.error, 'INVALID_CURSOR');
+
+      const audit = '/v1/operations/audit';
+      assert.equal((await read(audit, fixtureIntakeToken)).status, 401);
+      assert.equal((await read(`${audit}?routeId=missing`)).status, 404);
+      assert.equal((await read(`${audit}?jobId=missing`)).status, 404);
+      assert.equal((await read(`${audit}?routeId=${routeId}&extra=1`)).value.error, 'INVALID_QUERY');
+      const scoped = mustSucceed(await read(`${audit}?routeId=${routeId}&jobId=${first.jobs[0].id}`));
+      assert.deepEqual(scoped.events.map(({ type }) => type), ['job_queued']);
+      assert.equal(scoped.nextCursor, null);
+      const recent = mustSucceed(await read(`${audit}?routeId=${routeId}&limit=1`));
+      const older = mustSucceed(await read(`${audit}?routeId=${routeId}&cursor=${recent.nextCursor}`));
+      assert(older.events.every(({ id }) => id < recent.events[0].id));
     } finally {
       await running.close();
     }

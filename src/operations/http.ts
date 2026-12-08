@@ -7,7 +7,7 @@ import { OperationsError } from './service.js';
 import type { DaleelOperations } from './service.js';
 import { OperationsStoreError } from './store.js';
 import { jobStatuses } from './types.js';
-import type { JobStatus, OpsAction, OpsQueueQuery } from './types.js';
+import type { JobStatus, OpsAction, OpsAuditQuery, OpsQueueQuery } from './types.js';
 
 const base = '/v1/operations';
 
@@ -29,7 +29,7 @@ function invalidAction(): never {
 }
 
 function invalidQuery(): never {
-  throw new OperationsError(400, 'INVALID_QUERY', 'Check the route, queue status, page size, and cursor.');
+  throw new OperationsError(400, 'INVALID_QUERY', 'Check the filters, page size, and cursor.');
 }
 
 function validateParameters(query: URLSearchParams, allowed: readonly string[]): void {
@@ -37,15 +37,28 @@ function validateParameters(query: URLSearchParams, allowed: readonly string[]):
   if (names.length !== new Set(names).size || names.some((name) => !allowed.includes(name))) invalidQuery();
 }
 
+function pageLimit(query: URLSearchParams): number | undefined {
+  const limit = query.get('limit');
+  if (limit === null) return undefined;
+  if (!/^(?:[1-9][0-9]?|100)$/.test(limit)) invalidQuery();
+  return Number(limit);
+}
+
 function parseQueueQuery(query: URLSearchParams): OpsQueueQuery {
   validateParameters(query, ['routeId', 'status', 'limit', 'cursor']);
   const routeId = query.get('routeId') ?? undefined;
   const status = query.get('status') ?? undefined;
-  const limit = query.get('limit') ?? undefined;
   if ((routeId !== undefined && !isContextValue(routeId)) ||
-      (status !== undefined && !jobStatuses.includes(status as JobStatus)) ||
-      (limit !== undefined && !/^(?:[1-9][0-9]?|100)$/.test(limit))) invalidQuery();
-  return { routeId, status: status as JobStatus | undefined, limit: limit === undefined ? undefined : Number(limit), cursor: query.get('cursor') ?? undefined };
+      (status !== undefined && !jobStatuses.includes(status as JobStatus))) invalidQuery();
+  return { routeId, status: status as JobStatus | undefined, limit: pageLimit(query), cursor: query.get('cursor') ?? undefined };
+}
+
+function parseAuditQuery(query: URLSearchParams): OpsAuditQuery {
+  validateParameters(query, ['routeId', 'jobId', 'limit', 'cursor']);
+  const routeId = query.get('routeId') ?? undefined;
+  const jobId = query.get('jobId') ?? undefined;
+  if ((routeId !== undefined && !isContextValue(routeId)) || (jobId !== undefined && !isContextValue(jobId))) invalidQuery();
+  return { routeId, jobId, limit: pageLimit(query), cursor: query.get('cursor') ?? undefined };
 }
 
 function validatePayload(payload: unknown): void {
@@ -121,11 +134,12 @@ function sendError(response: ServerResponse, error: unknown): void {
       REQUEST_CONFLICT: [409, 'That request ID is already attached to different job content.'],
       ROUTE_EXISTS: [409, 'A route already uses that ID.'],
       ROUTE_NOT_FOUND: [404, 'That supplier route does not exist.'],
+      JOB_NOT_FOUND: [404, 'That job does not exist in the selected route.'],
       INVALID_PAYLOAD: [400, 'The job payload must be valid JSON within the size limit.'],
       INVALID_SUBJECT: [400, 'The job subject is invalid or too large.'],
-      INVALID_LIMIT: [400, 'The queue page size must be from 1 to 100.'],
+      INVALID_LIMIT: [400, 'The page size must be from 1 to 100.'],
       INVALID_QUEUE_STATUS: [400, 'Choose a supported queue status.'],
-      INVALID_CURSOR: [400, 'The cursor is invalid for the current queue filters.'],
+      INVALID_CURSOR: [400, 'The cursor is invalid for the current filters.'],
       NO_HANDOVER_EVIDENCE: [409, 'Approve a handover on this route before exporting evidence.'],
     };
     const known = codes[error.code];
@@ -162,12 +176,16 @@ export function createOperationsHttpHandler({ service, operatorToken, intake = [
         return sendJson(response, result.duplicate ? 200 : 201, { id: result.job.id, status: result.job.status, duplicate: result.duplicate });
       }
       if (path !== `${base}/snapshot` && path !== `${base}/action` && path !== `${base}/queue` &&
-          path !== `${base}/evidence`) throw new HttpInputError(404, 'NOT_FOUND');
+          path !== `${base}/evidence` && path !== `${base}/audit`) throw new HttpInputError(404, 'NOT_FOUND');
       if (!tokensMatch(accessTokenFrom(request), operatorToken)) throw new HttpInputError(401, 'UNAUTHORIZED');
       const query = new URLSearchParams(queryStart === -1 ? '' : target.slice(queryStart + 1));
       if (path === `${base}/queue`) {
         if (request.method !== 'GET') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
         return sendJson(response, 200, service.queue(parseQueueQuery(query)));
+      }
+      if (path === `${base}/audit`) {
+        if (request.method !== 'GET') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
+        return sendJson(response, 200, service.audit(parseAuditQuery(query)));
       }
       if (path === `${base}/evidence`) {
         if (request.method !== 'GET') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');

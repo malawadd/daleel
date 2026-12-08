@@ -86,6 +86,30 @@ test('queue pages retain older held jobs with tied timestamps and route-wide sta
   }
 });
 
+test('audit pages stay scoped and stable as newer work enters the queue', () => {
+  const store = new OperationsStore(':memory:', key, () => start);
+  try {
+    store.createRoute(connect(), 'reviewer');
+    store.createRoute(connect('support-us'), 'reviewer');
+    const { job } = store.enqueue(input('original'), 'intake');
+    store.holdQueued(job.routeId, held, 'observer');
+    for (let i = 0; i < 32; i++) store.enqueue(input(`unrelated:${i}`, 'support-us'), 'intake');
+    const route = store.auditPage({ routeId: job.routeId, limit: 1 });
+    assert.deepEqual(route.events.map(({ type }) => type), ['job_held']);
+    assert(route.nextCursor);
+    assert.throws(() => store.auditPage({ routeId: 'support-us', cursor: route.nextCursor }), { code: 'INVALID_CURSOR' });
+    assert.throws(() => store.auditPage({ routeId: 'support-us', jobId: job.id }), { code: 'JOB_NOT_FOUND' });
+    store.enqueue(input('newer'), 'intake');
+    const next = store.auditPage({ routeId: job.routeId, cursor: route.nextCursor });
+    assert.deepEqual(next.events.map(({ type }) => type), ['job_queued', 'route_connected']);
+    const jobPage = store.auditPage({ routeId: job.routeId, jobId: job.id });
+    assert.deepEqual(jobPage.events.map(({ jobId }) => jobId), [job.id, job.id]);
+    assert(!JSON.stringify(jobPage).includes(job.subject));
+  } finally {
+    store.close();
+  }
+});
+
 test('closing held work erases its queued envelope and closing cannot interrupt a claimed send', async () => {
   await fixtureDatabase(async (path) => {
     const store = new OperationsStore(path, key, () => start);

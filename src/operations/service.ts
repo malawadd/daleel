@@ -8,7 +8,7 @@ import type { SqliteGateStore } from '../store.js';
 import type { ChainReader, DispatchResult, ProofChallenge, SupplierTransport } from '../types.js';
 import type { SignedHandoverEvidence } from './evidence.js';
 import type { OperationsStore } from './store.js';
-import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot } from './types.js';
+import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot } from './types.js';
 
 export class OperationsError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
@@ -77,6 +77,10 @@ export class DaleelOperations {
 
   handoverEvidence(routeId: string): SignedHandoverEvidence {
     return this.options.store.handoverEvidence(routeId, this.options.mode);
+  }
+
+  audit(query: OpsAuditQuery = {}): OpsAuditPage {
+    return this.options.store.auditPage(query);
   }
 
   private route(id: string): OpsRoute {
