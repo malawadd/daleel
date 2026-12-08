@@ -129,7 +129,7 @@ async function withHarness(run) {
       });
       return { status: response.status, value: await response.json() };
     }
-    await run({ service, store, request, offer, wire, receipts,
+    await run({ service, store, request, offer, successor, wire, receipts,
       move(next) { position = next; }, useWrongSignature(next) { wrongSignature = next; },
       pauseProof(requestId) {
         const entered = Promise.withResolvers();
@@ -151,6 +151,28 @@ function accepted(response, status = 200) {
   assert.equal(response.status, status, JSON.stringify(response.value));
   return response.value;
 }
+
+test('Operations reserves all successor approval decisions for the customer review', async () => {
+  await withHarness(async ({ service, store, request, offer, successor, move, wire }) => {
+    const connection = offer(routeA);
+    const successorPolicy = { owner: successor.owner, keyHex: successor.keyHex, expiresAt: Date.now() + 300_000 };
+    const imported = { ...connection, policy: { ...connection.policy, successor: successorPolicy } };
+    assert.equal((await request('action', operatorToken, imported)).value.error, 'INVALID_CONNECTION');
+    store.createRoute(imported, 'existing-route');
+    await service.synchronize();
+    const { id } = accepted(await request('intake', intakeA, ticket('customer-decision')), 201);
+    move(2);
+    await service.synchronize();
+    const held = store.getRoute(routeA).review;
+    assert.equal(held.reason, 'SUCCESSOR_NOT_APPROVED');
+    accepted(await request('action', operatorToken, { type: 'release', routeId: routeA, jobIds: [id] }));
+    assert.equal(wire.deliveries, 0);
+    assert.equal(store.getJob(id).status, 'held');
+    accepted(await request('action', operatorToken, { type: 'approve', routeId: routeA, reviewId: held.id, note: 'Customer reviewed the new operator' }));
+    accepted(await request('action', operatorToken, { type: 'release', routeId: routeA, jobIds: [id] }));
+    assert.equal(wire.deliveries, 1);
+  });
+});
 
 test('an intake token can only enqueue on its configured route and cannot read, approve, or release', async () => {
   await withHarness(async ({ request, offer, store, wire }) => {

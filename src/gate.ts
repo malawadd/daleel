@@ -18,6 +18,8 @@ export interface DaleelGateOptions {
   routes: Route[];
   /** Rejects stale finalized chain observations. Defaults to 90 seconds. */
   maxCheckpointAgeMs?: number;
+  /** Require a review tied to the observed binding before accepting a successor. */
+  requireReviewedSuccessor?: boolean;
   /** Optional local administrative interlock, checked before loading a job and again immediately before sending. */
   canRelease?: (request: Readonly<DispatchRequest>) => boolean;
 }
@@ -98,7 +100,7 @@ export class DaleelGate {
 
   private async enforce(policy: RoutePolicy, stateKey: string): Promise<AuthorityState> {
     const state = await observeAuthority(this.options.chain, this.options.store, policy, stateKey, this.maxCheckpointAgeMs);
-    const reason = holdReason(state, Date.now(), policy);
+    const reason = holdReason(state, Date.now(), policy, this.options.requireReviewedSuccessor);
     if (reason) throw new Held(reason, state.checkpoint);
     return state;
   }
@@ -108,7 +110,7 @@ export class DaleelGate {
     const route = this.routes.get(routeId);
     if (!route) throw new Held('UNKNOWN_ROUTE');
     const state = await observeAuthority(this.options.chain, this.options.store, route.policy, route.stateKey, this.maxCheckpointAgeMs);
-    const reason = holdReason(state, Date.now(), route.policy);
+    const reason = holdReason(state, Date.now(), route.policy, this.options.requireReviewedSuccessor);
     return {
       routeId, status: reason ? 'held' : 'ready', reason, checkpoint: state.checkpoint, owner: state.owner,
       keyHex: state.verifiedKeyHex, custodyEpoch: state.custodyEpoch, bindingRevision: state.bindingRevision,

@@ -30,12 +30,10 @@ const reviewWindowMs = 10 * 60 * 1000;
 const approvalLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 
 function supportedPolicy(value: unknown): boolean {
-  if (!isRecord(value) || !hasExactKeys(value, [
+  return isRecord(value) && hasExactKeys(value, [
     'routeId', 'action', 'origin', 'chainId', 'tokenId', 'enrollment', 'expiresAt',
-    ...(Object.hasOwn(value, 'successor') ? ['successor'] : []),
-  ]) || !isRecord(value.enrollment) || !hasExactKeys(value.enrollment, ['checkpoint', 'owner', 'keyHex']) ||
-      !isRecord(value.enrollment.checkpoint) || !hasExactKeys(value.enrollment.checkpoint, ['height', 'hash', 'timeMs'])) return false;
-  return !Object.hasOwn(value, 'successor') || (isRecord(value.successor) && hasExactKeys(value.successor, ['owner', 'keyHex', 'expiresAt']));
+  ]) && isRecord(value.enrollment) && hasExactKeys(value.enrollment, ['checkpoint', 'owner', 'keyHex']) &&
+    isRecord(value.enrollment.checkpoint) && hasExactKeys(value.enrollment.checkpoint, ['height', 'hash', 'timeMs']);
 }
 
 function requiredText(value: string, max: number, code: string, label: string): string {
@@ -98,7 +96,7 @@ export class DaleelOperations {
   private gate(route: OpsRoute, transport: SupplierTransport): DaleelGate {
     const { tenantId, chain, gateStore, maxCheckpointAgeMs, store } = this.options;
     return new DaleelGate({
-      tenantId, chain, store: gateStore, maxCheckpointAgeMs, routes: [{ policy: route.policy, transport }],
+      tenantId, chain, store: gateStore, maxCheckpointAgeMs, requireReviewedSuccessor: true, routes: [{ policy: route.policy, transport }],
       canRelease: () => {
         const current = store.getRoute(route.id);
         return Boolean(current && !current.paused && current.version === route.version);

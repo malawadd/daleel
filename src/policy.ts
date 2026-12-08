@@ -169,7 +169,7 @@ export function advanceAuthority(previous: AuthorityState, chain: ChainSnapshot,
   return state;
 }
 
-export function holdReason(state: AuthorityState, now: number, policy: RoutePolicy): string | undefined {
+export function holdReason(state: AuthorityState, now: number, policy: RoutePolicy, requireReviewedSuccessor = false): string | undefined {
   if (policy.expiresAt <= now) return 'POLICY_EXPIRED';
   if (!state.active) return 'AGENT_INACTIVE';
   const approval = policy.reviewedApproval;
@@ -185,7 +185,10 @@ export function holdReason(state: AuthorityState, now: number, policy: RoutePoli
     return undefined;
   }
   if (state.grant === 'invalid' || state.grant === 'waiting') return state.reason ?? 'REAUTHORIZATION_REQUIRED';
-  if (state.grant === 'successor' && policy.successor && policy.successor.expiresAt <= now) return 'SUCCESSOR_APPROVAL_EXPIRED';
+  if (state.grant === 'successor') {
+    if (requireReviewedSuccessor || !policy.successor) return 'SUCCESSOR_NOT_APPROVED';
+    if (policy.successor.expiresAt <= now) return 'SUCCESSOR_APPROVAL_EXPIRED';
+  }
   if (state.referenceKeyHex === null) return 'REBIND_REQUIRED';
   return undefined;
 }

@@ -66,6 +66,8 @@ From the console, connect the approved HTTPS supplier by entering its route conf
 
 The supplier can export an offer from its approved route file. The offer contains the route’s bearer token, so share it through a private channel and keep the copy outside the public repository. Daleel verifies the supplier proof during connection.
 
+An Operations offer enrolls the original binding. The customer grants successor approval inside the console after observing the finalized change. On an older route that already has a static successor option, Operations still requires the customer's review before release.
+
 ```powershell
 node --env-file=.env scripts/operations-offer.mjs --name "Support triage" `
   --policy .daleel-private/route-policy.json --out .daleel-private/connection-offer.json
