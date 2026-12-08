@@ -3,7 +3,7 @@
 	import IntakeContractFields from './IntakeContractFields.svelte';
 	import Icon from './Icon.svelte';
 
-	type IntakeMode = 'open' | 'zendesk' | 'shared' | 'custom';
+	type IntakeMode = 'open' | 'zendesk' | 'shared' | 'dixa' | 'custom';
 	type DraftField = OpsIntakeField & { key: number };
 
 	const zendesk: OpsIntakeContract = {
@@ -21,11 +21,20 @@
 		version: 1,
 		fields: zendesk.fields.map((field) => field.name === 'ticketId' ? { ...field, maxBytes: 96 } : field)
 	};
+	const dixa: OpsIntakeContract = {
+		version: 1,
+		fields: [
+			{ name: 'conversationId', type: 'string', required: true, maxBytes: 36 },
+			{ name: 'eventType', type: 'string', required: true, maxBytes: 32 }
+		]
+	};
+	const presets = { zendesk, shared, dixa };
 
 	let { contract = $bindable(), disabled = false }: { contract: OpsIntakeContract | null; disabled?: boolean } = $props();
 	let mode = $state<IntakeMode>('open');
 	let fields = $state<DraftField[]>([]);
 	let nextKey = 0;
+	const preset = $derived(mode === 'open' || mode === 'custom' ? undefined : presets[mode]);
 
 	function addField() {
 		if (fields.length < 64) fields = [...fields, { key: nextKey++, name: '', type: 'string', required: true }];
@@ -33,7 +42,6 @@
 
 	function chooseMode(value: IntakeMode) {
 		if (value === 'custom') {
-			const preset = mode === 'zendesk' ? zendesk : mode === 'shared' ? shared : undefined;
 			if (preset) fields = preset.fields.map((field) => ({ ...field, key: nextKey++ }));
 			else if (!fields.length) addField();
 		}
@@ -41,11 +49,11 @@
 	}
 
 	$effect(() => {
-		contract = mode === 'open' ? null : mode === 'zendesk' ? zendesk : mode === 'shared' ? shared : {
+		contract = mode === 'custom' ? {
 			version: 1,
 			fields: fields.map((field) => ({ name: field.name.trim(), type: field.type, required: field.required,
 				...(field.type === 'string' && field.maxBytes !== undefined ? { maxBytes: field.maxBytes } : {}) }))
-		};
+		} : preset ?? null;
 	});
 </script>
 
@@ -57,12 +65,13 @@
 			<option value="open">Any JSON</option>
 			<option value="shared">Shared Zendesk and Intercom metadata</option>
 			<option value="zendesk">Zendesk ticket metadata</option>
+			<option value="dixa">Dixa conversation tag metadata</option>
 			<option value="custom">Custom fields</option>
 		</select>
 	</div>
 	<p class="ops-copy">The buyer defines this scope separately from the supplier policy. Use a new route ID to change it after connecting.</p>
-	{#if mode === 'zendesk' || mode === 'shared'}
-		<IntakeContractFields contract={mode === 'shared' ? shared : zendesk} />
+	{#if preset}
+		<IntakeContractFields contract={preset} />
 	{:else if mode === 'custom'}
 		{#each fields as field, index (field.key)}
 			<fieldset class="ops-intake-editor-row">
