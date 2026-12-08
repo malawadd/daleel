@@ -15,6 +15,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./evidence-web": {
+      "types": "./dist/evidence-web.d.ts",
+      "import": "./dist/evidence-web.js"
     }
   },
   "files": [
