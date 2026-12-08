@@ -219,8 +219,12 @@ test('authority checks keep running while another route recovers its durable que
             expiresAt: checkpoint.timeMs + 600_000 } }, actor);
       }
       const routeId = '01-paused';
-      for (let job = 0; job < 256; job++) {
-        store.enqueue({ routeId, requestId: 'saved-' + job, subject: 'Synthetic saved job', payload: { number: job } }, actor);
+      for (let offset = 0; offset < 256; offset += 16) {
+        const seeded = store.enqueueIntakeBatch(Array.from({ length: 16 }, (_, index) => {
+          const number = offset + index;
+          return { actor, input: { routeId, requestId: 'saved-' + number, subject: 'Synthetic saved job', payload: { number } } };
+        }));
+        assert(seeded.every((outcome) => !(outcome instanceof Error) && !outcome.duplicate));
       }
       assert.equal(store.setPaused(routeId, 1, true, actor, 'Pause until the successor is ready'), true);
       await service.synchronize('monitor-first-tick');
