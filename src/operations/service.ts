@@ -280,14 +280,17 @@ export class DaleelOperations {
         break;
       }
       case 'resolve': {
-        const note = requiredText(input.note, 280, 'INVALID_NOTE', 'reconciliation reason');
+        const note = requiredText(input.note, 280, 'INVALID_NOTE', 'reason');
         if (input.resolution === 'completed' && (!input.receiptId || !identifier.test(input.receiptId))) {
           throw new OperationsError(400, 'RECEIPT_REQUIRED', 'Record the receipt confirmed by the supplier.');
         }
         if (!store.resolve(input.jobId, input.resolution, actor, note, input.receiptId)) {
-          throw new OperationsError(409, 'JOB_NOT_UNCERTAIN', 'Only a job pending reconciliation can be resolved.');
+          if (input.resolution === 'completed') {
+            throw new OperationsError(409, 'JOB_NOT_UNCERTAIN', 'Only a job pending reconciliation can be marked completed.');
+          }
+          throw new OperationsError(409, 'JOB_NOT_CLOSABLE', 'Only queued, held, or uncertain jobs can be closed.');
         }
-        message = 'Recorded the operator’s reconciliation decision.';
+        message = input.resolution === 'closed' ? 'Closed the job and removed its stored payload.' : 'Recorded the confirmed receipt.';
         break;
       }
       case 'fixture-advance':

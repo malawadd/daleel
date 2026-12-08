@@ -18,7 +18,7 @@ const identifier = /^[a-zA-Z0-9._:-]{1,128}$/;
 const fingerprintPattern = /^sha256:[a-f0-9]{64}$/;
 const eventTypes = [
   'route_paused', 'route_resumed', 'release_started', 'job_held',
-  'job_delivered', 'job_uncertain', 'job_resolved',
+  'job_delivered', 'job_uncertain', 'job_resolved', 'job_closed',
 ] as const;
 type EventType = typeof eventTypes[number];
 

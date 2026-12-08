@@ -147,6 +147,19 @@ test('operations intake, custody hold, reviewed approval, selected release, and 
       assert.equal(byRequest(afterRestart, third.requestId).status, 'delivered');
       assert.equal(running.fixture.receipts().length, 3);
       assert(new Set(running.fixture.receipts().map(({ requestId }) => requestId)).size === 3);
+
+      const withdrawn = { requestId: 'support:withdrawn', subject: 'Withdrawn synthetic ticket', payload: { private: 'withdrawn payload' } };
+      await action({ type: 'pause', routeId, paused: true, note: 'Stop dispatch during vendor exit' });
+      const { id: withdrawnId } = mustSucceed(await intake(withdrawn));
+      const closed = (await action({ type: 'resolve', jobId: withdrawnId, resolution: 'closed', note: 'Vendor exit' })).snapshot;
+      assert.equal(byRequest(closed, withdrawn.requestId).status, 'closed');
+      assert(closed.audit.some(({ type, jobId }) => type === 'job_closed' && jobId === withdrawnId));
+      await action({ type: 'pause', routeId, paused: false, note: 'Approve other work' });
+      await action({ type: 'release', routeId, jobIds: [withdrawnId] });
+      const retriedWithdrawal = mustSucceed(await intake(withdrawn));
+      assert.equal(retriedWithdrawal.duplicate, true);
+      assert.equal(retriedWithdrawal.status, 'closed');
+      assert.equal(running.fixture.receipts().length, 3);
     } finally {
       await running.close();
     }

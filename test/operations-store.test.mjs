@@ -86,6 +86,28 @@ test('queue pages retain older held jobs with tied timestamps and route-wide sta
   }
 });
 
+test('closing held work erases its queued envelope and closing cannot interrupt a claimed send', async () => {
+  await fixtureDatabase(async (path) => {
+    const store = new OperationsStore(path, key, () => start);
+    try {
+      store.createRoute(connect(), 'reviewer');
+      const { job: sending } = store.enqueue(input('in-flight'), 'intake');
+      const { job: waiting } = store.enqueue(input('close-while-held'), 'intake');
+      assert(store.claim(sending.id, 'operator'));
+      assert.equal(store.resolve(sending.id, 'closed', 'operator', 'Cannot cancel an in-flight send'), undefined);
+      assert.equal(store.holdQueued(waiting.routeId, held, 'observer'), 1);
+      assert.equal(store.resolve(waiting.id, 'closed', 'operator', 'Retiring route').status, 'closed');
+      assert.equal(store.claim(waiting.id, 'operator'), undefined);
+      const readOnly = new DatabaseSync(path, { readOnly: true });
+      try {
+        assert.equal(readOnly.prepare('SELECT payload FROM ops_jobs WHERE id = ?').get(waiting.id).payload, null);
+      } finally { readOnly.close(); }
+    } finally {
+      store.close();
+    }
+  });
+});
+
 test('ticket subject and body, supplier bearer, and operator note stay protected in the database file', async () => {
   await fixtureDatabase(async (path) => {
     const note = 'private reviewer note for customer audit test';

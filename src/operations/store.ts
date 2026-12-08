@@ -471,16 +471,19 @@ export class OperationsStore {
     }
     return this.transaction(() => {
       const job = this.getJob(id);
-      if (!job || job.status !== 'uncertain') return undefined;
+      const canCloseWithoutSending = resolution === 'closed' && (job?.status === 'queued' || job?.status === 'held');
+      if (!job || (job.status !== 'uncertain' && !canCloseWithoutSending)) return undefined;
       const resolvedAt = this.now();
-      const details = { outcome: resolution, note, ...(receiptId ? { receiptId } : {}), resolvedAt };
+      const details = { outcome: resolution, note, ...(resolution === 'completed' && receiptId ? { receiptId } : {}), resolvedAt };
       const protectedResolution = this.crypto.seal(JSON.stringify(details), aad('resolution', job.routeId, id));
       const row = this.database.prepare(`
         UPDATE ops_jobs SET status = ?, resolution = ?, updated_at = ?, claim_id = NULL, claim_expires_at = NULL, payload = NULL
         WHERE id = ? RETURNING ${jobColumns}
       `).get(resolution === 'completed' ? 'delivered' : 'closed', protectedResolution, resolvedAt, id);
       if (!row) return undefined;
-      this.audit('job_resolved', actor, job.routeId, id, { note, evidenceId: job.result?.evidenceId });
+      this.audit(canCloseWithoutSending ? 'job_closed' : 'job_resolved', actor, job.routeId, id, {
+        note, evidenceId: job.result?.evidenceId,
+      });
       return this.normalizeJob(row);
     });
   }
@@ -550,7 +553,7 @@ export class OperationsStore {
       const rows = this.database.prepare(`
         SELECT * FROM ops_audit WHERE route_id = ? AND id > ? AND kind IN (
           'authority_observed', 'route_paused', 'route_resumed', 'release_started', 'job_held',
-          'job_delivered', 'job_uncertain', 'job_resolved'
+          'job_delivered', 'job_uncertain', 'job_resolved', 'job_closed'
         ) ORDER BY id LIMIT ?
       `).all(routeId, approvalEvent.id, EVIDENCE_TIMELINE_LIMIT + 1);
       const candidates = rows.map((row) => this.normalizeAudit(row));
