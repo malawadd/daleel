@@ -63,6 +63,8 @@ node --env-file=.env scripts/operations-offer.mjs --name "Support triage" `
 
 Enable a route-bound intake token and use `POST /v1/operations/intake` with `Authorization: Bearer …` and `Content-Type: application/json`. The server assigns the configured route to the intake token. For a local fixture, the token is `daleel-operations-fixture-intake`.
 
+Zendesk administrators can connect the [signed ticket intake adapter](zendesk.md) to queue minimal ticket metadata without an API token. Use the generic intake API below for other source systems.
+
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4410/v1/operations/intake `
   -Headers @{ Authorization = 'Bearer daleel-operations-fixture-intake' } `

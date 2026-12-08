@@ -21,6 +21,7 @@
     "demo": "node scripts/demo.mjs",
     "operations": "node scripts/operations.mjs",
     "operations:verify": "node scripts/operations-verify.mjs",
+    "operations:zendesk": "node scripts/zendesk-webhook.mjs",
     "testnet:read": "node scripts/testnet-smoke.mjs",
     "testnet:full": "node scripts/testnet-full-flow.mjs",
     "prepack": "npm run build"
