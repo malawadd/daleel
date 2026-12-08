@@ -48,6 +48,14 @@ The compact JWS has `alg=Ed25519` and `typ=daleel-supplier-receipt+jws`. Its pay
 
 Use the supplier’s `SqliteSupplierStore.exportReceipt(request)` to obtain the positive receipt after a lost response. Give it to the buyer through an existing trusted channel. The buyer can use `reconcileSupplierReceipt({ store, tenantId, request, signedReceipt })` offline with the original gate store. It can confirm a historical delivery after a custody change without a fresh supplier call or a fresh dispatch. The signature establishes what the original key holder attested about completion. Independent evidence from the downstream system is needed to establish its side effects and timing.
 
+The supplier can export from its existing SQLite archive using the source checkout. Use a new file in a private directory. The receipt carries request and supplier metadata, so share it with the buyer through the existing authorized channel.
+
+```powershell
+npm run supplier:receipt -- --database .daleel-private/supplier/receipts.sqlite `
+  --tenant buyer-team --route support-triage --action classify-ticket `
+  --request case-0091 --out .daleel-private/case-0091.jws
+```
+
 An absent receipt leaves the outcome uncertain. Independent side effects and the SQLite receipt commit are separate operations. Configure the supplier's real worker to persist its own request ID and make the downstream action idempotent. The ephemeral recipient key lives in its supplier worker, so send each proof and delivery to the same worker. Advance, restore or rotate authority only after reading finalized Concordium state. Finalization, observation, sending and supplier execution occur at different times, so track the observation window in any live pilot. [Temporal external activity idempotency](https://docs.temporal.io/activity-definition#idempotency) · [Stripe indeterminate results](https://docs.stripe.com/error-low-level)
 
 The repo includes an example [Node SDK and Python sidecar integration](../examples/README.md) plus an environment-driven loopback runner in `scripts/buyer.mjs`.
