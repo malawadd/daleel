@@ -30,4 +30,4 @@ npm run build
 npm start
 ```
 
-`npm start` binds the built console to `127.0.0.1:3000` by default. The browser calls same-origin SvelteKit endpoints. The console is a local demo for synthetic dispatches and a shared driver state. Customer deployments can use the separate [SDK and HTTP integrations](../README.md).
+`npm start` binds the built console to `127.0.0.1:3000` by default. Open the address printed by the server so the browser and SvelteKit use the same origin. Set the adapter's `ORIGIN` explicitly if you access the console through a different hostname or a proxy. The console is a local demo for synthetic dispatches and a shared driver state. Customer deployments can use the separate [SDK and HTTP integrations](../README.md).
