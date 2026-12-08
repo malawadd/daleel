@@ -4,7 +4,19 @@ Daleel Operations gives a customer a persistent queue and a review console for w
 
 ## Run the local workflow
 
-Use Node.js 24. From the repository root, run the Operations backend and keep that terminal open.
+Use Node.js 24. From the repository root, install both workspaces and start the local practice workflow in one terminal.
+
+```powershell
+npm ci
+npm ci --prefix demo-ui
+npm run operations:console
+```
+
+Open the printed `/operations` URL, usually `http://127.0.0.1:3000/operations`. The launcher validates the production console against the fixture before reporting readiness. It binds both services to loopback, provisions the fixture credential internally, and stops both on Ctrl+C. After compiling, run `node scripts/operations-console.mjs --ui-port 0 --directory .daleel-private/operations-practice` to use an available port and a separate practice state directory.
+
+### Run the development servers separately
+
+For HMR, run the Operations backend and keep that terminal open.
 
 ```powershell
 npm ci
@@ -48,7 +60,7 @@ Use a private environment file or your deployment's secret store. Supply these s
 node --env-file=.env scripts/operations.mjs --profile testnet
 ```
 
-Configure the SvelteKit server with `DALEEL_OPERATIONS_URL` if the backend uses a different loopback port. Pass `DALEEL_OPERATIONS_TOKEN` to the SvelteKit server as a server-side secret. Keep the browser console within the operator access boundary. For remote access, authenticate operators at the reverse proxy or your identity-aware gateway. The backend listens on loopback.
+Configure the SvelteKit server with `DALEEL_OPERATIONS_URL` if the backend uses a different loopback port. Pass `DALEEL_OPERATIONS_TOKEN` to the SvelteKit server as a server-side secret. When starting the SvelteKit adapter directly, set `HOST=127.0.0.1` and `ORIGIN` to the actual local browser origin, for example `http://127.0.0.1:3000`. The operator console checks the socket address and origin and rejects forwarded requests. Use direct local access. A shared remote deployment needs an authenticated operations surface integrated with the customer's identity system.
 
 From the console, connect the approved HTTPS supplier by entering its route configuration and provisioned bearer token. Use `ConcordiumTestnetReader` to obtain the chain coordinates and confirmed binding, and agree on those with the supplier. Use the [typed route-policy example](../examples/route-policy.example.json) as a starting point. Keep ticket bodies in the payload and use subject labels that are suitable for the operator queue.
 

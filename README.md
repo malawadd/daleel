@@ -1,29 +1,24 @@
 # Daleel
 
-Daleel protects an existing outbound agent call when the service changes operators. It reads the agent's finalized Concordium registry history, applies the customer's local approval, and encrypts each job for the runtime key that proved control. The agent ID and supplier URL can stay the same through a handover.
+Daleel gives customers control over queued work when a third-party agent changes operators. It checks finalized Concordium ownership and runtime keys, holds work during a change, and lets a customer approve the new binding. The customer's selected jobs are then encrypted for the runtime key that proved control. The agent ID and supplier URL can stay the same through a handover.
 
-In the demo, two customers dispatch fictional support tickets to the same service. A transfer holds both routes. Once the successor attaches its runtime key, work resumes only for the customer who preapproved that owner and key. The supplier records an opaque receipt when it actually accepts a job.
+The full Operations workflow passed on Concordium Testnet agent **2006**. Two jobs remained held after transfer and through a restart. A stale review was rejected. After explicit successor approval, only one selected job went to the successor and received a receipt. [Public evidence](docs/operations-testnet-evidence.json) · [Transfer on CCDExplorer](https://ccdexplorer.io/testnet/transaction/85089015df99f57c7a1629592f0fb11b6af000fb7cac378e6e31d35c3b81f9c1)
 
 [Watch the Testnet walkthrough](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
 
 ## Run Daleel Operations
 
-Operations is the customer workspace. Connect a supplier, accept tickets from a route-bound intake, check what changed in the agent registry, record a successor approval, and release selected jobs. The queue, reviews, and receipts survive restart. [Operations setup](docs/operations.md)
+Operations is the customer workspace. Connect a supplier, accept tickets from a route-bound intake, review an authority change, release or close queued jobs, and download signed handover evidence. The queue, reviews, and receipts survive restart. [Operations setup](docs/operations.md)
 
-Use Node.js 24. Start the backend with a fictional supplier and a local practice queue.
+Use Node.js 24. Install both workspaces, then start the production-built console with a fictional supplier and a local practice queue.
 
 ```sh
 npm ci
-npm test
-npm run operations
-```
-
-Start the SvelteKit console in a second terminal and open `http://127.0.0.1:5173/operations`.
-
-```sh
 npm ci --prefix demo-ui
-npm run dev --prefix demo-ui -- --host 127.0.0.1
+npm run operations:console
 ```
+
+Open the URL printed by the launcher, usually `http://127.0.0.1:3000/operations`. Run `node scripts/operations-console.mjs --ui-port 0` to reuse the compiled console on an available port.
 
 ## Run the original replay
 
@@ -65,13 +60,16 @@ const result = await gate.dispatch(
 ```
 
 - [Node and Python quickstarts](examples/README.md) show direct SDK use and the authenticated local HTTP sidecar.
+- [Zendesk intake](docs/zendesk.md) queues signed ticket metadata through native events or a ticket-created trigger. The generic intake API accepts jobs from another source on a route-bound token.
 - [MCP example](examples/customer-mcp/README.md) puts Daleel inside a customer MCP tool and controls whether a supplier MCP tool executes.
+- [Supplier preflight](docs/mainnet-preflight.md) checks a public agent's registry attachment at one finalized Mainnet or Testnet checkpoint without credentials.
 - [Supplier protocol](docs/protocol.md) specifies the proof, encryption, local policy, and receipt handling.
 - [Testnet reproduction](docs/testnet.md) covers the actual custody transfer, key attachment, and finality checks.
+- [Market and pilot brief](docs/market-research.md) compares Daleel with current buyer workflows and identifies prospect companies to validate the fit.
 - [Submission brief](docs/submission.md) includes the demo script, public evidence, and a path to a pilot.
 
 ## Support boundary
 
-Daleel v0.1 supports the pinned Concordium Testnet CIS-8004 and CIS-8 deployment, one Ed25519 supplier proof profile, HTTPS transport and a local SQLite ledger. The bundled fixture opts into loopback HTTP. The gate and supplier check finalized state before dispatch and execution. A newer chain state can finalize between a check and the network send. Daleel holds when it cannot verify the chain or its history. Ambiguous delivery requires receipt reconciliation before a retry. Production work includes a mainnet adapter, reliable node access, and an operational review of key custody and dispatch boundaries.
+Daleel supports gated delivery against the pinned Concordium Testnet CIS-8004 and CIS-8 deployment, one Ed25519 supplier proof profile, HTTPS transport, and a local SQLite ledger. Mainnet support checks registry attachment readiness. The bundled fixture opts into loopback HTTP. The gate and supplier each check finalized state before dispatch and execution. A newer block can finalize between a check and a network send. Missing or unverified authority holds work. An ambiguous delivery requires operator reconciliation. A production pilot needs an enrolled supplier, operator authentication, reliable node access, and review of key custody and dispatch boundaries.
 
 Licensed under [Apache-2.0](LICENSE).

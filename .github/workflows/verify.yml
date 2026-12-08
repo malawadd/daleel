@@ -34,6 +34,7 @@ jobs:
       - run: npm ci --prefix demo-ui
       - run: npm run check --prefix demo-ui
       - run: npm run build --prefix demo-ui
+      - run: node --test test/operations-console-smoke.mjs
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
