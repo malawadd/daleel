@@ -1191,9 +1191,10 @@
 
 					<div class="ops-stats" aria-label="Jobs on the current route">
 						{#each stats as stat (stat.id)}
-							<dl class="ops-stat"><div><dt>{stat.id === 'queued' && activeReleaseHold ? 'Queued' : stat.label}</dt><dd>{counts?.[stat.id] ?? '—'}</dd></div>
-								<span class:stat-held={stat.id === 'held'} class:stat-unsettled={stat.id === 'uncertain'}><Icon name={stat.icon} size={15} /></span>
-							</dl>
+							<div class="ops-stat">
+								<dl><dt>{stat.id === 'queued' && activeReleaseHold ? 'Queued' : stat.label}</dt><dd>{counts?.[stat.id] ?? '—'}</dd></dl>
+								<span aria-hidden="true" class:stat-held={stat.id === 'held'} class:stat-unsettled={stat.id === 'uncertain'}><Icon name={stat.icon} size={15} /></span>
+							</div>
 						{/each}
 					</div>
 

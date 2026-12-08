@@ -43,9 +43,9 @@
 </script>
 
 <section class="ops-fleet-stats" aria-label="Supplier work totals">
-	<dl class="ops-stat"><div><dt>Held jobs</dt><dd>{held ?? '—'}</dd></div><span class="stat-held"><Icon name="hold" size={16} /></span></dl>
-	<dl class="ops-stat"><div><dt>Needs reconciliation</dt><dd>{uncertain ?? '—'}</dd></div><span class="stat-unsettled"><Icon name="review" size={16} /></span></dl>
-	<dl class="ops-stat ops-fleet-oldest"><div><dt>Oldest open job</dt><dd>{summary ? oldest == null ? 'None' : elapsedWorkTime(oldest, summary.capturedAt) : '—'}</dd></div><span><Icon name="clock" size={16} /></span></dl>
+	<div class="ops-stat"><dl><dt>Held jobs</dt><dd>{held ?? '—'}</dd></dl><span class="stat-held" aria-hidden="true"><Icon name="hold" size={16} /></span></div>
+	<div class="ops-stat"><dl><dt>Needs reconciliation</dt><dd>{uncertain ?? '—'}</dd></dl><span class="stat-unsettled" aria-hidden="true"><Icon name="review" size={16} /></span></div>
+	<div class="ops-stat ops-fleet-oldest"><dl><dt>Oldest open job</dt><dd>{summary ? oldest == null ? 'None' : elapsedWorkTime(oldest, summary.capturedAt) : '—'}</dd></dl><span aria-hidden="true"><Icon name="clock" size={16} /></span></div>
 </section>
 
 <section class="ops-panel ops-fleet-panel" aria-labelledby="fleet-heading" aria-busy={busy}>

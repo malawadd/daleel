@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { verifyHandoverEvidenceWeb, type HandoverEvidenceDocument } from '../../../../src/evidence-web.js';
 	import Icon from '../operations/Icon.svelte';
 	import example from './example.json';
@@ -22,10 +23,12 @@
 	const localTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 
 	let input = $state<HTMLInputElement>();
+	let fingerprintInput = $state<HTMLInputElement>();
 	let selected = $state.raw<SelectedEvidence | null>(null);
 	let result = $state.raw<Verification | null>(null);
 	let fingerprint = $state('');
 	let failure = $state('');
+	let fingerprintInvalid = $state(false);
 	let checking = $state(false);
 	let requestId = 0;
 
@@ -40,7 +43,15 @@
 		requestId += 1;
 		result = null;
 		failure = '';
+		fingerprintInvalid = false;
 		checking = false;
+	}
+
+	async function reportFingerprintError(message: string, id: number) {
+		failure = message;
+		fingerprintInvalid = true;
+		await tick();
+		if (id === requestId) fingerprintInput?.focus();
 	}
 
 	function chooseFile(file: File | undefined) {
@@ -67,7 +78,7 @@
 		const id = requestId;
 		const pin = expected.trim().toLowerCase();
 		if (pin && !fingerprintPattern.test(pin)) {
-			failure = 'Enter the full SHA-256 fingerprint, including the sha256: prefix.';
+			await reportFingerprintError('Enter the full SHA-256 fingerprint, including the sha256: prefix.', id);
 			return;
 		}
 		checking = true;
@@ -80,7 +91,11 @@
 				result = { report, fingerprint: (envelope as { fingerprint: string }).fingerprint, pinned: Boolean(pin) };
 			}
 		} catch (cause) {
-			if (id === requestId) failure = friendlyFailure(cause);
+			if (id === requestId) {
+				const message = friendlyFailure(cause);
+				if (cause instanceof Error && cause.message.includes('fingerprint mismatch')) await reportFingerprintError(message, id);
+				else failure = message;
+			}
 		} finally {
 			if (id === requestId) checking = false;
 		}
@@ -118,7 +133,7 @@
 	</div>
 </header>
 
-<main class="frame verify" id="main-content">
+<main class="frame verify" id="main-content" tabindex="-1">
 	<header class="hero">
 		<div>
 			<h1>Verify a handover</h1>
@@ -136,8 +151,8 @@
 			{#if selected && 'envelope' in selected}<p class="muted">Example handover loaded.</p>{/if}
 			<label for="fingerprint">Expected signing fingerprint <span>optional</span></label>
 			<input id="fingerprint" type="text" maxlength="71" placeholder="sha256:…" spellcheck="false"
-				autocomplete="off" autocapitalize="off" aria-describedby="fingerprint-hint"
-				bind:value={fingerprint} oninput={resetResult} />
+				autocomplete="off" autocapitalize="off" aria-describedby={fingerprintInvalid ? 'fingerprint-hint verification-error' : 'fingerprint-hint'}
+				aria-invalid={fingerprintInvalid ? 'true' : undefined} bind:this={fingerprintInput} bind:value={fingerprint} oninput={resetResult} />
 			<p id="fingerprint-hint" class="muted">Get this value directly from the deployment owner to verify who signed the export.</p>
 			<div class="form-actions">
 				<button type="submit" class="button" disabled={!selected || checking}>
@@ -146,7 +161,7 @@
 				<button type="button" class="secondary-button" onclick={showExample}>Try an example</button>
 				{#if selected}<button type="button" class="text-button clear" onclick={clearEvidence}>Clear</button>{/if}
 			</div>
-			{#if failure}<p class="failure" role="alert">{failure}</p>{/if}
+			{#if failure}<p id="verification-error" class="failure" role="alert">{failure}</p>{/if}
 		</form>
 
 		<section class="panel signature" aria-labelledby="signature-heading">
