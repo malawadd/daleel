@@ -35,5 +35,7 @@ export {
   listenZendeskWebhook, ZENDESK_TICKET_CREATED_PATH, ZENDESK_TICKET_CREATED_TRIGGER_PATH, ZENDESK_TICKET_CREATED_TRIGGER_SCHEMA,
 } from './connectors/zendesk.js';
 export type { ZendeskWebhookMode, ZendeskWebhookOptions } from './connectors/zendesk.js';
+export { INTERCOM_TICKET_CREATED_PATH, listenIntercomWebhook } from './connectors/intercom.js';
+export type { IntercomWebhookOptions } from './connectors/intercom.js';
 export { verifyHandoverEvidence } from './operations/evidence.js';
 export type { HandoverEvidenceDocument, SignedHandoverEvidence } from './operations/evidence.js';

@@ -1,8 +1,9 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { createServer as createHttpServer, type IncomingMessage, type RequestListener, type Server as HttpServer } from 'node:http';
+import { createServer as createHttpServer, type RequestListener, type Server as HttpServer } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer, type ServerOptions as HttpsServerOptions } from 'node:https';
 import { HttpInputError, sendHttpError, sendJson } from '../http.js';
-import { hasExactKeys, isAccessToken, isRecord } from '../protocol.js';
+import { hasExactKeys, isRecord } from '../protocol.js';
+import { intakeEndpoint, parseWebhookJson, readRawJson, singleHeader } from './webhook-intake.js';
 
 export const ZENDESK_TICKET_CREATED_PATH = '/webhooks/zendesk/ticket-created';
 export const ZENDESK_TICKET_CREATED_TRIGGER_PATH = '/webhooks/zendesk/trigger/ticket-created';
@@ -32,41 +33,8 @@ export interface ZendeskWebhookOptions {
   fetch?: typeof globalThis.fetch;
 }
 
-function singleHeader(request: IncomingMessage, name: string): string | undefined {
-  const values = request.headersDistinct[name];
-  return values?.length === 1 ? values[0] : undefined;
-}
-
 function parseTime(value: unknown): number {
   return typeof value === 'string' && isoTime.test(value) ? Date.parse(value) : NaN;
-}
-
-async function readRawJson(request: IncomingMessage): Promise<Buffer> {
-  const contentType = singleHeader(request, 'content-type');
-  const encoding = singleHeader(request, 'content-encoding');
-  if (contentType?.split(';')[0]?.trim().toLowerCase() !== 'application/json' ||
-      (request.headersDistinct['content-encoding'] && encoding?.toLowerCase() !== 'identity')) {
-    throw new HttpInputError(415, 'JSON_REQUIRED');
-  }
-  if (Number(request.headers['content-length']) > maxBodyBytes) throw new HttpInputError(413, 'BODY_TOO_LARGE');
-
-  const chunks: Buffer[] = [];
-  let length = 0;
-  for await (const part of request.iterator({ destroyOnReturn: false })) {
-    const chunk = Buffer.isBuffer(part) ? part : Buffer.from(part);
-    length += chunk.length;
-    if (length > maxBodyBytes) throw new HttpInputError(413, 'BODY_TOO_LARGE');
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks, length);
-}
-
-function parseEvent(raw: Buffer): unknown {
-  try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
-  } catch {
-    throw new HttpInputError(400, 'INVALID_JSON');
-  }
 }
 
 function projectNativeEvent(event: unknown, accountId: string) {
@@ -114,12 +82,7 @@ function projectTriggerEvent(event: unknown, accountId: string) {
 function makeHandler({
   operationsUrl, intakeToken, signingSecret, accountId, mode = 'native', now = Date.now, fetch = globalThis.fetch,
 }: ZendeskWebhookOptions): RequestListener {
-  const operations = new URL(operationsUrl);
-  if (operations.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(operations.hostname) ||
-      operations.pathname !== '/' || operations.username || operations.password || operations.search || operations.hash) {
-    throw new Error('DALEEL_OPERATIONS_URL requires a literal loopback HTTP origin');
-  }
-  if (!isAccessToken(intakeToken)) throw new Error('DALEEL_INTAKE_TOKEN requires a valid route intake token');
+  const intake = intakeEndpoint(operationsUrl, intakeToken);
   if (typeof signingSecret !== 'string' || !/^[!-~]{16,256}$/.test(signingSecret)) {
     throw new Error('DALEEL_ZENDESK_SIGNING_SECRET requires the webhook signing secret');
   }
@@ -129,7 +92,6 @@ function makeHandler({
   if (mode !== 'native' && mode !== 'trigger') throw new Error('DALEEL_ZENDESK_MODE requires native or trigger');
   const path = mode === 'trigger' ? ZENDESK_TICKET_CREATED_TRIGGER_PATH : ZENDESK_TICKET_CREATED_PATH;
   const projectEvent = mode === 'trigger' ? projectTriggerEvent : projectNativeEvent;
-  const intake = new URL('/v1/operations/intake', operations);
 
   return async (request, response) => {
     try {
@@ -142,12 +104,12 @@ function makeHandler({
           !Number.isFinite(signatureTime) || Math.abs(now() - signatureTime) > maxSignatureAgeMs) {
         throw new HttpInputError(403, 'INVALID_SIGNATURE');
       }
-      const raw = await readRawJson(request);
+      const raw = await readRawJson(request, maxBodyBytes);
       const expected = createHmac('sha256', signingSecret).update(timestamp).update(raw).digest('base64');
       if (!timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
         throw new HttpInputError(403, 'INVALID_SIGNATURE');
       }
-      const job = projectEvent(parseEvent(raw), accountId);
+      const job = projectEvent(parseWebhookJson(raw), accountId);
 
       let status: number | undefined;
       try {

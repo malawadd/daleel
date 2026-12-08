@@ -64,7 +64,7 @@ Use [named Operations operators](operations-operators.md) when the buyer's revie
 node --env-file=.env scripts/operations.mjs --profile testnet
 ```
 
-Configure the SvelteKit server with `DALEEL_OPERATIONS_URL` if the backend uses a different loopback port. Pass `DALEEL_OPERATIONS_TOKEN` to the SvelteKit server as a server-side secret. When starting the SvelteKit adapter directly, set `HOST=127.0.0.1` and `ORIGIN` to the actual local browser origin, for example `http://127.0.0.1:3000`. The operator console checks the socket address and origin and rejects forwarded requests. Use direct local access. A shared remote deployment needs an authenticated operations surface integrated with the customer's identity system.
+Configure the SvelteKit server with `DALEEL_OPERATIONS_URL` if the backend uses a different loopback port. For direct local access, pass `DALEEL_OPERATIONS_TOKEN` as a server-side secret, set `HOST=127.0.0.1` and set `ORIGIN` to the local browser origin, for example `http://127.0.0.1:3000`. For a private team pilot, connect the console to the buyer’s [OIDC proxy](operations-oidc.md) so each operator uses their own permissions and audit identity.
 
 From the console, connect the approved HTTPS supplier by entering its route configuration and provisioned bearer token. Use `ConcordiumTestnetReader` to obtain the chain coordinates and confirmed binding, and agree on those with the supplier. Use the [typed route-policy example](../examples/route-policy.example.json) as a starting point. Keep ticket bodies in the payload and use subject labels that are suitable for the operator queue.
 
@@ -84,6 +84,8 @@ node --env-file=.env scripts/operations-offer.mjs --name "Support triage" `
 Enable a route-bound intake token and use `POST /v1/operations/intake` with `Authorization: Bearer …` and `Content-Type: application/json`. The server assigns the configured route to the intake token. For a local fixture, the token is `daleel-operations-fixture-intake`.
 
 Zendesk administrators can connect the [signed ticket intake adapter](zendesk.md) to queue minimal ticket metadata without an API token. Use the generic intake API below for other source systems.
+
+Intercom administrators can use the [signed ticket creation adapter](intercom.md) to queue minimal metadata from one dedicated ticket type.
 
 When connecting a supplier, the buyer can set an [intake contract](operations-intake-contracts.md) declaring exactly which metadata fields this route may receive. The queue validates that contract before storing new work, and the review can identify the immutable contract alongside the successor binding.
 
@@ -136,7 +138,9 @@ Verify the downloaded file and decode the readable report. Share the deployment 
 npm run operations:evidence -- ./daleel-handover.json --fingerprint sha256:<fingerprint>
 ```
 
-The verifier checks exact signed bytes and a supplied pin. With an embedded key alone it verifies file integrity under the key carried in the file. The signature authenticates the customer's report of observed chain state and local decisions. Independently check the block and authority on Concordium for ledger assurance.
+The browser verifier is also available at `/verify` on the built console. Open the page, choose the export and optionally enter an independently obtained signing fingerprint. The browser verifies the file locally using Ed25519. Other applications can integrate the portable verifier with `verifyHandoverEvidenceWeb` from `@malawadd/daleel/evidence-web`.
+
+With an embedded key alone, both verifiers check file integrity under the key carried in the file. Supplying a fingerprint established independently authenticates the signing key. Independently check the block and authority on Concordium for ledger assurance.
 
 The live monitor checks finalized authority using a 20-second default interval. `DALEEL_OPERATIONS_MONITOR_MS` can be set from 15000 through 120000. When catching up, the route review records the verified checkpoint and observed target in its `history` field while delivery stays held. A release independently checks current finalized state and obtains a new supplier proof. For known Testnet receipts, see the [public evidence and cold-history behavior](testnet.md).
 

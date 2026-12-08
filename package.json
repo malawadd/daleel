@@ -42,6 +42,7 @@
     "operations:state": "node scripts/operations-state.mjs",
     "supplier:receipt": "node scripts/supplier-receipt.mjs",
     "operations:zendesk": "node scripts/zendesk-webhook.mjs",
+    "operations:intercom": "node scripts/intercom-webhook.mjs",
     "testnet:read": "node scripts/testnet-smoke.mjs",
     "testnet:full": "node scripts/testnet-full-flow.mjs",
     "prepack": "npm run build"
