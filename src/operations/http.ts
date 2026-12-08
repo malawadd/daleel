@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, RequestListener, Server, ServerResponse } from 'node:http';
 import { Held } from '../authority.js';
+import { attachRequestDrain, type DrainingHttpServer } from '../http-drain.js';
 import { HttpInputError, accessTokenFrom, readJsonRequest, sendJson, tokensMatch } from '../http.js';
 import { hasExactKeys, isAccessToken, isContextValue, isRecord, MAX_JOB_BYTES } from '../protocol.js';
 import { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES } from '../types.js';
@@ -339,44 +340,17 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
   };
 }
 
-export type OperationsHttpServer = Server & {
-  /** Stop accepting requests and wait for accepted handlers, even when their callers disconnect. */
-  closeAfterHandlers(): Promise<void>;
-};
+export type OperationsHttpServer = DrainingHttpServer<Server>;
 
 export async function listenOperationsHttp({ host = '127.0.0.1', port = 4410, ...options }: OperationsListenOptions): Promise<OperationsHttpServer> {
   if ((host !== '127.0.0.1' && host !== '::1') || !Number.isSafeInteger(port) || port < 0 || port > 65535) {
     throw new Error('Operations requires a literal loopback address and a valid port');
   }
-  const handle = createOperationsHttpHandler(options);
-  const handlers = new Set<Promise<void>>();
-  let shutdown: Promise<void> | undefined;
-  const server = createServer({ requestTimeout: 20_000, headersTimeout: 5_000 }, (request, response) => {
-    if (shutdown) {
-      response.setHeader('connection', 'close');
-      sendJson(response, 503, { error: 'OPERATIONS_UNAVAILABLE', message: 'The Operations service is shutting down.' });
-      return;
-    }
-    const task = Promise.resolve().then(() => handle(request, response));
-    handlers.add(task);
-    void task.then(() => { handlers.delete(task); }, () => {
-      handlers.delete(task);
-      if (!response.destroyed) response.destroy();
-    });
-  });
+  const server = attachRequestDrain(createServer({ requestTimeout: 20_000, headersTimeout: 5_000 }), createOperationsHttpHandler(options),
+    { error: 'OPERATIONS_UNAVAILABLE', message: 'The Operations service is shutting down.' });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => { server.off('error', reject); resolve(); });
   });
-  return Object.assign(server, {
-    closeAfterHandlers(): Promise<void> {
-      return shutdown ??= Promise.resolve().then(async () => {
-        const closed = new Promise<void>((resolve, reject) => {
-          server.close((error) => error ? reject(error) : resolve());
-        });
-        const [socket] = await Promise.allSettled([closed, ...handlers]);
-        if (socket.status === 'rejected') throw socket.reason;
-      });
-    },
-  });
+  return server;
 }

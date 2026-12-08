@@ -15,6 +15,8 @@ export { reconcileSupplierReceipt, SupplierReceiptReconciliationError } from './
 export type { ReconcileSupplierReceiptOptions } from './reconciliation.js';
 export { createBuyerHttpHandler, listenBuyerHttp } from './http.js';
 export type { BuyerHttpOptions, BuyerListenOptions } from './http.js';
+export { attachRequestDrain } from './http-drain.js';
+export type { DrainingHttpServer } from './http-drain.js';
 export { ConcordiumTestnetReader, TESTNET_CHAIN_ID, accountAliasEqual, preflightConcordiumSupplier } from './concordium.js';
 export type { ConcordiumSupplierPreflightOptions, ConcordiumSupplierPreflightReport, ConcordiumTestnetOptions } from './concordium.js';
 export { supplierOrigin } from './policy.js';
