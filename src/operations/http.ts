@@ -202,10 +202,10 @@ function accessOperator(request: IncomingMessage, sessions: readonly OperatorSes
   return operator;
 }
 
-function rejectOperatorInfoMethod(response: ServerResponse): void {
+function rejectReadOnlyMethod(response: ServerResponse): void {
   response.writeHead(405, { allow: 'GET', 'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-  response.end(JSON.stringify({ error: 'METHOD_NOT_ALLOWED', message: 'Read operator information with GET.' }));
+  response.end(JSON.stringify({ error: 'METHOD_NOT_ALLOWED', message: 'Read this endpoint with GET.' }));
 }
 
 export function createOperationsHttpHandler({ service, operatorToken, operators, intake = [] }: OperationsHttpOptions): RequestListener {
@@ -231,13 +231,19 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
         return sendJson(response, result.duplicate ? 200 : 201, { id: result.job.id, status: result.job.status, duplicate: result.duplicate });
       }
       if (path !== `${base}/snapshot` && path !== `${base}/action` && path !== `${base}/queue` &&
-          path !== `${base}/evidence` && path !== `${base}/audit` && path !== `${base}/operator`) throw new HttpInputError(404, 'NOT_FOUND');
+          path !== `${base}/evidence` && path !== `${base}/audit` && path !== `${base}/operator` &&
+          path !== `${base}/fleet`) throw new HttpInputError(404, 'NOT_FOUND');
       const { actor, identity } = accessOperator(request, sessions);
       const query = new URLSearchParams(queryStart === -1 ? '' : target.slice(queryStart + 1));
       if (path === `${base}/operator`) {
-        if (request.method !== 'GET') return rejectOperatorInfoMethod(response);
+        if (request.method !== 'GET') return rejectReadOnlyMethod(response);
         validateParameters(query, []);
         return sendJson(response, 200, identity);
+      }
+      if (path === `${base}/fleet`) {
+        if (request.method !== 'GET') return rejectReadOnlyMethod(response);
+        if (queryStart !== -1) invalidQuery();
+        return sendJson(response, 200, service.fleet());
       }
       if (path === `${base}/queue`) {
         if (request.method !== 'GET') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');

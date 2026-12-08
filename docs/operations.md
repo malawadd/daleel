@@ -99,6 +99,8 @@ To leave a supplier, [drain and retire its route](operations-lifecycle.md). Drai
 
 `GET /v1/operations/audit` retrieves the operator's local activity history. Filter by `routeId`, `jobId`, or both. The response lists newest records first and returns a `nextCursor` for older records under the same filters. The default page size is 30 and `limit` may be 1 to 100. Job payloads and subject fields stay out of activity responses. Operator notes are included here for local investigation. For sharing evidence outside the operator console, use the signed, redacted export.
 
+`GET /v1/operations/fleet` summarizes each supplier route in one operator read. It returns every status count and the creation time of the oldest queued, held, dispatching, or uncertain job. The oldest time is `null` when every job on the route is settled. The overview includes empty and retired routes and reads only indexed queue metadata.
+
 ### Queue measurement
 
 Run `npm run build` followed by `npm run operations:benchmark -- --jobs 30000 --routes 4 --samples 100`. The command creates a separate temporary database, loads synthetic tickets with the real storage API, measures the HTTP endpoints on loopback, and removes the temporary test data.

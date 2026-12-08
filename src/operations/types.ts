@@ -71,6 +71,17 @@ export interface OpsQueuePage {
   nextCursor: string | null;
 }
 
+export interface OpsFleetRoute {
+  routeId: string;
+  counts: Record<JobStatus, number>;
+  oldestOpenAt: number | null;
+}
+
+export interface OpsFleetSummary {
+  capturedAt: number;
+  routes: OpsFleetRoute[];
+}
+
 export interface OpsAuditEvent {
   id: number;
   type: string;

@@ -6,7 +6,7 @@ import type { DispatchResult } from '../types.js';
 import { createHandoverEvidenceSigner } from './evidence.js';
 import type { HandoverEvidenceJob, HandoverEvidenceSigner, SignedHandoverEvidence } from './evidence.js';
 import { jobStatuses } from './types.js';
-import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle } from './types.js';
+import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle } from './types.js';
 
 const CLAIM_LIFETIME_MS = 180_000;
 const MAX_SUBJECT_BYTES = 512;
@@ -158,6 +158,10 @@ type AuditDetails = Pick<OpsAuditEvent, 'note' | 'evidenceId' | 'approval' | 'ob
 
 const routeColumns = 'id, name, policy, review, paused, version, created_at, lifecycle';
 const jobColumns = 'id, route_id, request_id, subject, status, created_at, updated_at, attempts, evidence, resolution';
+
+function emptyJobCounts(): Record<JobStatus, number> {
+  return { queued: 0, held: 0, dispatching: 0, delivered: 0, uncertain: 0, closed: 0 };
+}
 
 function blob(value: SQLOutputValue | undefined): Uint8Array {
   if (!(value instanceof Uint8Array)) throw new OperationsStoreError('STORE_RECORD_UNREADABLE');
@@ -425,6 +429,38 @@ export class OperationsStore {
       .all(boundedLimit(limit)).map((row) => this.normalizeJob(row));
   }
 
+  fleet(): OpsFleetSummary {
+    const capturedAt = this.now();
+    const rows = this.database.prepare(`
+      WITH grouped AS (
+        SELECT route_id, status, COUNT(*) AS count, MIN(created_at) AS oldest_at
+        FROM ops_jobs
+        GROUP BY route_id, status
+      )
+      SELECT route.id AS route_id, grouped.status, grouped.count, grouped.oldest_at
+      FROM ops_routes AS route
+      LEFT JOIN grouped ON grouped.route_id = route.id
+      ORDER BY route.created_at, route.id
+    `).all();
+    const routes = new Map<string, OpsFleetRoute>();
+    for (const row of rows) {
+      const routeId = String(row.route_id);
+      let route = routes.get(routeId);
+      if (!route) {
+        route = { routeId, counts: emptyJobCounts(), oldestOpenAt: null };
+        routes.set(routeId, route);
+      }
+      if (row.status === null) continue;
+      const status = row.status as JobStatus;
+      route.counts[status] = Number(row.count);
+      if (status !== 'delivered' && status !== 'closed') {
+        const oldest = Number(row.oldest_at);
+        route.oldestOpenAt = Math.min(route.oldestOpenAt ?? oldest, oldest);
+      }
+    }
+    return { capturedAt, routes: [...routes.values()] };
+  }
+
   queue({ routeId, status, limit = 30, cursor }: OpsQueueQuery = {}): OpsQueuePage {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new OperationsStoreError('INVALID_LIMIT');
     if (status !== undefined && !jobStatuses.includes(status)) throw new OperationsStoreError('INVALID_QUEUE_STATUS');
@@ -450,7 +486,7 @@ export class OperationsStore {
       const grouped = routeId === undefined
         ? this.database.prepare('SELECT status, COUNT(*) AS count FROM ops_jobs GROUP BY status').all()
         : this.database.prepare('SELECT status, COUNT(*) AS count FROM ops_jobs WHERE route_id = ? GROUP BY status').all(routeId);
-      const counts: OpsQueuePage['counts'] = { queued: 0, held: 0, dispatching: 0, delivered: 0, uncertain: 0, closed: 0 };
+      const counts = emptyJobCounts();
       for (const { status, count } of grouped) counts[status as JobStatus] = Number(count);
       const jobs = rows.slice(0, limit).map((row) => this.normalizeJob(row));
       const last = jobs.at(-1);

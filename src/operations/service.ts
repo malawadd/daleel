@@ -11,7 +11,7 @@ import type { ChainReader, DispatchResult, SupplierTransport } from '../types.js
 import type { SignedHandoverEvidence } from './evidence.js';
 import { SupplierRuntimeProbeError, verifySupplierRuntime } from './probe.js';
 import type { OperationsStore } from './store.js';
-import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot } from './types.js';
+import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsFleetSummary, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot } from './types.js';
 
 export class OperationsError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
@@ -82,6 +82,10 @@ export class DaleelOperations {
   queue(query: OpsQueueQuery = {}): OpsQueuePage {
     if (query.routeId !== undefined) this.route(query.routeId);
     return this.options.store.queue(query);
+  }
+
+  fleet(): OpsFleetSummary {
+    return this.options.store.fleet();
   }
 
   handoverEvidence(routeId: string): SignedHandoverEvidence {
