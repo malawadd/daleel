@@ -1,0 +1,74 @@
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { isOpsActionResult, isOpsSnapshot, type OpsAction, type OpsActionResult, type OpsSnapshot } from '../operations.js';
+
+const loopback = ['localhost', '127.0.0.1', '[::1]'];
+
+/** This console acts with the local operator's permissions and must be accessed directly. */
+export function isLocalOperationsConsole(url: URL, headers: Headers, getClientAddress: () => string): boolean {
+	if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !loopback.includes(url.hostname)) return false;
+	if (['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip'].some((name) => headers.has(name))) return false;
+	try {
+		return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(getClientAddress().toLowerCase());
+	} catch {
+		return false;
+	}
+}
+
+async function operationsToken(): Promise<string> {
+	const configured = process.env.DALEEL_OPERATIONS_TOKEN?.trim();
+	if (configured) return configured;
+	const tokenFile = process.env.DALEEL_OPERATIONS_TOKEN_FILE;
+	if (tokenFile) return (await readFile(resolve(tokenFile), 'utf8')).trim();
+	return 'daleel-operations-local-fixture';
+}
+
+function bridgeUrl(path: 'snapshot' | 'action'): URL {
+	const url = new URL(process.env.DALEEL_OPERATIONS_URL || 'http://127.0.0.1:4410');
+	if (url.protocol !== 'http:' || !loopback.includes(url.hostname) || url.username || url.password ||
+		url.pathname !== '/' || url.search || url.hash) throw new Error('The operations bridge must use a loopback HTTP origin.');
+	return new URL(`/v1/operations/${path}`, url);
+}
+
+export class OperationsBridgeError extends Error {
+	constructor(readonly status: number, message: string) { super(message); }
+}
+
+async function request(path: 'snapshot' | 'action', action?: OpsAction): Promise<unknown> {
+	const token = await operationsToken();
+	if (!/^[A-Za-z0-9._~-]{16,256}$/.test(token)) throw new Error('The operations bridge operator token is invalid.');
+	const response = await globalThis.fetch(bridgeUrl(path), {
+		method: action ? 'POST' : 'GET',
+		headers: {
+			authorization: `Bearer ${token}`,
+			accept: 'application/json',
+			...(action ? { 'content-type': 'application/json' } : {})
+		},
+		body: action ? JSON.stringify(action) : undefined,
+		redirect: 'error',
+		signal: AbortSignal.timeout(70_000),
+		cache: 'no-store'
+	});
+	const data: unknown = await response.json();
+	if (!response.ok) {
+		if (response.status === 401 || response.status === 403) {
+			throw new OperationsBridgeError(503, 'The console is missing the operations bridge credential.');
+		}
+		const message = data && typeof data === 'object' && 'message' in data && typeof data.message === 'string'
+			? data.message.slice(0, 280) : 'The operations service could not complete the request.';
+		throw new OperationsBridgeError(response.status, message);
+	}
+	return data;
+}
+
+export async function readOperations(): Promise<OpsSnapshot> {
+	const snapshot = await request('snapshot');
+	if (!isOpsSnapshot(snapshot)) throw new Error('The operations bridge returned an invalid snapshot.');
+	return snapshot;
+}
+
+export async function writeOperations(action: OpsAction): Promise<OpsActionResult> {
+	const result = await request('action', action);
+	if (!isOpsActionResult(result)) throw new Error('The operations bridge returned an invalid action result.');
+	return result;
+}

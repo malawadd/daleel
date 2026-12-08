@@ -9,6 +9,7 @@ node_modules
 /.svelte-kit
 /build
 /output/playwright/
+/.playwright-cli/
 
 # OS
 .DS_Store
