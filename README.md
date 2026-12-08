@@ -1,8 +1,10 @@
 # Daleel
 
-Daleel gives customers control over queued work when a third-party agent changes operators. It checks finalized Concordium ownership and runtime keys, holds work during a change, and lets a customer approve the new binding. The customer's selected jobs are then encrypted for the runtime key that proved control. The agent ID and supplier URL can stay the same through a handover.
+Daleel gives customers control over queued work when a third-party agent changes operators. It checks finalized Concordium ownership and runtime keys, holds work during a change, and lets a customer approve the new binding. The selected jobs are then encrypted for the runtime key that proved control. The buyer can keep the same intake route even if the independently operated supplier changes its HTTPS endpoint.
 
 On Concordium Testnet agent **2006**, two jobs remained held after transfer and through a restart. After explicit approval, only the selected job went to the successor. On agent **2044**, Daleel recovered a signed receipt from the original supplier after the successor attached its key. The buyer verified the saved delivery without another execution. [Selected release evidence](docs/operations-testnet-evidence.json) · [Historical receipt evidence](docs/operations-historical-receipt-evidence.json)
+
+On agent **2045**, the buyer switched to a different HTTPS listener, verified the old receipt offline, and released only one job through a separate named dispatcher. [Endpoint handover evidence](docs/operations-endpoint-handover-evidence.json) · [Rehearsal steps](docs/operations-successor-endpoint.md#testnet-rehearsal)
 
 [Watch the Operations walkthrough](https://github.com/malawadd/daleel/releases/download/v0.2.0/Daleel-Operations-Walkthrough.mp4) · [Original Testnet walkthrough](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
 

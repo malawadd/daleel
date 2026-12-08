@@ -40,4 +40,18 @@ if (evidence.historicalReconciliation) {
   assert.deepEqual(evidence.historicalReconciliation, { statusBeforeImport: 'uncertain', verifiedAfterSuccessorBinding: true, sentAgain: false });
 }
 
+if (evidence.endpointHandover) {
+  const { distinctHttpsRecipients, originalEndpointStoppedBeforeApproval, approvalSentJobs, approvingOperatorDeniedRelease,
+    originalExecutionCount, successorExecutionCount } = evidence.endpointHandover;
+  assert.equal(distinctHttpsRecipients, true);
+  assert.equal(originalEndpointStoppedBeforeApproval, true);
+  assert.equal(approvalSentJobs, false);
+  assert.equal(approvingOperatorDeniedRelease, true);
+  assert.equal(originalExecutionCount, evidence.supplierExecutions.filter(({ owner }) => owner === initial.owner).length);
+  assert.equal(successorExecutionCount, 1);
+  assert.equal(evidence.supplierExecutions.filter(({ owner }) => owner === approval.owner).length, successorExecutionCount);
+  assert.equal(evidence.deferredStatus, 'held');
+  assert.equal(evidence.supplierExecutions.at(-1).requestId, 'held-priority');
+}
+
 console.log(`Agent ${evidence.tokenId}: confirmed transfer, cleared binding, successor key and the finalized authority at each recorded receipt.`);

@@ -48,3 +48,19 @@ The localhost HTTP regression uses two independent supplier listeners and bearer
 npm run build
 node --test test/operations-successor-endpoint.test.mjs
 ```
+
+## Testnet rehearsal
+
+On Concordium Testnet agent **2045**, two independent local HTTPS listeners served the outgoing and successor operators. Both used finalized Testnet authority. The customer removed the outgoing origin from its allowlist, stopped its listener, and approved the replacement while retaining the queue. The approving operator received a 403 when trying to release. A separate dispatcher sent one selected job to the successor, while the second job remained held. The original receipt was verified offline after the switch. [Rehearsal evidence](operations-endpoint-handover-evidence.json)
+
+Check the finalized transfer, attachment, and authority at each recorded receipt with the read-only verifier. The evidence file also records what the local buyer and supplier processes observed during the HTTPS rehearsal.
+
+```powershell
+npm run operations:verify -- docs/operations-endpoint-handover-evidence.json
+```
+
+To repeat this with disposable Testnet accounts, follow the [Testnet setup](testnet.md) and use a fresh session name and evidence path.
+
+```powershell
+node scripts/operations-testnet.mjs --write-testnet --session endpoint-rehearsal --move-endpoint --lost-reply --evidence .daleel-private/endpoint-rehearsal.json
+```
