@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { ConcordiumTestnetReader, TESTNET_CHAIN_ID } from '@malawadd/daleel';
+
+const path = process.argv[2] ?? new URL('../docs/operations-testnet-evidence.json', import.meta.url);
+const evidence = JSON.parse(await readFile(path, 'utf8'));
+assert.equal(evidence.chainId, TESTNET_CHAIN_ID);
+const reader = new ConcordiumTestnetReader();
+const point = evidence.chainCheckpoints;
+const initial = await reader.read(evidence.tokenId, undefined, point.initial);
+const transfer = await reader.read(evidence.tokenId, point.initial, point.transfer);
+const successor = await reader.read(evidence.tokenId, point.transfer, point.successor);
+const approval = await reader.read(evidence.tokenId, point.successor, evidence.successorApproval.checkpoint);
+assert.equal(initial.owner, evidence.supplierExecutions[0].owner);
+assert.ok(initial.active && initial.keyHex);
+assert.equal(transfer.owner, approval.owner);
+assert.equal(transfer.keyHex, null);
+assert.ok(transfer.events.some(({ kind, id }) => kind === 'transfer' && id === evidence.successorApproval.custodyEpoch));
+assert.ok(successor.events.some(({ kind, id }) => kind === 'reference' && id === evidence.successorApproval.bindingRevision));
+assert.equal(approval.owner, evidence.successorApproval.owner);
+assert.equal(successor.keyHex, evidence.successorApproval.keyHex);
+assert.equal(approval.keyHex, successor.keyHex);
+
+for (const entry of evidence.delivered) {
+  const supplier = evidence.supplierExecutions.find(({ requestId }) => requestId === entry.requestId);
+  assert.ok(supplier);
+  const authority = await reader.read(evidence.tokenId, undefined, entry.result.checkpoint);
+  assert.equal(authority.owner, supplier.owner);
+  assert.ok(authority.active && authority.keyHex);
+  assert.equal(entry.result.receiptId, supplier.receiptId);
+}
+
+console.log(`Agent ${evidence.tokenId}: confirmed transfer, cleared binding, successor key and the finalized authority at each recorded receipt.`);

@@ -77,6 +77,8 @@ Operations encrypts queued payloads and supplier tokens at rest. It shares autho
 
 The live monitor checks finalized authority using a 20-second default interval. `DALEEL_OPERATIONS_MONITOR_MS` can be set from 15000 through 120000. A release independently checks current finalized state and obtains a new supplier proof. For known Testnet receipts, see the [public evidence and cold-history behavior](testnet.md).
 
+Run `npm run operations:verify` to check the recorded transfer, binding and delivery checkpoints directly against the public Testnet node. The verifier uses public, read-only node calls.
+
 Run the HTTP workflow regression from the root after building.
 
 ```powershell
