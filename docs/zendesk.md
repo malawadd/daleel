@@ -1,8 +1,8 @@
 # Zendesk ticket intake
 
-The webhook connector listens for Zendesk Ticket Created events and queues one metadata job per event on a configured Daleel Operations route. The customer keeps the queue during a supplier handover. An operator can release a selected ticket after reviewing the successor. The connector uses a route intake credential and does not need a Zendesk API token.
+The webhook connector queues ticket creation metadata on a configured Daleel Operations route. The customer keeps the queue during a supplier handover. An operator can release a selected ticket after reviewing the successor. The connector uses a route intake credential and does not need a Zendesk API token.
 
-The webhook receives the signed native event, which can contain ticket text and requester information. It verifies the signature in memory and forwards only the ticket ID, event ID, event type, event time, and recognized status and priority. The queue label is `Zendesk ticket #5158`. The connector does not persist the raw event or forward its description, subject, requester, attachments, or tags. A supplier can use the projected metadata for tasks such as priority or status routing. Keep ticket detail and its access policy in Zendesk. [Zendesk Ticket Created payload](https://developer.zendesk.com/api-reference/webhooks/event-types/ticket-events/#ticket-created)
+The connector’s native webhook can receive ticket text, requester information, and attachment records. It verifies the raw event in memory and forwards only the ticket ID, event ID, event type, event time, and recognized status and priority to Operations. The trigger template sends only its schema and the ticket and account IDs. Trigger mode queues the ticket ID and a constant event type. Both use a queue label such as `Zendesk ticket #5158`. [Zendesk Ticket Created payload](https://developer.zendesk.com/api-reference/webhooks/event-types/ticket-events/#ticket-created)
 
 ## Check the complete workflow locally
 
@@ -11,16 +11,34 @@ npm run build
 node --test test/zendesk-connector.test.mjs
 ```
 
-The test signs a native-shaped synthetic ticket, sends it through the real webhook and Operations intake, and observes the job in the queue. It advances the supplier fixture, confirms the job is held, restarts the connector, and retries the event. It then approves the successor and confirms that releasing the job produces exactly one supplier receipt. It uses a local simulated ledger and real supplier proofs. No Zendesk account is needed for this check.
+The tests sign synthetic tickets in both formats and send them through the webhook and Operations intake. They advance the supplier fixture, confirm the job is held, restart the connector, and replay the same ticket with a fresh signature a day later. They then approve the successor and confirm that releasing the job produces exactly one supplier receipt. These checks use a simulated ledger and real supplier proofs. A Zendesk sandbox has yet to complete the same flow.
 
 ## Connect a Zendesk sandbox
 
 1. Start [Daleel Operations](operations.md) and connect an enrolled supplier on the route for Zendesk tickets. Assign a dedicated intake token to the route using `DALEEL_OPERATIONS_INTAKE_FILE`.
-2. Point a new Zendesk webhook at `https://your-host.example/webhooks/zendesk/ticket-created`. Select **Zendesk events** and **Ticket created** if the subscription is available in your account. The webhook should use `POST` and JSON. Start with a sandbox that contains synthetic tickets because this subscription can receive every matching event. [Zendesk webhook setup](https://support.zendesk.com/hc/en-us/articles/4408839108378-Creating-webhooks-to-interact-with-third-party-systems)
-3. Reveal the webhook's signing secret in Admin Center and copy it verbatim to your secret store. Set the numeric account ID for that sandbox and the route intake token. Use the setup table to configure the process and start it. [Zendesk signature verification and secret retrieval](https://developer.zendesk.com/documentation/webhooks/verifying/)
-4. Create a new sandbox ticket and check Zendesk webhook activity for a `202` response. Find the ticket in the Operations queue. Retry the same event and check that the response is `200` and the queue still has one row for the event. [Zendesk webhook monitoring and retry behavior](https://developer.zendesk.com/documentation/webhooks/creating-and-monitoring-webhooks/)
+2. Configure one connection method for the ticket source. Both listeners accept JSON over `POST` and use the signing secret from their specific Zendesk webhook. [Zendesk webhook setup](https://support.zendesk.com/hc/en-us/articles/4408839108378-Creating-webhooks-to-interact-with-third-party-systems)
+3. Reveal the webhook's signing secret in Admin Center and copy it verbatim to your secret store. Set the sandbox’s numeric account ID and the route intake token. Use the setup table to configure the process and start it. [Zendesk signature verification and secret retrieval](https://developer.zendesk.com/documentation/webhooks/verifying/)
+4. Start with an empty, dedicated test route and one synthetic sandbox ticket. Check Zendesk webhook activity for a `202` response and confirm that one job appears in Operations. If Zendesk retries the same delivery, check for `200` and confirm that the queue still has one job. Release the test job only after reviewing the connected sandbox supplier, then confirm its receipt. [Zendesk webhook monitoring and retry behavior](https://developer.zendesk.com/documentation/webhooks/creating-and-monitoring-webhooks/)
 
-Zendesk publishes a native `zen:event-type:ticket.created` payload and also describes a separate trigger/automation setup for ticket activity. Confirm native subscription availability in the pilot account. The webhook expects the native event envelope. The documented trigger mode uses a custom request body and requires its own adapter. [Zendesk event types](https://developer.zendesk.com/api-reference/webhooks/event-types/webhook-event-types/) · [Zendesk webhook connection methods](https://developer.zendesk.com/documentation/webhooks/creating-and-monitoring-webhooks/#connection-methods)
+### Native Ticket Created subscription
+
+Use `DALEEL_ZENDESK_MODE=native`. In Zendesk, select **Zendesk events** and **Ticket created**. Use `https://your-host.example/webhooks/zendesk/ticket-created` as the endpoint. This subscription can receive every matching event in the sandbox. [Zendesk event types](https://developer.zendesk.com/api-reference/webhooks/event-types/webhook-event-types/)
+
+### Ticket trigger
+
+Use `DALEEL_ZENDESK_MODE=trigger` when your account lacks the native Ticket Created subscription or you need trigger-based ticket selection. In Zendesk, choose **Trigger or automation** as the connection method and use `https://your-host.example/webhooks/zendesk/trigger/ticket-created` as the endpoint. Create a ticket trigger with the **Ticket** **Is** **Created** condition and the **Notify active webhook** action. Add a sandbox condition for an initial test if needed. [Zendesk webhook connection methods](https://support.zendesk.com/hc/en-us/articles/4408839108378-Creating-webhooks-to-interact-with-third-party-systems) · [Zendesk ticket triggers](https://support.zendesk.com/hc/en-us/articles/4408887011226)
+
+Set the webhook action’s JSON body to the following shape. Replace `1234` with the sandbox account ID. Keep the placeholder and both IDs quoted. Zendesk populates the ticket ID when it runs the trigger. [Zendesk placeholder reference](https://support.zendesk.com/hc/en-us/articles/4408885810330)
+
+```json
+{
+  "schema": "daleel.zendesk.ticket-created.v1",
+  "accountId": "1234",
+  "ticketId": "{{ticket.id}}"
+}
+```
+
+Use one connection method per upstream ticket source. Native and trigger mode have separate delivery keys, so enabling both for the same tickets can create two jobs.
 
 ```powershell
 node --env-file=.daleel-private/zendesk.env scripts/zendesk-webhook.mjs
@@ -28,7 +46,8 @@ node --env-file=.daleel-private/zendesk.env scripts/zendesk-webhook.mjs
 
 | Environment variable | Value |
 | --- | --- |
-| `DALEEL_ZENDESK_ACCOUNT_ID` | Required. Numeric Zendesk account ID for the signed event's `account_id`. |
+| `DALEEL_ZENDESK_MODE` | Optional. `native` by default. Use `trigger` for a Zendesk ticket trigger. |
+| `DALEEL_ZENDESK_ACCOUNT_ID` | Required. Numeric Zendesk account ID matched to the signed body’s `account_id` in native mode or the trigger’s `accountId` string. |
 | `DALEEL_ZENDESK_SIGNING_SECRET` | Required. The secret of the specific Zendesk webhook, copied as shown. |
 | `DALEEL_INTAKE_TOKEN` | Required. The dedicated token bound to the route. The local fixture uses `daleel-operations-fixture-intake`. |
 | `DALEEL_OPERATIONS_URL` | Optional. Literal loopback HTTP origin, default `http://127.0.0.1:4410`. |
@@ -40,7 +59,7 @@ To terminate TLS at a reverse proxy, keep the connector on loopback and expose o
 
 ## Delivery semantics
 
-The connector verifies HMAC-SHA256 over the original timestamp and raw HTTP body, then checks the account ID in the signed body. It accepts uncompressed UTF-8 JSON up to 256 KiB. A repeated event uses the same `zendesk:<account-id>:<event-id>` key across restarts. An Operations acknowledgement confirms that the metadata is in Daleel’s queue. Supplier delivery requires a separate gated release and produces its own receipt.
+The connector verifies HMAC-SHA256 over the original timestamp and raw HTTP body, then checks the account ID in the signed body. It accepts uncompressed UTF-8 JSON up to 256 KiB. Native events use the stable key `zendesk:<account-id>:<event-id>`. Trigger deliveries use `zendesk-trigger:<account-id>:<ticket-id>` for one creation job per ticket. A fresh signature does not change the queued trigger metadata. An Operations acknowledgement confirms that the metadata is in Daleel’s queue. Supplier delivery requires a separate gated release and produces its own receipt.
 
 | HTTP status | Meaning |
 | --- | --- |

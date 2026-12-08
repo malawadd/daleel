@@ -4,14 +4,15 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { listenZendeskWebhook, ZENDESK_TICKET_CREATED_PATH } from '../dist/connectors/zendesk.js';
+import {
+  listenZendeskWebhook, ZENDESK_TICKET_CREATED_PATH, ZENDESK_TICKET_CREATED_TRIGGER_PATH, ZENDESK_TICKET_CREATED_TRIGGER_SCHEMA,
+} from '../dist/connectors/zendesk.js';
 import { fixtureIntakeToken, startDaleelOperations } from '../scripts/operations.mjs';
 
 const now = Date.parse('2026-12-08T11:15:00Z');
 const signingSecret = 'synthetic-zendesk-webhook-signing-key';
 const accountId = '22129848';
 const eventId = 'b5890fc2-482f-441d-b419-b5ba40148349';
-const requestId = `zendesk:${accountId}:${eventId}`;
 const event = {
   account_id: Number(accountId),
   id: eventId,
@@ -24,6 +25,21 @@ const event = {
     description: 'Private ticket body', requester_id: '1234', attachments: [{ file_name: 'private.pdf' }],
   },
 };
+const triggerEvent = { schema: ZENDESK_TICKET_CREATED_TRIGGER_SCHEMA, accountId, ticketId: '5158' };
+const deliveryCases = [
+  {
+    name: 'native', mode: undefined, path: ZENDESK_TICKET_CREATED_PATH, event,
+    retryEvent: { ...event, detail: { ...event.detail, description: 'Changed ignored field' } },
+    requestId: `zendesk:${accountId}:${eventId}`,
+    payload: { ticketId: '5158', eventId, eventType: event.type, eventTime: event.time, status: 'OPEN', priority: 'URGENT' },
+  },
+  {
+    name: 'trigger', mode: 'trigger', path: ZENDESK_TICKET_CREATED_TRIGGER_PATH, event: triggerEvent,
+    retryEvent: triggerEvent,
+    requestId: `zendesk-trigger:${accountId}:5158`,
+    payload: { ticketId: '5158', eventType: event.type },
+  },
+];
 
 function signed(body, timestamp = new Date(now).toISOString()) {
   return {
@@ -33,8 +49,8 @@ function signed(body, timestamp = new Date(now).toISOString()) {
   };
 }
 
-function send(server, body = JSON.stringify(event, null, 2), headers = signed(body)) {
-  return fetch(`http://127.0.0.1:${server.address().port}${ZENDESK_TICKET_CREATED_PATH}`, {
+function send(server, body = JSON.stringify(event, null, 2), headers = signed(body), path = ZENDESK_TICKET_CREATED_PATH) {
+  return fetch(`http://127.0.0.1:${server.address().port}${path}`, {
     method: 'POST', headers, body, signal: AbortSignal.timeout(8_000),
   });
 }
@@ -59,32 +75,35 @@ async function operations(running, action) {
   return action ? value.snapshot : value;
 }
 
-test('signed Zendesk events survive a supplier transfer and a connector restart without exposing ticket text', async () => {
+for (const delivery of deliveryCases) test(`signed Zendesk ${delivery.name} events survive a transfer and restart without exposing ticket text`, async () => {
   const root = resolve(tmpdir());
   const directory = await mkdtemp(join(root, 'daleel-zendesk-test-'));
   let running;
   let server;
+  let webhookTime = now;
   try {
     running = await startDaleelOperations({ directory, port: 0, env: {} });
     const forwarded = [];
-    const startHook = () => webhook({ operationsUrl: running.origin, fetch: (url, options) => {
-      forwarded.push(JSON.parse(options.body));
-      return fetch(url, options);
-    } });
+    const startHook = () => webhook({
+      operationsUrl: running.origin,
+      mode: delivery.mode,
+      now: () => webhookTime,
+      fetch: (url, options) => {
+        forwarded.push(JSON.parse(options.body));
+        return fetch(url, options);
+      },
+    });
     server = await startHook();
 
-    const original = await send(server);
+    const original = await send(server, JSON.stringify(delivery.event, null, 2), undefined, delivery.path);
     assert.equal(original.status, 202);
     assert.deepEqual(await original.json(), { accepted: true, duplicate: false });
-    assert.deepEqual(forwarded, [{
-      requestId, subject: 'Zendesk ticket #5158', payload: {
-        ticketId: '5158', eventId, eventType: event.type, eventTime: event.time, status: 'OPEN', priority: 'URGENT',
-      },
-    }]);
+    const forwardedJob = { requestId: delivery.requestId, subject: 'Zendesk ticket #5158', payload: delivery.payload };
+    assert.deepEqual(forwarded, [forwardedJob]);
     const queued = await operations(running);
     const routeId = queued.routes[0].id;
     const job = queued.jobs[0];
-    assert.equal(job.requestId, requestId);
+    assert.equal(job.requestId, delivery.requestId);
     assert.equal(job.status, 'queued');
 
     const held = await operations(running, { type: 'fixture-advance' });
@@ -92,11 +111,13 @@ test('signed Zendesk events survive a supplier transfer and a connector restart 
     assert.equal(running.fixture.receipts().length, 0);
     await close(server);
     server = undefined;
+    webhookTime += 24 * 60 * 60 * 1000;
     server = await startHook();
-    const retryBody = JSON.stringify({ ...event, detail: { ...event.detail, description: 'Changed ignored field' } });
-    const retry = await send(server, retryBody, signed(retryBody, new Date(now - 10_000).toISOString()));
+    const retryBody = JSON.stringify(delivery.retryEvent);
+    const retry = await send(server, retryBody, signed(retryBody, new Date(webhookTime).toISOString()), delivery.path);
     assert.equal(retry.status, 200);
     assert.deepEqual(await retry.json(), { accepted: true, duplicate: true });
+    assert.deepEqual(forwarded, [forwardedJob, forwardedJob]);
     assert.equal((await operations(running)).jobs.length, 1);
 
     const rebound = await operations(running, { type: 'fixture-advance' });
@@ -107,7 +128,7 @@ test('signed Zendesk events survive a supplier transfer and a connector restart 
     const delivered = await operations(running, { type: 'release', routeId, jobIds: [job.id] });
     assert.equal(delivered.jobs[0].status, 'delivered');
     const [receipt] = running.fixture.receipts();
-    assert.equal(receipt.requestId, requestId);
+    assert.equal(receipt.requestId, delivery.requestId);
     assert.equal(receipt.result.receiptId, delivered.jobs[0].result.receiptId);
     assert.equal(running.fixture.receipts().length, 1);
   } finally {
@@ -164,7 +185,39 @@ test('Zendesk webhook signals retryable Operations failures and avoids retrying 
   } finally { await close(server); }
 });
 
+test('Zendesk trigger mode requires the exact account, schema, signature and route', async () => {
+  let calls = 0;
+  const forward = async () => { calls++; return new Response(null, { status: 201 }); };
+  const trigger = await webhook({ mode: 'trigger', fetch: forward });
+  const native = await webhook({ mode: 'native', fetch: forward });
+  const triggerBody = JSON.stringify(triggerEvent);
+  const path = ZENDESK_TICKET_CREATED_TRIGGER_PATH;
+  try {
+    assert.equal((await send(trigger, triggerBody)).status, 404);
+    assert.equal((await send(native, triggerBody, undefined, path)).status, 404);
+    assert.equal((await send(native, triggerBody)).status, 400);
+    const invalid = [
+      [JSON.stringify(event), undefined, 400, 'INVALID_TICKET_CREATED'],
+      [JSON.stringify({ ...triggerEvent, schema: 'unsupported' }), undefined, 400, 'INVALID_TICKET_CREATED'],
+      [JSON.stringify({ ...triggerEvent, ticketId: '{{ticket.id}}' }), undefined, 400, 'INVALID_TICKET_CREATED'],
+      [JSON.stringify({ ...triggerEvent, ticketId: 5158 }), undefined, 400, 'INVALID_TICKET_CREATED'],
+      [JSON.stringify({ ...triggerEvent, description: 'ticket contents' }), undefined, 400, 'INVALID_TICKET_CREATED'],
+      [JSON.stringify({ ...triggerEvent, accountId: '1234' }), undefined, 403, 'ACCOUNT_MISMATCH'],
+      [JSON.stringify({ ...triggerEvent, accountId: Number(accountId) }), undefined, 403, 'ACCOUNT_MISMATCH'],
+      [triggerBody + ' ', signed(triggerBody), 403, 'INVALID_SIGNATURE'],
+      [triggerBody, signed(triggerBody, new Date(now - 301_000).toISOString()), 403, 'INVALID_SIGNATURE'],
+    ];
+    for (const [raw, headers, status, error] of invalid) {
+      const rejected = await send(trigger, raw, headers, path);
+      assert.equal(rejected.status, status);
+      assert.deepEqual(await rejected.json(), { error });
+    }
+    assert.equal(calls, 0);
+  } finally { await Promise.all([close(trigger), close(native)]); }
+});
+
 test('Zendesk webhook refuses remote intake origins and plaintext public listeners', async () => {
   await assert.rejects(webhook({ operationsUrl: 'https://example.com' }), /loopback/);
   await assert.rejects(webhook({ host: '0.0.0.0' }), /requires TLS/);
+  await assert.rejects(webhook({ mode: 'both' }), /native or trigger/);
 });

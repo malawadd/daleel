@@ -22,7 +22,9 @@ export type { DaleelOperationsOptions } from './operations/service.js';
 export { createOperationsHttpHandler, listenOperationsHttp } from './operations/http.js';
 export type { OperationsHttpOptions, OperationsListenOptions } from './operations/http.js';
 export type { ConnectRoute, EnqueueJob, FixtureStage, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot } from './operations/types.js';
-export { listenZendeskWebhook, ZENDESK_TICKET_CREATED_PATH } from './connectors/zendesk.js';
-export type { ZendeskWebhookOptions } from './connectors/zendesk.js';
+export {
+  listenZendeskWebhook, ZENDESK_TICKET_CREATED_PATH, ZENDESK_TICKET_CREATED_TRIGGER_PATH, ZENDESK_TICKET_CREATED_TRIGGER_SCHEMA,
+} from './connectors/zendesk.js';
+export type { ZendeskWebhookMode, ZendeskWebhookOptions } from './connectors/zendesk.js';
 export { verifyHandoverEvidence } from './operations/evidence.js';
 export type { HandoverEvidenceDocument, SignedHandoverEvidence } from './operations/evidence.js';

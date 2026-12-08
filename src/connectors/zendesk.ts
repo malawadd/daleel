@@ -2,9 +2,11 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type RequestListener, type Server as HttpServer } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer, type ServerOptions as HttpsServerOptions } from 'node:https';
 import { HttpInputError, sendHttpError, sendJson } from '../http.js';
-import { isAccessToken, isRecord } from '../protocol.js';
+import { hasExactKeys, isAccessToken, isRecord } from '../protocol.js';
 
 export const ZENDESK_TICKET_CREATED_PATH = '/webhooks/zendesk/ticket-created';
+export const ZENDESK_TICKET_CREATED_TRIGGER_PATH = '/webhooks/zendesk/trigger/ticket-created';
+export const ZENDESK_TICKET_CREATED_TRIGGER_SCHEMA = 'daleel.zendesk.ticket-created.v1';
 const ticketCreated = 'zen:event-type:ticket.created';
 const maxBodyBytes = 256 * 1024;
 const maxSignatureAgeMs = 5 * 60 * 1000;
@@ -15,11 +17,14 @@ const ticketIdentifier = /^[1-9]\d{0,19}$/;
 const statuses = new Set(['NEW', 'OPEN', 'PENDING', 'HOLD', 'SOLVED', 'CLOSED']);
 const priorities = new Set(['LOW', 'NORMAL', 'HIGH', 'URGENT']);
 
+export type ZendeskWebhookMode = 'native' | 'trigger';
+
 export interface ZendeskWebhookOptions {
   operationsUrl: string;
   intakeToken: string;
   signingSecret: string;
   accountId: string;
+  mode?: ZendeskWebhookMode;
   host?: string;
   port?: number;
   tls?: Required<Pick<HttpsServerOptions, 'key' | 'cert'>>;
@@ -56,13 +61,15 @@ async function readRawJson(request: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks, length);
 }
 
-function projectedEvent(raw: Buffer, accountId: string) {
-  let event: unknown;
+function parseEvent(raw: Buffer): unknown {
   try {
-    event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
   } catch {
     throw new HttpInputError(400, 'INVALID_JSON');
   }
+}
+
+function projectNativeEvent(event: unknown, accountId: string) {
   if (!isRecord(event) || event.type !== ticketCreated || !isRecord(event.detail) ||
       typeof event.id !== 'string' || !eventIdentifier.test(event.id) || !Number.isFinite(parseTime(event.time))) {
     throw new HttpInputError(400, 'INVALID_TICKET_CREATED');
@@ -92,7 +99,21 @@ function projectedEvent(raw: Buffer, accountId: string) {
   };
 }
 
-function makeHandler({ operationsUrl, intakeToken, signingSecret, accountId, now = Date.now, fetch = globalThis.fetch }: ZendeskWebhookOptions): RequestListener {
+function projectTriggerEvent(event: unknown, accountId: string) {
+  if (!isRecord(event) || !hasExactKeys(event, ['schema', 'accountId', 'ticketId']) ||
+    event.schema !== ZENDESK_TICKET_CREATED_TRIGGER_SCHEMA || typeof event.ticketId !== 'string' ||
+    !ticketIdentifier.test(event.ticketId)) throw new HttpInputError(400, 'INVALID_TICKET_CREATED');
+  if (event.accountId !== accountId) throw new HttpInputError(403, 'ACCOUNT_MISMATCH');
+  return {
+    requestId: `zendesk-trigger:${accountId}:${event.ticketId}`,
+    subject: `Zendesk ticket #${event.ticketId}`,
+    payload: { ticketId: event.ticketId, eventType: ticketCreated },
+  };
+}
+
+function makeHandler({
+  operationsUrl, intakeToken, signingSecret, accountId, mode = 'native', now = Date.now, fetch = globalThis.fetch,
+}: ZendeskWebhookOptions): RequestListener {
   const operations = new URL(operationsUrl);
   if (operations.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(operations.hostname) ||
       operations.pathname !== '/' || operations.username || operations.password || operations.search || operations.hash) {
@@ -105,11 +126,14 @@ function makeHandler({ operationsUrl, intakeToken, signingSecret, accountId, now
   if (typeof accountId !== 'string' || !accountIdentifier.test(accountId) || !Number.isSafeInteger(Number(accountId))) {
     throw new Error('DALEEL_ZENDESK_ACCOUNT_ID requires a Zendesk account ID');
   }
+  if (mode !== 'native' && mode !== 'trigger') throw new Error('DALEEL_ZENDESK_MODE requires native or trigger');
+  const path = mode === 'trigger' ? ZENDESK_TICKET_CREATED_TRIGGER_PATH : ZENDESK_TICKET_CREATED_PATH;
+  const projectEvent = mode === 'trigger' ? projectTriggerEvent : projectNativeEvent;
   const intake = new URL('/v1/operations/intake', operations);
 
   return async (request, response) => {
     try {
-      if (request.url !== ZENDESK_TICKET_CREATED_PATH) throw new HttpInputError(404, 'NOT_FOUND');
+      if (request.url !== path) throw new HttpInputError(404, 'NOT_FOUND');
       if (request.method !== 'POST') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
       const timestamp = singleHeader(request, 'x-zendesk-webhook-signature-timestamp');
       const signature = singleHeader(request, 'x-zendesk-webhook-signature');
@@ -123,7 +147,7 @@ function makeHandler({ operationsUrl, intakeToken, signingSecret, accountId, now
       if (!timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
         throw new HttpInputError(403, 'INVALID_SIGNATURE');
       }
-      const job = projectedEvent(raw, accountId);
+      const job = projectEvent(parseEvent(raw), accountId);
 
       let status: number | undefined;
       try {
