@@ -243,6 +243,16 @@ button.ops-job-title:hover { color: var(--ops-brand); text-decoration: underline
 .ops-intake-details summary { margin-bottom: .33rem; color: var(--ops-ink); cursor: pointer; font-size: .74rem; font-weight: 810; }
 .ops-field-error { margin-top: .12rem; color: #814739; font-size: .74rem; line-height: 1.4; overflow-wrap: anywhere; }
 .ops-review-intake { display: grid; gap: .28rem; }
+.ops-source-route, .ops-source-setup p { overflow-wrap: anywhere; }
+.ops-source-setup { display: grid; min-width: 0; gap: .78rem; }
+.ops-source-setup section { display: grid; min-width: 0; gap: .32rem; }
+.ops-source-setup h3 { color: var(--ops-ink); font-size: .79rem; font-weight: 825; }
+.ops-source-note { padding: .48rem .58rem; border-radius: .4rem; background: #f8edd7; color: #714b1c; font-size: .73rem; line-height: 1.42; }
+.ops-source-code { min-width: 0; margin: 0; padding: .48rem .56rem; border: 1px solid var(--ops-border); border-radius: .4rem; background: #f6f8f0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ops-source-code code, .ops-source-setup p code { font-size: .7rem; }
+.ops-source-copy { display: flex; align-items: center; flex-wrap: wrap; gap: .2rem .42rem; }
+.ops-source-connectors { padding-top: .45rem; border-top: 1px solid var(--ops-border); }
+.ops-source-connectors p + p { margin-top: .35rem; }
 .ops-mono { color: var(--ops-muted); font: 400 .69rem/1.42 var(--mono); overflow-wrap: anywhere; }
 .ops-busy { margin: .12rem 0 0; color: var(--ops-muted); font-size: .71rem; }
 .ops-item dl { margin: 0; }

@@ -40,11 +40,15 @@ async function operationsToken(): Promise<string> {
 
 type OperationsPath = 'snapshot' | 'action' | 'queue' | 'job' | 'audit' | 'evidence' | 'fleet' | 'operator';
 
-function bridgeUrl(path: OperationsPath, query: URLSearchParams): URL {
+export function operationsLoopbackOrigin(): string {
 	const url = new URL(process.env.DALEEL_OPERATIONS_URL || 'http://127.0.0.1:4410');
 	if (url.protocol !== 'http:' || !loopback.includes(url.hostname) || url.username || url.password ||
 		url.pathname !== '/' || url.search || url.hash) throw new Error('The operations bridge must use a loopback HTTP origin.');
-	const endpoint = new URL(`/v1/operations/${path}`, url);
+	return url.origin;
+}
+
+function bridgeUrl(path: OperationsPath, query: URLSearchParams): URL {
+	const endpoint = new URL(`/v1/operations/${path}`, operationsLoopbackOrigin());
 	endpoint.search = query.toString();
 	return endpoint;
 }

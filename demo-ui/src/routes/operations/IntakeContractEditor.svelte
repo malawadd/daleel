@@ -3,7 +3,7 @@
 	import IntakeContractFields from './IntakeContractFields.svelte';
 	import Icon from './Icon.svelte';
 
-	type IntakeMode = 'open' | 'zendesk' | 'custom';
+	type IntakeMode = 'open' | 'zendesk' | 'shared' | 'custom';
 	type DraftField = OpsIntakeField & { key: number };
 
 	const zendesk: OpsIntakeContract = {
@@ -17,6 +17,10 @@
 			{ name: 'priority', type: 'string', required: false, maxBytes: 8 }
 		]
 	};
+	const shared: OpsIntakeContract = {
+		version: 1,
+		fields: zendesk.fields.map((field) => field.name === 'ticketId' ? { ...field, maxBytes: 96 } : field)
+	};
 
 	let { contract = $bindable(), disabled = false }: { contract: OpsIntakeContract | null; disabled?: boolean } = $props();
 	let mode = $state<IntakeMode>('open');
@@ -29,14 +33,15 @@
 
 	function chooseMode(value: IntakeMode) {
 		if (value === 'custom') {
-			if (mode === 'zendesk') fields = zendesk.fields.map((field) => ({ ...field, key: nextKey++ }));
+			const preset = mode === 'zendesk' ? zendesk : mode === 'shared' ? shared : undefined;
+			if (preset) fields = preset.fields.map((field) => ({ ...field, key: nextKey++ }));
 			else if (!fields.length) addField();
 		}
 		mode = value;
 	}
 
 	$effect(() => {
-		contract = mode === 'open' ? null : mode === 'zendesk' ? zendesk : {
+		contract = mode === 'open' ? null : mode === 'zendesk' ? zendesk : mode === 'shared' ? shared : {
 			version: 1,
 			fields: fields.map((field) => ({ name: field.name.trim(), type: field.type, required: field.required,
 				...(field.type === 'string' && field.maxBytes !== undefined ? { maxBytes: field.maxBytes } : {}) }))
@@ -50,13 +55,14 @@
 		<label for="ops-contract-mode">Accepted payloads</label>
 		<select id="ops-contract-mode" value={mode} onchange={(event) => chooseMode(event.currentTarget.value as IntakeMode)}>
 			<option value="open">Any JSON</option>
+			<option value="shared">Shared Zendesk and Intercom metadata</option>
 			<option value="zendesk">Zendesk ticket metadata</option>
 			<option value="custom">Custom fields</option>
 		</select>
 	</div>
 	<p class="ops-copy">The buyer defines this scope separately from the supplier policy. Use a new route ID to change it after connecting.</p>
-	{#if mode === 'zendesk'}
-		<IntakeContractFields contract={zendesk} />
+	{#if mode === 'zendesk' || mode === 'shared'}
+		<IntakeContractFields contract={mode === 'shared' ? shared : zendesk} />
 	{:else if mode === 'custom'}
 		{#each fields as field, index (field.key)}
 			<fieldset class="ops-intake-editor-row">

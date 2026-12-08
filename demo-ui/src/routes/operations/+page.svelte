@@ -9,6 +9,7 @@
 	import IntakeContractEditor from './IntakeContractEditor.svelte';
 	import IntakeContractFields from './IntakeContractFields.svelte';
 	import RequestIdLookup from './RequestIdLookup.svelte';
+	import SourceSetup from './SourceSetup.svelte';
 	import SuccessorCanaryCard from './SuccessorCanaryCard.svelte';
 	import SuccessorEndpointReview from './SuccessorEndpointReview.svelte';
 	import './operations.css';
@@ -31,7 +32,7 @@
 	type ReconciliationMethod = 'signed' | 'manual';
 	type DialogView =
 		| { kind: 'connect' }
-		| { kind: 'enqueue' | 'pause' | 'approve' | 'drain-route' | 'retire-route' | 'intake-contract' | 'stage-successor-endpoint' | 'cancel-successor-endpoint'; route: OpsRoute }
+		| { kind: 'enqueue' | 'pause' | 'approve' | 'drain-route' | 'retire-route' | 'source-setup' | 'stage-successor-endpoint' | 'cancel-successor-endpoint'; route: OpsRoute }
 		| { kind: 'release'; route: OpsRoute; jobs: ReleaseItem[] }
 		| { kind: 'job' | 'close'; job: OpsJob };
 
@@ -117,7 +118,7 @@
 	] as const;
 	const batchLimit = 12;
 	const dialogTitles: Record<DialogView['kind'], string> = {
-		connect: 'Connect supplier', enqueue: 'Queue job', approve: 'Review handover', 'intake-contract': 'Buyer intake contract',
+		connect: 'Connect supplier', enqueue: 'Queue job', approve: 'Review handover', 'source-setup': 'Source setup',
 		release: 'Release selected jobs', pause: 'Pause route', 'drain-route': 'Drain supplier route', 'retire-route': 'Retire supplier route',
 		'stage-successor-endpoint': 'Stage successor endpoint', 'cancel-successor-endpoint': 'Discard staged endpoint',
 		close: 'Close without sending', job: 'Job details'
@@ -200,10 +201,10 @@
 	const showReconciliation = $derived(!routeRetired && modal?.kind === 'job' && selectedModalJob?.status === 'uncertain' && (canResolve || canReconcile));
 	const signedReconciliation = $derived(showReconciliation && canReconcile && (formReconciliationMethod === 'signed' || !canResolve));
 	const displayedReceiptError = $derived(receiptFileError || modalError);
-	const showSubmit = $derived(modal && modal.kind !== 'intake-contract' && (modal.kind === 'job' ? showReconciliation : permitsDialog(modal)));
+	const showSubmit = $derived(modal && modal.kind !== 'source-setup' && (modal.kind === 'job' ? showReconciliation : permitsDialog(modal)));
 
 	function permitsDialog(dialogView: DialogView): boolean {
-		if (dialogView.kind === 'job' || dialogView.kind === 'intake-contract') return true;
+		if (dialogView.kind === 'job' || dialogView.kind === 'source-setup') return true;
 		if (dialogView.kind === 'close') return canResolve;
 		if (dialogView.kind === 'pause') return allowedActions.has(dialogView.route.paused ? 'resume' : 'pause');
 		return allowedActions.has(dialogView.kind);
@@ -868,7 +869,7 @@
 
 	async function submitModal(event: SubmitEvent) {
 		event.preventDefault();
-		if (!modal || busy || modal.kind === 'intake-contract') return;
+		if (!modal || busy || modal.kind === 'source-setup') return;
 		let action: OpsAction;
 		try {
 			switch (modal.kind) {
@@ -1237,7 +1238,7 @@
 									</div>
 								{/if}
 								<div class="ops-inline">
-									{#if route.intakeContract}<button class="ops-button tiny" type="button" onclick={() => openModal({ kind: 'intake-contract', route })}>View intake contract</button>{/if}
+									<button class="ops-button tiny" type="button" onclick={() => openModal({ kind: 'source-setup', route })}>Source setup</button>
 									<button class="ops-button tiny" type="button" onclick={() => openView('routes')}>Manage routes <Icon name="chevron" size={13} /></button>
 								</div>
 							</section>
@@ -1288,7 +1289,7 @@
 								<div class="ops-panel-foot">
 									<div class="ops-inline">
 										<button class="ops-button tiny" type="button" onclick={() => openRouteQueue(item)}>{item.lifecycle === 'retired' ? 'Browse queue history' : item.lifecycle === 'draining' ? 'Open work queue' : 'Open queue'} <Icon name="chevron" size={13} /></button>
-										{#if item.intakeContract}<button class="ops-button tiny" type="button" onclick={() => openModal({ kind: 'intake-contract', route: item })}>View intake contract</button>{/if}
+										<button class="ops-button tiny" type="button" aria-label={`Source setup for ${item.name}`} onclick={() => openModal({ kind: 'source-setup', route: item })}>Source setup</button>
 									</div>
 									<div class="ops-inline">
 										{#if item.lifecycle === 'retired'}
@@ -1371,7 +1372,7 @@
 					<h2 id="ops-dialog-heading" bind:this={dialogHeading} tabindex="-1">{modal.kind === 'pause' && modal.route.paused ? 'Resume route' : releaseModalCanary ? 'Review canary release' : dialogTitles[modal.kind]}</h2>
 						{#if modal.kind === 'connect'}<p>Use the connection policy and token shared by the supplier.</p>
 						{:else if modal.kind === 'enqueue'}<p>Queue a job for {modal.route.name}. The body is encrypted in local storage.</p>
-						{:else if modal.kind === 'intake-contract'}<p>{modal.route.name}. The contract is fixed to this route ID.</p>
+						{:else if modal.kind === 'source-setup'}<p class="ops-source-route">{modal.route.name} · <code>{modal.route.id}</code></p>
 						{:else if modal.kind === 'close'}<p>Daleel removes the stored job body and records the closure reason in the customer audit trail.</p>
 						{:else if modal.kind === 'approve'}<p>Compare the approved and observed operator before changing this route.</p>
 						{:else if modal.kind === 'stage-successor-endpoint'}<p>Job payloads stay in the customer queue until release. Approval verifies that the proposed endpoint controls the attached runtime key.</p>
@@ -1406,8 +1407,8 @@
 								oninput={() => { formPayloadError = ''; }} ></textarea>
 							{#if formPayloadError}<p id="ops-payload-error" class="ops-field-error" role="alert">{formPayloadError}</p>{/if}
 						</div>
-					{:else if modal.kind === 'intake-contract' && modal.route.intakeContract}
-						<IntakeContractFields contract={modal.route.intakeContract} digest={modal.route.intakeContractDigest} />
+					{:else if modal.kind === 'source-setup'}
+						<SourceSetup route={modal.route} fixture={snapshot?.mode === 'fixture'} intakeOrigin={data.intakeOrigin} />
 					{:else if modal.kind === 'stage-successor-endpoint' && modal.route.review}
 						<div class="ops-item"><dl>
 							<div class="ops-kv"><dt>Active endpoint</dt><dd><code>{activeOpsSupplierOrigin(modal.route)}</code></dd></div>
@@ -1549,7 +1550,7 @@
 					{#if modalError && !signedReconciliation}<div class="ops-alert is-error" role="alert"><div class="ops-alert-copy"><Icon name="review" size={15} /><p>{modalError}</p></div></div>{/if}
 				</div>
 				<footer class="ops-dialog-foot">
-					<button class="ops-button" type="button" disabled={busy !== null} onclick={() => dialog?.close()}>{modal.kind === 'intake-contract' || modal.kind === 'job' && !showReconciliation ? 'Done' : 'Cancel'}</button>
+					<button class="ops-button" type="button" disabled={busy !== null} onclick={() => dialog?.close()}>{modal.kind === 'source-setup' || modal.kind === 'job' && !showReconciliation ? 'Done' : 'Cancel'}</button>
 					{#if modal.kind === 'job' && canResolve && !routeRetired && selectedModalJob && eligible(selectedModalJob)}
 						<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => confirmCloseJob(selectedModalJob)}>Close without sending</button>
 					{:else if showSubmit}

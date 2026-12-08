@@ -1,6 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { defaultOperationsRoute, readWorkspaceScope } from '../../lib/operations.js';
-import { isLocalOperationsConsole, OperationsBridgeError, readOperations, readOperationsFleet, readOperationsOperator, readOperationsQueue } from '../../lib/server/operations-bridge.js';
+import { isLocalOperationsConsole, OperationsBridgeError, operationsLoopbackOrigin, readOperations, readOperationsFleet, readOperationsOperator, readOperationsQueue } from '../../lib/server/operations-bridge.js';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ url, request, getClientAddress, setHeaders, locals }) => {
@@ -19,7 +19,8 @@ export const load: PageServerLoad = async ({ url, request, getClientAddress, set
 		const initialQueue = scope.view === 'queue' && route
 			? await readOperationsQueue({ routeId: route.id, status: scope.filter === 'all' ? undefined : scope.filter }, bearer).catch(() => null)
 			: null;
-		return { snapshot, scope, initialQueue, initialQueueRouteId: route?.id, initialFleet, operator, proxyMode, offlineMessage: null };
+		return { snapshot, scope, initialQueue, initialQueueRouteId: route?.id, initialFleet, operator, proxyMode,
+			intakeOrigin: proxyMode ? null : operationsLoopbackOrigin(), offlineMessage: null };
 	} catch (failure) {
 		return {
 			snapshot: null,
@@ -29,6 +30,7 @@ export const load: PageServerLoad = async ({ url, request, getClientAddress, set
 			initialFleet: null,
 			operator: null,
 			proxyMode,
+			intakeOrigin: null,
 			offlineMessage: failure instanceof OperationsBridgeError ? failure.message : 'Start the Daleel operations service, then try again.'
 		};
 	}
