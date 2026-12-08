@@ -1,0 +1,92 @@
+# Daleel Operations
+
+Daleel Operations gives a customer a persistent queue and a review console for work sent to third-party agents. An operator connects a supplier, receives tickets, reviews finalized ownership and key changes, and releases selected work. The supplier's verified execution receipt and the customer’s approval decision appear in the audit trail.
+
+## Run the local workflow
+
+Use Node.js 24. From the repository root, run the Operations backend and keep that terminal open.
+
+```powershell
+npm ci
+npm run build
+npm run operations
+```
+
+From a second terminal in the same checkout, start the SvelteKit console.
+
+```powershell
+npm --prefix demo-ui ci
+npm --prefix demo-ui run dev
+```
+
+Open the console at `/operations`, usually `http://127.0.0.1:5173/operations`. The default backend uses `http://127.0.0.1:4410` and connects a local Support triage supplier on first launch. The demo has fictional actors, a simulated ledger, real Ed25519 proofs, and encrypted deliveries to a real loopback HTTP supplier. Its known fixture tokens are limited to that local workflow.
+
+1. Queue a synthetic ticket and release it under the original operator. Open the job history to see the resulting receipt.
+2. Queue two more synthetic tickets. Advance the fixture to the finalized transfer and confirm both are held. This step clears the outgoing key.
+3. Advance to the successor binding. Review the finalized successor account and key, and record the reason for approving them. Approval changes authority without dispatching any jobs.
+4. Select one job and release it. Its receipt arrives while the other job stays held. Restart the service using the same data directory to see the remaining job, approval and receipts again.
+
+The fixture saves state under `.daleel-private/operations` by default. It retains the original loopback supplier port so a saved route remains usable after restart. Run `node scripts/operations.mjs --directory .daleel-private/operations-practice` to start a separate exercise.
+
+## Connect a real Testnet supplier
+
+The deployed profile reads Concordium Testnet and accepts only supplier origins explicitly listed by the customer administrator. The supplier must offer the [Daleel proof and encrypted delivery protocol](protocol.md) on HTTPS. The [provider example](../examples/provider/serve.mjs) runs that endpoint against real finalized Testnet authority. Both sides agree on the same chain coordinates, initial checkpoint, route, tenant and action before enrollment.
+
+Use a private environment file or your deployment's secret store. Supply these settings to the backend.
+
+| Setting | Purpose |
+| --- | --- |
+| `DALEEL_OPERATIONS_TENANT_ID` | Customer tenant identifier provisioned with the supplier. |
+| `DALEEL_OPERATIONS_TOKEN` | Dedicated URL-safe operator secret of at least 32 characters. Use the same secret on the SvelteKit server. |
+| `DALEEL_OPERATIONS_STORAGE_KEY` | Random 32-byte key encoded as 64 hexadecimal characters. Keep the key with your secret backups so queued work can be restored. |
+| `DALEEL_OPERATIONS_SUPPLIER_ORIGINS` | Comma-separated trusted HTTPS origins. Example `https://supplier.example.com`. |
+| `DALEEL_OPERATIONS_DIR` | Optional private state directory. The default is `.daleel-private/operations-testnet`. |
+| `DALEEL_OPERATIONS_INTAKE_FILE` | Optional private file containing an array of `{ "routeId": "support-triage", "token": "..." }`. Give each upstream connector a distinct random token. |
+| `DALEEL_GRPC_HOST`, `DALEEL_GRPC_PORT` | Optional customer-operated TLS gRPC node for the pinned Testnet deployment. |
+
+```powershell
+node --env-file=.env scripts/operations.mjs --profile testnet
+```
+
+Configure the SvelteKit server with `DALEEL_OPERATIONS_URL` if the backend uses a different loopback port. Pass `DALEEL_OPERATIONS_TOKEN` to the SvelteKit server as a server-side secret. Keep the browser console within the operator access boundary. For remote access, authenticate operators at the reverse proxy or your identity-aware gateway. The backend listens on loopback.
+
+From the console, connect the approved HTTPS supplier by entering its route configuration and provisioned bearer token. Use `ConcordiumTestnetReader` to obtain the chain coordinates and confirmed binding, and agree on those with the supplier. Use the [typed route-policy example](../examples/route-policy.example.json) as a starting point. Keep ticket bodies in the payload and use subject labels that are suitable for the operator queue.
+
+The supplier can export an offer from its approved route file. The offer contains the route’s bearer token, so share it through a private channel and keep the copy outside the public repository. Daleel verifies the supplier proof during connection.
+
+```powershell
+node --env-file=.env scripts/operations-offer.mjs --name "Support triage" `
+  --policy .daleel-private/route-policy.json --out .daleel-private/connection-offer.json
+```
+
+## Send jobs from an existing system
+
+Enable a route-bound intake token and use `POST /v1/operations/intake` with `Authorization: Bearer …` and `Content-Type: application/json`. The server assigns the configured route to the intake token. For a local fixture, the token is `daleel-operations-fixture-intake`.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4410/v1/operations/intake `
+  -Headers @{ Authorization = 'Bearer daleel-operations-fixture-intake' } `
+  -ContentType application/json -InFile examples/operations/ticket.example.json
+```
+
+Reuse the same stable `requestId` for a retry of the same payload, such as the source system's ticket ID. Use a distinct request ID for distinct work. Intake queues work for operator release. The intake credential cannot observe or approve a handover, release jobs, or read the operator snapshot.
+
+## Recovery and evidence
+
+Operations encrypts queued payloads and supplier tokens at rest. It shares authorized supplier trust between the queued operation and the existing final dispatch gate so a reviewed approval remains bounded to the observed owner, runtime key, custody revision and attachment revision. An approval expires and never triggers automatic delivery. Jobs whose completion is uncertain remain in review. Confirm the supplier outcome before recording its receipt or closing the job.
+
+The live monitor checks finalized authority using a 20-second default interval. `DALEEL_OPERATIONS_MONITOR_MS` can be set from 15000 through 120000. A release independently checks current finalized state and obtains a new supplier proof. For known Testnet receipts, see the [public evidence and cold-history behavior](testnet.md).
+
+Run the HTTP workflow regression from the root after building.
+
+```powershell
+node --test test/operations-e2e.test.mjs
+```
+
+The opt-in live rehearsal uses two existing funded Testnet operator accounts, OpenSSL, and a fresh session name. It signs the agent registration, a transfer, and the successor attachment through the existing Testnet rehearsal tooling. The customer service connects to a locally trusted HTTPS supplier, restarts while two jobs are held, rejects a stale review, and releases one selected job to the approved successor. The normal test suite uses the local fixture.
+
+```powershell
+node scripts/operations-testnet.mjs --write-testnet --session my-new-live-run --evidence my-operations-evidence.json
+```
+
+The December 8, 2026 run verified the workflow on Testnet agent **2006**. Its public record includes both supplier receipts, the reviewed successor and the held job that the operator deferred. [Operations verification record](operations-testnet-evidence.json) · [Transfer on CCDExplorer](https://ccdexplorer.io/testnet/transaction/85089015df99f57c7a1629592f0fb11b6af000fb7cac378e6e31d35c3b81f9c1)

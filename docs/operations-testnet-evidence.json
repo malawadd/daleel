@@ -1,0 +1,107 @@
+{
+  "verifiedAt": "2026-12-08T05:10:06.728Z",
+  "network": "testnet",
+  "chainId": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+  "tokenId": "2006",
+  "transactions": {
+    "register": {
+      "transactionHash": "fc255e6ff8acc888635ad0d2853de57545b6d59751383fa45018fcb31151e322",
+      "blockHash": "37a803b70fdcad11498429ff6ad616f80c33afa05b4faeeb570576fad51ebb9c"
+    },
+    "transfer": {
+      "transactionHash": "85089015df99f57c7a1629592f0fb11b6af000fb7cac378e6e31d35c3b81f9c1",
+      "blockHash": "95a512593d4c7ca2a1ce6c90307985636ef0d476e05d74461984581074614784"
+    },
+    "rebind": {
+      "transactionHash": "b9b9a53fc41b7176acab2bded2fb66ecc9ada2ba58eea85d9fe607814ddd6bf5",
+      "blockHash": "d7fcf0f713e742afc89a9bcd231958ee0521bd4095e9802ff6d9a9c22bcc4c57"
+    }
+  },
+  "chainCheckpoints": {
+    "initial": {
+      "height": "51823703",
+      "hash": "37a803b70fdcad11498429ff6ad616f80c33afa05b4faeeb570576fad51ebb9c",
+      "timeMs": 1796706579033
+    },
+    "transfer": {
+      "height": "51823709",
+      "hash": "95a512593d4c7ca2a1ce6c90307985636ef0d476e05d74461984581074614784",
+      "timeMs": 1796706591033
+    },
+    "successor": {
+      "height": "51823714",
+      "hash": "d7fcf0f713e742afc89a9bcd231958ee0521bd4095e9802ff6d9a9c22bcc4c57",
+      "timeMs": 1796706601033
+    }
+  },
+  "observedTransfer": {
+    "checkpoint": {
+      "height": "51823709",
+      "hash": "95a512593d4c7ca2a1ce6c90307985636ef0d476e05d74461984581074614784",
+      "timeMs": 1796706591033
+    },
+    "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+    "keyHex": null
+  },
+  "successorApproval": {
+    "checkpoint": {
+      "height": "51823715",
+      "hash": "f3948546d5e8c77f3fbf112cedc99f582dc479dc26bb9a243cdd3fb1cdf3f55f",
+      "timeMs": 1796706603033
+    },
+    "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+    "keyHex": "e0d5f594c99889dd126067d5271fcf33e880428a92a773effbe43a0ca8991451",
+    "custodyEpoch": "95a512593d4c7ca2a1ce6c90307985636ef0d476e05d74461984581074614784:85089015df99f57c7a1629592f0fb11b6af000fb7cac378e6e31d35c3b81f9c1:0:0",
+    "bindingRevision": "d7fcf0f713e742afc89a9bcd231958ee0521bd4095e9802ff6d9a9c22bcc4c57:b9b9a53fc41b7176acab2bded2fb66ecc9ada2ba58eea85d9fe607814ddd6bf5:3:0"
+  },
+  "delivered": [
+    {
+      "requestId": "initial-ticket",
+      "result": {
+        "evidenceId": "f313920f-44b9-4f43-bf2a-fa74622ea4b9",
+        "checkpoint": {
+          "height": "51823705",
+          "hash": "cad1bc670b50d071449aa1f954e332276406c0efd9bdcd9aa4d403c16e97e9ca",
+          "timeMs": 1796706583033
+        },
+        "status": "delivered",
+        "receiptId": "25b0da35-3eac-43ad-a6dc-f6f4acf42052"
+      }
+    },
+    {
+      "requestId": "held-priority",
+      "result": {
+        "evidenceId": "1ac8bbbb-61c2-4e99-8bb2-7c00d3767db5",
+        "checkpoint": {
+          "height": "51823715",
+          "hash": "f3948546d5e8c77f3fbf112cedc99f582dc479dc26bb9a243cdd3fb1cdf3f55f",
+          "timeMs": 1796706603033
+        },
+        "status": "delivered",
+        "receiptId": "0df10e5f-197a-4bdf-a3a2-18d89a4d14ee"
+      }
+    }
+  ],
+  "deferredStatus": "held",
+  "supplierExecutions": [
+    {
+      "requestId": "initial-ticket",
+      "owner": "32tf3ReY5zjdtcXXeaqGGwJfzscGpw2oycgoAMkTTS9oeeoY4x",
+      "receiptId": "25b0da35-3eac-43ad-a6dc-f6f4acf42052"
+    },
+    {
+      "requestId": "held-priority",
+      "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+      "receiptId": "0df10e5f-197a-4bdf-a3a2-18d89a4d14ee"
+    }
+  ],
+  "verifiedChecks": [
+    "original delivery",
+    "two-job hold",
+    "customer service restart",
+    "stale review rejected",
+    "manual approval without dispatch",
+    "selected release",
+    "repeat release deduplicated"
+  ]
+}

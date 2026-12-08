@@ -6,7 +6,26 @@ In the demo, two customers dispatch fictional support tickets to the same servic
 
 [Watch the Testnet walkthrough](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
 
-## Run the demo
+## Run Daleel Operations
+
+Operations is the customer workspace. Connect a supplier, accept tickets from a route-bound intake, check what changed in the agent registry, record a successor approval, and release selected jobs. The queue, reviews, and receipts survive restart. [Operations setup](docs/operations.md)
+
+Use Node.js 24. Start the backend with a fictional supplier and a local practice queue.
+
+```sh
+npm ci
+npm test
+npm run operations
+```
+
+Start the SvelteKit console in a second terminal and open `http://127.0.0.1:5173/operations`.
+
+```sh
+npm ci --prefix demo-ui
+npm run dev --prefix demo-ui -- --host 127.0.0.1
+```
+
+## Run the original replay
 
 Use Node.js 24. The demo fixtures generate local keys and use fictional jobs. [Testnet evidence](docs/testnet.md) shows how to verify the real registry history from public data.
 
@@ -16,7 +35,7 @@ npm test
 npm run demo
 ```
 
-In a second terminal, start the SvelteKit console and open `http://127.0.0.1:5173`.
+Start the SvelteKit console and open `http://127.0.0.1:5173/replay`.
 
 ```sh
 npm ci --prefix demo-ui

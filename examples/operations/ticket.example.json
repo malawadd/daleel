@@ -1,0 +1,8 @@
+{
+  "requestId": "support:example-001",
+  "subject": "Review a synthetic shipping ticket",
+  "payload": {
+    "message": "A fictional buyer wants an update on a delayed package.",
+    "action": "suggest-triage-category"
+  }
+}
