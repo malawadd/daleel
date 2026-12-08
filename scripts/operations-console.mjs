@@ -35,9 +35,12 @@ function validatePort(port) {
 
 async function serveProductionConsole() {
   let handler;
+  let expectedHost;
   const server = createServer({ headersTimeout: 5_000, requestTimeout: 15_000 }, (request, response) => {
-    if (handler) handler(request, response);
-    else response.writeHead(503).end();
+    if (!handler) return response.writeHead(503).end();
+    const hosts = request.headersDistinct.host;
+    if (hosts?.length !== 1 || hosts[0] !== expectedHost) return response.writeHead(403).end();
+    handler(request, response);
   });
   let closing = false;
   const close = () => {
@@ -59,7 +62,9 @@ async function serveProductionConsole() {
     await once(server, 'listening');
     if (closing) return;
     const { port } = server.address();
-    process.env.ORIGIN = `http://${host}:${port}`;
+    const consoleUrl = new URL(`http://${host}:${port}`);
+    process.env.ORIGIN = consoleUrl.origin;
+    expectedHost = consoleUrl.host;
     ({ handler } = await import(builtConsole));
     if (!closing && process.connected) process.send({ port });
   } catch (error) {

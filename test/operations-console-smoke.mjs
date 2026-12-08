@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -41,6 +41,13 @@ test('production Operations console uses its private local fixture and drains bo
     const html = await page.text();
     assert.match(html, /Support triage/);
     assert.doesNotMatch(html, /unused-ambient-production-token/);
+    const otherHostStatus = await new Promise((done, fail) => {
+      get(pageUrl, { headers: { host: 'example.invalid' }, signal: AbortSignal.timeout(5000) }, (response) => {
+        response.resume();
+        done(response.statusCode);
+      }).on('error', fail);
+    });
+    assert.equal(otherHostStatus, 403);
 
     const api = new URL('/api/operations', running.origin);
     const state = await request(api);
