@@ -22,6 +22,7 @@
     "operations": "node scripts/operations.mjs",
     "operations:verify": "node scripts/operations-verify.mjs",
     "operations:evidence": "node scripts/operations-evidence-verify.mjs",
+    "operations:preflight": "node scripts/operations-preflight.mjs",
     "operations:zendesk": "node scripts/zendesk-webhook.mjs",
     "testnet:read": "node scripts/testnet-smoke.mjs",
     "testnet:full": "node scripts/testnet-full-flow.mjs",

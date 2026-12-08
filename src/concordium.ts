@@ -1,8 +1,8 @@
 import { isIP } from 'node:net';
 import {
-  AccountAddress, BlockHash, ContractName, Energy, EntrypointName, ModuleReference, ReceiveName, TransactionHash,
+  AccountAddress, BlockHash, ContractAddress, ContractName, Energy, EntrypointName, ModuleReference, ReceiveName, TransactionHash,
 } from '@concordium/web-sdk';
-import type { BlockInfo, ConsensusStatus, ContractAddress } from '@concordium/web-sdk';
+import type { BlockInfo, ConsensusStatus } from '@concordium/web-sdk';
 import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodejs';
 import { deserializeReceiveReturnValue, serializeUpdateContractParameters } from '@concordium/web-sdk/schema';
 import {
@@ -20,15 +20,39 @@ interface Registry {
   module: string;
 }
 
-const registry: Registry = { address: TESTNET_REGISTRY, name: 'CIS-8004', module: TESTNET_REGISTRY_MODULE };
-const keys: Registry = { address: TESTNET_KEYS, name: 'CIS-8', module: TESTNET_KEYS_MODULE };
-
 interface Endpoint {
   host: string;
   port: number;
 }
 
-const official = { host: 'grpc.testnet.concordium.com', port: 20_000 };
+interface RegistryNetwork {
+  genesis: string;
+  endpoint: Endpoint;
+  registry: Registry;
+  keys: Registry;
+}
+
+const networks = {
+  testnet: {
+    genesis: TESTNET_GENESIS,
+    endpoint: { host: 'grpc.testnet.concordium.com', port: 20_000 },
+    registry: { address: TESTNET_REGISTRY, name: 'CIS-8004', module: TESTNET_REGISTRY_MODULE },
+    keys: { address: TESTNET_KEYS, name: 'CIS-8', module: TESTNET_KEYS_MODULE },
+  },
+  mainnet: {
+    genesis: '9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478',
+    endpoint: { host: 'grpc.mainnet.concordium.software', port: 20_000 },
+    registry: { address: ContractAddress.create(10082n, 0n), name: 'CIS-8004', module: TESTNET_REGISTRY_MODULE },
+    keys: { address: ContractAddress.create(10081n, 0n), name: 'CIS-8', module: TESTNET_KEYS_MODULE },
+  },
+} satisfies Record<string, RegistryNetwork>;
+
+type RegistrySnapshot = {
+  status: 'eligible' | 'inactive' | 'missing-attachment' | 'unsupported-attachment' | 'unverified-attachment' | 'agent-not-found';
+  owner: string | null;
+  active: boolean;
+  keyHex: string | null;
+};
 
 class FinalizedNode {
   readonly client: ConcordiumGRPCNodeClient;
@@ -37,12 +61,12 @@ class FinalizedNode {
   readonly modulePins = new FinalizedCache<string, ArrayBuffer>(1024);
   readonly schemas = new FinalizedCache<string, ArrayBuffer>(4);
   readonly accountsByAliasBase = new FinalizedCache<string, string>(512);
-  readonly snapshots = new FinalizedCache<string, Omit<ChainSnapshot, 'checkpoint' | 'events'>>(256);
+  readonly snapshots = new FinalizedCache<string, RegistrySnapshot>(256);
   readonly traces = new FinalizedCache<string, Array<{ hash: string; logs: ReturnType<typeof committedLogs> }>>(1024);
   #pendingHead: Promise<ConsensusStatus> | undefined;
 
-  constructor({ host, port }: Endpoint, readonly budget: NodeRequestBudget) {
-    this.client = new ConcordiumGRPCNodeClient(host, port, credentials.createSsl(), { timeout: 12_000 });
+  constructor(readonly endpoint: Endpoint, readonly budget: NodeRequestBudget) {
+    this.client = new ConcordiumGRPCNodeClient(endpoint.host, endpoint.port, credentials.createSsl(), { timeout: 12_000 });
   }
 
   consensusHead(): Promise<ConsensusStatus> {
@@ -51,7 +75,7 @@ class FinalizedNode {
   }
 }
 
-const officialNode = new FinalizedNode(official, nodeBudget);
+const officialTestnetNode = new FinalizedNode(networks.testnet.endpoint, nodeBudget);
 const configuredNodes = new Map<string, FinalizedNode>();
 
 function configuredNode(endpoint: Endpoint): FinalizedNode {
@@ -72,7 +96,7 @@ function configuredNode(endpoint: Endpoint): FinalizedNode {
     host = name;
   }
   const port = endpoint.port;
-  if (host === official.host && port === official.port) return officialNode;
+  if (host === networks.testnet.endpoint.host && port === networks.testnet.endpoint.port) return officialTestnetNode;
   const key = `${host}:${port}`;
   let node = configuredNodes.get(key);
   if (!node) {
@@ -123,13 +147,16 @@ function externalKey(value: unknown): { keyHex: string; publicKey: number[] } | 
   return { keyHex: Buffer.from(publicKey).toString('hex'), publicKey };
 }
 
-function referenceKey(value: unknown): { keyHex: string; publicKey: number[] } | null {
+function referenceKey(value: unknown, expected: ContractAddress.Type) {
   const stored = optional(value, 'external reference option');
-  if (!stored) return null;
+  if (stored === undefined) return { status: 'missing-attachment' } as const;
   const ref = asRecord(stored, 'external reference');
   const contract = asRecord(ref.contract_address, 'external key registry address');
-  if (String(contract.index) !== '12801' || String(contract.subindex) !== '0') return null;
-  return externalKey(one(asRecord(ref.kind, 'external reference kind').Cis8, 'CIS-8 key'));
+  if (String(contract.index) !== expected.index.toString() || String(contract.subindex) !== expected.subindex.toString()) {
+    return { status: 'unsupported-attachment' } as const;
+  }
+  const key = externalKey(one(asRecord(ref.kind, 'external reference kind').Cis8, 'CIS-8 key'));
+  return key ? { status: 'candidate', ...key } as const : { status: 'unsupported-attachment' } as const;
 }
 
 function checkpoint(block: BlockInfo): Checkpoint {
@@ -143,30 +170,40 @@ export interface ConcordiumTestnetOptions {
   endpoint?: { host: string; port: number };
 }
 
-export class ConcordiumTestnetReader implements ChainReader {
-  readonly chainId = TESTNET_CHAIN_ID;
-  readonly #maxHistory: bigint;
+class FinalizedRegistryReader {
   readonly #node: FinalizedNode;
 
-  constructor({ maxHistoryBlocks = 512, endpoint = official }: ConcordiumTestnetOptions = {}) {
-    if (!Number.isSafeInteger(maxHistoryBlocks) || maxHistoryBlocks < 1 || maxHistoryBlocks > 10_000) {
-      throw new Error('maxHistoryBlocks must be an integer from 1 to 10000');
-    }
-    this.#maxHistory = BigInt(maxHistoryBlocks);
+  constructor(private readonly network: RegistryNetwork, endpoint = network.endpoint) {
     this.#node = configuredNode(endpoint);
   }
 
-  async read(tokenId: string, after?: Checkpoint, until?: Checkpoint): Promise<ChainSnapshot> {
+  async preflight(tokenId: string) {
     const tokenHex = tokenToHex(tokenId);
-    const consensus = await this.#node.consensusHead();
-    if (BlockHash.toHexString(consensus.genesisBlock) !== TESTNET_GENESIS) throw new Error('Unexpected Concordium network');
-    const end = until ? await this.#verifiedBlock(until) : await this.#block(consensus.lastFinalizedBlock);
+    const end = await this.#end();
+    const { status, owner, keyHex } = await this.#cachedSnapshot(tokenHex, end);
+    return { checkpoint: checkpoint(end), status, owner, keyHex, endpoint: { ...this.#node.endpoint } };
+  }
 
+  async readTestnet(tokenId: string, maxHistory: bigint, after?: Checkpoint, until?: Checkpoint): Promise<ChainSnapshot> {
+    const tokenHex = tokenToHex(tokenId);
+    const end = await this.#end(until);
     const [state, history] = await Promise.all([
-      this.#node.snapshots.load(`${tokenHex}:${BlockHash.toHexString(end.blockHash)}`, () => this.#snapshot(tokenHex, end)),
-      after ? this.#history(tokenHex, await this.#verifiedBlock(after), end) : Promise.resolve([]),
+      this.#cachedSnapshot(tokenHex, end),
+      after ? this.#history(tokenHex, await this.#verifiedBlock(after), end, maxHistory) : Promise.resolve([]),
     ]);
-    return { checkpoint: checkpoint(end), ...state, events: history };
+    if (state.owner === null) throw new Error('Invalid agent record');
+    return { checkpoint: checkpoint(end), owner: state.owner, active: state.active, keyHex: state.keyHex, events: history };
+  }
+
+  async #end(until?: Checkpoint): Promise<BlockInfo> {
+    const consensus = await this.#node.consensusHead();
+    if (BlockHash.toHexString(consensus.genesisBlock) !== this.network.genesis) throw new Error('Unexpected Concordium network');
+    return until ? this.#verifiedBlock(until) : this.#block(consensus.lastFinalizedBlock);
+  }
+
+  #cachedSnapshot(tokenHex: string, block: BlockInfo): Promise<RegistrySnapshot> {
+    const key = `${this.network.genesis}:${tokenHex}:${BlockHash.toHexString(block.blockHash)}`;
+    return this.#node.snapshots.load(key, () => this.#snapshot(tokenHex, block));
   }
 
   async #verifiedBlock(expected: Checkpoint): Promise<BlockInfo> {
@@ -183,7 +220,7 @@ export class ConcordiumTestnetReader implements ChainReader {
 
   async #module(spec: Registry, block: BlockHash.Type): Promise<ArrayBuffer> {
     const { client, budget, modulePins, schemas } = this.#node;
-    return modulePins.load(`${spec.module}:${BlockHash.toHexString(block)}`, async () => {
+    return modulePins.load(`${spec.address.index}:${spec.address.subindex}:${spec.module}:${BlockHash.toHexString(block)}`, async () => {
       const info = await budget.run(() => client.getInstanceInfo(spec.address, block));
       if (ModuleReference.toHexString(info.sourceModule) !== spec.module) throw new Error(`Unsupported ${spec.name} module`);
       return schemas.load(spec.module, async () => {
@@ -207,35 +244,40 @@ export class ConcordiumTestnetReader implements ChainReader {
     return deserializeReceiveReturnValue(Uint8Array.from(result.returnValue.buffer).buffer, schema, contractName, functionName);
   }
 
-  async #snapshot(tokenHex: string, block: BlockInfo): Promise<Omit<ChainSnapshot, 'checkpoint' | 'events'>> {
+  async #snapshot(tokenHex: string, block: BlockInfo): Promise<RegistrySnapshot> {
     const hash = block.blockHash;
+    const { registry, keys } = this.network;
     const [registrySchema, keySchema] = await Promise.all([this.#module(registry, hash), this.#module(keys, hash)]);
-    const record = asRecord(optional(await this.#query(registry, 'agentOf', tokenHex, hash, registrySchema), 'agent lookup'), 'agent record');
+    const candidate = optional(await this.#query(registry, 'agentOf', tokenHex, hash, registrySchema), 'agent lookup');
+    if (candidate === undefined) return { status: 'agent-not-found', owner: null, active: false, keyHex: null };
+    const record = asRecord(candidate, 'agent record');
     if (record.token_id !== tokenHex) throw new Error('Registry returned a different token');
     const owner = account(record.owner_account);
     const active = activeStatus(record.status);
     const canonicalOwner = await this.#canonicalAccount(owner, hash);
-    if (!active) return { owner: canonicalOwner, active, keyHex: null };
-    const reference = referenceKey(record.external_reference);
-    if (!reference) return { owner: canonicalOwner, active, keyHex: null };
+    if (!active) return { status: 'inactive', owner: canonicalOwner, active, keyHex: null };
+    const reference = referenceKey(record.external_reference, keys.address);
+    if (reference.status !== 'candidate') return { status: reference.status, owner: canonicalOwner, active, keyHex: null };
 
     const lookupKey = { namespace: KEY_NAMESPACE, key_type: KEY_TYPE, public_key: reference.publicKey };
-    const lookupRef = { contract_address: { index: 12801, subindex: 0 }, kind: { Cis8: [lookupKey] } };
+    const { index, subindex } = keys.address;
+    const lookupRef = { contract_address: { index, subindex }, kind: { Cis8: [lookupKey] } };
     const [reverse, binding] = await Promise.all([
       this.#query(registry, 'agentByExternalReference', lookupRef, hash, registrySchema),
       this.#query(keys, 'ownerOfKey', { external_key: lookupKey }, hash, keySchema),
     ]);
     const reverseResult = optional(reverse, 'reverse registry lookup');
     const registration = optional(binding, 'external key owner lookup');
-    if (!reverseResult || !registration) return { owner: canonicalOwner, active, keyHex: null };
+    if (!reverseResult || !registration) return { status: 'unverified-attachment', owner: canonicalOwner, active, keyHex: null };
     const reverseRecord = asRecord(reverseResult, 'reverse agent record');
     const keyRecord = asRecord(registration, 'external key registration');
+    const reverseReference = referenceKey(reverseRecord.external_reference, keys.address);
     const matching = reverseRecord.token_id === tokenHex && activeStatus(reverseRecord.status)
       && accountAliasEqual(account(reverseRecord.owner_account), owner)
-      && referenceKey(reverseRecord.external_reference)?.keyHex === reference.keyHex
+      && reverseReference.status === 'candidate' && reverseReference.keyHex === reference.keyHex
       && activeStatus(keyRecord.status) && accountAliasEqual(account(keyRecord.owner), owner)
       && externalKey(keyRecord.external_key)?.keyHex === reference.keyHex && keyRecord.proof_scheme === 'solana-ed25519';
-    return { owner: canonicalOwner, active, keyHex: matching ? reference.keyHex : null };
+    return { status: matching ? 'eligible' : 'unverified-attachment', owner: canonicalOwner, active, keyHex: matching ? reference.keyHex : null };
   }
 
   async #canonicalAccount(address: string, block: BlockHash.Type): Promise<string> {
@@ -283,9 +325,10 @@ export class ConcordiumTestnetReader implements ChainReader {
     return descending.reverse();
   }
 
-  async #history(tokenHex: string, start: BlockInfo, end: BlockInfo): Promise<AuthorityEvent[]> {
+  async #history(tokenHex: string, start: BlockInfo, end: BlockInfo, maxHistory: bigint): Promise<AuthorityEvent[]> {
     const distance = end.blockHeight - start.blockHeight;
-    if (distance < 0n || distance > this.#maxHistory) throw new Error('Concordium history outside the replay window');
+    if (distance < 0n || distance > maxHistory) throw new Error('Concordium history outside the replay window');
+    const { registry, keys } = this.network;
     await Promise.all([this.#module(registry, start.blockHash), this.#module(keys, start.blockHash)]);
     let parent = start.blockHash;
     const events: AuthorityEvent[] = [];
@@ -340,4 +383,50 @@ export class ConcordiumTestnetReader implements ChainReader {
     }
     return events;
   }
+}
+
+export class ConcordiumTestnetReader implements ChainReader {
+  readonly chainId = TESTNET_CHAIN_ID;
+  readonly #maxHistory: bigint;
+  readonly #reader: FinalizedRegistryReader;
+
+  constructor({ maxHistoryBlocks = 512, endpoint }: ConcordiumTestnetOptions = {}) {
+    if (!Number.isSafeInteger(maxHistoryBlocks) || maxHistoryBlocks < 1 || maxHistoryBlocks > 10_000) {
+      throw new Error('maxHistoryBlocks must be an integer from 1 to 10000');
+    }
+    this.#maxHistory = BigInt(maxHistoryBlocks);
+    this.#reader = new FinalizedRegistryReader(networks.testnet, endpoint);
+  }
+
+  read(tokenId: string, after?: Checkpoint, until?: Checkpoint): Promise<ChainSnapshot> {
+    return this.#reader.readTestnet(tokenId, this.#maxHistory, after, until);
+  }
+}
+
+export interface ConcordiumSupplierPreflightOptions {
+  tokenId: string;
+  network?: 'mainnet' | 'testnet';
+  /** Customer-operated gRPC endpoint with TLS. Network and module pins still apply. */
+  endpoint?: Endpoint;
+}
+
+export interface ConcordiumSupplierPreflightReport {
+  scope: 'registry-attachment';
+  trust: 'tls-rpc';
+  network: NonNullable<ConcordiumSupplierPreflightOptions['network']>;
+  chainId: string;
+  tokenId: string;
+  checkpoint: Checkpoint;
+  endpoint: Endpoint;
+  status: RegistrySnapshot['status'];
+  owner: string | null;
+  keyHex: string | null;
+}
+
+export async function preflightConcordiumSupplier({ tokenId, network = 'mainnet', endpoint }: ConcordiumSupplierPreflightOptions): Promise<ConcordiumSupplierPreflightReport> {
+  if (network !== 'mainnet' && network !== 'testnet') throw new Error('Preflight requires Concordium Mainnet or Testnet');
+  if (typeof tokenId !== 'string') throw new Error('Invalid registry token ID');
+  const deployment = networks[network];
+  const result = await new FinalizedRegistryReader(deployment, endpoint).preflight(tokenId);
+  return { scope: 'registry-attachment', trust: 'tls-rpc', network, chainId: `ccd:${deployment.genesis.slice(0, 32)}`, tokenId, ...result };
 }

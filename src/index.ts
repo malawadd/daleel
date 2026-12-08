@@ -9,8 +9,8 @@ export { createRegistrySupplierAuthority } from './supplier-authority.js';
 export type { RegistrySupplierAuthorityOptions } from './supplier-authority.js';
 export { createBuyerHttpHandler, listenBuyerHttp } from './http.js';
 export type { BuyerHttpOptions, BuyerListenOptions } from './http.js';
-export { ConcordiumTestnetReader, TESTNET_CHAIN_ID, accountAliasEqual } from './concordium.js';
-export type { ConcordiumTestnetOptions } from './concordium.js';
+export { ConcordiumTestnetReader, TESTNET_CHAIN_ID, accountAliasEqual, preflightConcordiumSupplier } from './concordium.js';
+export type { ConcordiumSupplierPreflightOptions, ConcordiumSupplierPreflightReport, ConcordiumTestnetOptions } from './concordium.js';
 export type { Enrollment, ReviewedApproval, RoutePolicy, SuccessorApproval } from './policy.js';
 export type {
   AuthorityEvent, ChainReader, ChainSnapshot, Checkpoint, DispatchRequest, DispatchContext,
