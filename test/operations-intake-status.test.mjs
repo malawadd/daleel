@@ -165,10 +165,13 @@ test('all named operators can read one exact job beyond the queue page with rout
     now++;
     const { id: newest } = expect(await request(origin, 'intake', tokenA, ticket('newer-source-request')), 201);
     const other = store.enqueue({ routeId: routeB, ...ticket('other-route-job') }, actor).job.id;
+    const sameRequest = store.enqueue({ routeId: routeB, ...ticket('private-source-request'), subject: 'Second supplier ticket' }, actor).job.id;
     assert.deepEqual(expect(await request(origin, `queue?routeId=${routeA}&limit=1`, observer), 200).jobs.map((job) => job.id), [newest]);
 
     const pathFor = (route, job) => `job?${new URLSearchParams({ routeId: route, jobId: job })}`;
     const requestJob = (route, job, bearer = observer) => request(origin, pathFor(route, job), bearer);
+    const pathForRequest = (route, requestId) => `job?${new URLSearchParams({ routeId: route, requestId })}`;
+    const byRequest = (route, requestId, bearer = observer) => request(origin, pathForRequest(route, requestId), bearer);
     const pathToJob = pathFor(routeA, id);
     const expected = {
       id, routeId: routeA, requestId: 'private-source-request', subject: 'Private ticket subject', status: 'queued',
@@ -185,19 +188,28 @@ test('all named operators can read one exact job beyond the queue page with rout
     for (const { token } of operators) {
       const response = await requestJob(routeA, id.toUpperCase(), token);
       assert.deepEqual(expect(response, 200), expected);
+      assert.deepEqual(expect(await byRequest(routeA, 'private-source-request', token), 200), expected);
       assert.equal(response.headers.get('cache-control'), 'no-store');
     }
     assert.deepEqual(service.job(routeA, id), expected);
+    assert.deepEqual(service.jobByRequestId(routeA, 'private-source-request'), expected);
+    assert.equal(expect(await byRequest(routeB, 'private-source-request'), 200).id, sameRequest);
     assert.equal(service.job(routeA, other), undefined);
     const missing = expect(await requestJob(routeA, randomUUID()), 404, 'JOB_NOT_FOUND');
     assert.deepEqual(expect(await requestJob(routeA, other), 404, 'JOB_NOT_FOUND'), missing);
     assert.deepEqual(expect(await requestJob(routeB, id), 404, 'JOB_NOT_FOUND'), missing);
     assert.deepEqual(expect(await requestJob('unrecognized-route', id), 404, 'JOB_NOT_FOUND'), missing);
+    assert.deepEqual(expect(await byRequest(routeA, 'PRIVATE-source-request'), 404, 'JOB_NOT_FOUND'), missing);
+    assert.deepEqual(expect(await byRequest(routeA, 'other-route-job'), 404, 'JOB_NOT_FOUND'), missing);
+    assert.deepEqual(expect(await byRequest('unrecognized-route', 'private-source-request'), 404, 'JOB_NOT_FOUND'), missing);
     expect(await requestJob(routeA, id, tokenA), 401, 'UNAUTHORIZED');
+    expect(await byRequest(routeA, 'private-source-request', tokenA), 401, 'UNAUTHORIZED');
     expect(await request(origin, pathToJob), 401, 'UNAUTHORIZED');
     for (const endpoint of [
       'job', `job?routeId=${routeA}`, `job?jobId=${id}`, `job?routeId=&jobId=${id}`, `job?routeId=${routeA}&jobId=invalid`,
       `${pathToJob}&jobId=${id}`, `${pathToJob}&routeId=${routeB}`, `${pathToJob}&summary=compact`,
+      `${pathToJob}&requestId=private-source-request`, `${pathForRequest(routeA, 'private-source-request')}&requestId=other-route-job`,
+      pathForRequest(routeA, 'private source request'), pathForRequest(routeA, 'a'.repeat(129)),
     ]) {
       expect(await request(origin, endpoint, observer), 400, 'INVALID_QUERY');
     }

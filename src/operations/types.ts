@@ -9,6 +9,10 @@ export type JobResolution = 'completed' | 'closed';
 export type OpsRouteLifecycle = 'active' | 'draining' | 'retired';
 export const jobStatuses = ['queued', 'held', 'dispatching', 'delivered', 'uncertain', 'closed'] as const satisfies readonly JobStatus[];
 
+export function isOperationsRequestId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(value);
+}
+
 export interface OpsReview {
   id: string;
   status: 'ready' | 'held';

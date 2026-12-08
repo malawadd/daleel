@@ -105,7 +105,7 @@ Keep the job UUID from the intake acknowledgement. The same route-bound credenti
 
 The operator API can page through the whole queue using `GET /v1/operations/queue`. Use `routeId` to select a supplier and `status` to filter jobs. Each page returns route-wide counts by status and a `nextCursor` to use with the same filters. Pages contain 30 jobs by default and accept `limit` from 1 to 100. New jobs above the current page are visible on refresh. The console uses the compact snapshot for route state and recent activity.
 
-Use an operator credential with `GET /v1/operations/job?routeId=support-triage&jobId=<job-uuid>` to open an exact selected job outside the visible page. This returns the same job details as the operator queue, with the queued payload excluded. An unknown job or a job outside that route returns HTTP `404`.
+Use an operator credential with `GET /v1/operations/job?routeId=support-triage&jobId=<job-uuid>` to open a job outside the visible page. Supply `requestId` instead of `jobId` to find the job by its exact case-sensitive source request ID. The response contains the same details as an operator queue row. An unmatched ID returns `404 JOB_NOT_FOUND`.
 
 To leave a supplier, [drain and retire its route](operations-lifecycle.md). Draining stops new intake while operators finish existing work. Retirement clears the locally stored supplier credential and keeps receipts and history accessible.
 

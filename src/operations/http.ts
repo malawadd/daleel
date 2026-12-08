@@ -9,7 +9,7 @@ import type { OperationsOperatorCredential, OperationsOperatorIdentity } from '.
 import { OperationsError } from './service.js';
 import type { DaleelOperations } from './service.js';
 import { OperationsStoreError } from './store.js';
-import { jobStatuses } from './types.js';
+import { isOperationsRequestId, jobStatuses } from './types.js';
 import type { JobStatus, OpsAction, OpsAuditQuery, OpsQueueQuery } from './types.js';
 
 const base = '/v1/operations';
@@ -286,11 +286,14 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
       }
       if (path === `${base}/job`) {
         if (request.method !== 'GET') return rejectReadOnlyMethod(response);
-        validateParameters(query, ['routeId', 'jobId']);
+        validateParameters(query, ['routeId', 'jobId', 'requestId']);
         const routeId = query.get('routeId');
         const jobId = query.get('jobId');
-        if (!isContextValue(routeId) || jobId === null || !jobUuid.test(jobId)) invalidQuery();
-        const job = service.job(routeId, jobId);
+        const requestId = query.get('requestId');
+        if (!isContextValue(routeId) || query.size !== 2) invalidQuery();
+        const job = jobId !== null && jobUuid.test(jobId) ? service.job(routeId, jobId)
+          : isOperationsRequestId(requestId) ? service.jobByRequestId(routeId, requestId)
+          : invalidQuery();
         if (!job) throw new OperationsError(404, 'JOB_NOT_FOUND', 'That job does not exist in the selected route.');
         return sendJson(response, 200, job);
       }

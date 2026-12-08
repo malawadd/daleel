@@ -554,6 +554,11 @@ export class OperationsStore {
     return row && this.normalizeJob(row);
   }
 
+  getJobByRequestId(routeId: string, requestId: string): OpsJob | undefined {
+    const row = this.database.prepare(`SELECT ${jobColumns} FROM ops_jobs WHERE route_id = ? AND request_id = ?`).get(routeId, requestId);
+    return row && this.normalizeJob(row);
+  }
+
   intakeStatus(routeId: string, jobId: string): OpsIntakeJobStatus | undefined {
     const row = this.database.prepare(`
       SELECT id, status, updated_at
