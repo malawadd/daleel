@@ -14,7 +14,7 @@ For the console, webhook connectors, and supplier examples, download the **sourc
 
 Connect a supplier, accept work from a route-bound intake, review an authority change, and release or close selected jobs. Approvals and receipts survive restart. The console can export signed, redacted evidence for local verification at `/verify`. [Operations setup](docs/operations.md)
 
-Use Node.js 24. From the source checkout, install both workspaces, then start the production-built console with a fictional supplier, one shared practice operator, and a local queue.
+Use a patched Node.js 24 release, such as the tested 24.23.0. The source launchers require at least 24.2.0. From the source checkout, install both workspaces, then start the production-built console with a fictional supplier, one shared practice operator, and a local queue. [Node.js entry-point support](https://nodejs.org/download/release/v24.4.0/docs/api/esm.html#importmetamain)
 
 ```sh
 npm ci

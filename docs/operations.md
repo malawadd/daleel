@@ -4,7 +4,7 @@ Daleel Operations gives a customer a persistent queue and a review console for w
 
 ## Run the local workflow
 
-Use Node.js 24. From the repository root, install both workspaces and start the local practice workflow in one terminal.
+Use a patched Node.js 24 release. The source launchers require at least 24.2.0 and the release is tested with 24.23.0. From the repository root, install both workspaces and start the local practice workflow in one terminal. [Node.js entry-point support](https://nodejs.org/download/release/v24.4.0/docs/api/esm.html#importmetamain)
 
 ```powershell
 npm ci
