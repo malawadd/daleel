@@ -25,10 +25,11 @@ def canonical(data):
 
 
 def classify(job):
-    if not isinstance(job, dict) or not isinstance(job.get("ticketId"), str):
-        raise ValueError("A ticket ID is required")
-    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,96}", job["ticketId"]):
-        raise ValueError("Invalid ticket ID")
+    if not isinstance(job, dict):
+        raise ValueError("A ticket or conversation ID is required")
+    reference = job.get("ticketId", job.get("conversationId"))
+    if not isinstance(reference, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,96}", reference):
+        raise ValueError("Invalid ticket or conversation ID")
     return "delivery" if job.get("category") == "delivery" else "general"
 
 

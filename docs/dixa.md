@@ -11,6 +11,12 @@ node --test test/dixa-connector.test.mjs
 
 The local fixture signs synthetic payloads, queues work through Operations, restarts the connector and database, and verifies that a retry returns the same job. It closes one held job after manual handling and delivers another only after the buyer reviews the simulated successor. The fixture uses local supplier proofs. Live Dixa account setup and delivery still need a sandbox run.
 
+A separate rehearsal signed a local Dixa notification and delivered its two metadata fields through the standalone HTTPS supplier for Concordium Testnet agent 2045. The wrong tag produced no job. The matching event stayed held until buyer release. The Python worker committed once, and the supplier recovered its discarded acknowledgement with one read-only lookup. The buyer verified the archived receipt and confirmed that the source retry reused its job. [Signed Testnet receipt and local rehearsal observations](operations-dixa-worker-evidence.json)
+
+```sh
+node scripts/operations-worker-verify.mjs docs/operations-dixa-worker-evidence.json
+```
+
 ## Connect a buyer sandbox
 
 1. Start [Daleel Operations](operations.md), connect a test supplier, and create a dedicated route intake token.

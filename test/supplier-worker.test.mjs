@@ -200,19 +200,20 @@ test('the Python worker commits once and the supplier recovers a lost acknowledg
     incoming.pipe(upstream);
   });
   const { gate, receipts } = await supplier(t, `${worker.origin}/v1/supplier-work`, `${worker.origin}/v1/supplier-work/completion`);
-  const dispatch = await gate.dispatch(request(context.requestId), () => ticket);
+  const conversation = { conversationId: '5d0819f9-74f3-4400-8ed7-e357a0987025', eventType: 'CONVERSATION_TAG_ADDED' };
+  const dispatch = await gate.dispatch(request(context.requestId), () => conversation);
   assert.equal(dispatch.status, 'delivered');
   assert.equal(dispatch.receiptSource, 'supplier_signature');
   assert.equal(typeof receipts.exportReceipt(context), 'string');
   assert.deepEqual(exchanges, [{ method: 'POST', status: 204 }, { method: 'GET', status: 204 }]);
 
   const run = createLoopbackSupplierWorker({ endpoint, workerToken });
-  await run(context, ticket);
-  await assert.rejects(run(context, { ...ticket, category: 'billing' }), /did not confirm/);
+  await run(context, conversation);
+  await assert.rejects(run(context, { ...conversation, category: 'billing' }), /did not confirm/);
   const db = new DatabaseSync(database);
   try {
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM completed').get().count, 1);
-    assert.equal(db.prepare('SELECT classification FROM completed').get().classification, 'delivery');
+    assert.equal(db.prepare('SELECT classification FROM completed').get().classification, 'general');
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM completion_digests').get().count, 1);
     db.exec('BEGIN');
     db.prepare('INSERT INTO completed VALUES (?, ?, ?)').run('older-worker', 'older-fingerprint', 'general');
@@ -226,6 +227,9 @@ test('the Python worker commits once and the supplier recovers a lost acknowledg
       signal: AbortSignal.timeout(2000),
     });
     assert.equal(stale.status, 404);
+    await run({ ...context, requestId: 'legacy-ticket' }, ticket);
+    assert.deepEqual(db.prepare('SELECT classification FROM completed ORDER BY classification').all().map(({ classification }) => classification),
+      ['delivery', 'general']);
   } finally {
     db.close();
   }

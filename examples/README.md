@@ -72,7 +72,7 @@ The supplier runs the proof and delivery handler at the approved HTTPS origin. B
 
 `node --env-file=.env examples/provider/serve.mjs` starts the sample HTTPS listener. Set the supplier variables in [`.env.example`](../.env.example) and use a certificate for the approved origin. The sample independently checks the current key, owner, and authority revision before issuing a proof and again before accepting a job. For a new reviewed endpoint, set `DALEEL_SUPPLIER_PUBLIC_ORIGIN` to the new origin and keep the original enrollment in the policy file. [Wire protocol](../docs/protocol.md)
 
-The HTTPS listener forwards authorized work to an existing service on the same host. It reads `DALEEL_SUPPLIER_WORKER_URL` and `DALEEL_SUPPLIER_WORKER_TOKEN` from its settings. Use a different token from `DALEEL_SUPPLIER_TOKEN`. Configure the worker to listen only on loopback and give it just the worker token. Start the included standard-library Python worker with the `classify-ticket` action to rehearse the integration.
+The HTTPS listener forwards authorized work to an existing service on the same host. It reads `DALEEL_SUPPLIER_WORKER_URL` and `DALEEL_SUPPLIER_WORKER_TOKEN` from its settings. Use a different token from `DALEEL_SUPPLIER_TOKEN`. Configure the worker to listen only on loopback and give it just the worker token. Start the included standard-library Python worker with the `classify-ticket` action to rehearse the integration. The classifier accepts the existing `ticketId` field or the Dixa connector’s `conversationId`.
 
 ```sh
 python examples/provider/worker.py --port 7758 --database .daleel-private/worker.sqlite

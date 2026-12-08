@@ -1,0 +1,54 @@
+{
+  "verifiedAt": "2026-12-08T22:27:24.748Z",
+  "tokenId": "2045",
+  "chainId": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+  "enrollmentCheckpoint": {
+    "height": "51854830",
+    "hash": "80c4c7c86044475ddad9033456ec6c3b0efc380adbcea52f328779c4b36be25f",
+    "timeMs": 1796768833033
+  },
+  "deliveryCheckpoint": {
+    "height": "51854834",
+    "hash": "0d50ceb676ba55b9724a340fb89e8bce9080e7d2dbc58b25cc4b96519f7de600",
+    "timeMs": 1796768841033
+  },
+  "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+  "keyHex": "58056fe46cc67e96777ed100c9944bc6b099c191c296cfb47bda7fbf269e7de9",
+  "receiptId": "f7cf516a-5f18-4cb2-b366-940edc925572",
+  "challenge": {
+    "routeId": "support-worker-probe",
+    "action": "classify-ticket",
+    "requestId": "dixa:8a05d30cfcc26a7adb37566ab4a92ed520867a4861d9824968281f516f2cd6c9",
+    "tenantId": "daleel-provider-probe",
+    "origin": "https://127.0.0.1:60651",
+    "chainId": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+    "tokenId": "2045",
+    "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+    "custodyEpoch": "enrollment:80c4c7c86044475ddad9033456ec6c3b0efc380adbcea52f328779c4b36be25f",
+    "bindingRevision": "enrollment:80c4c7c86044475ddad9033456ec6c3b0efc380adbcea52f328779c4b36be25f",
+    "challengeId": "2d61ed9f-e787-4811-9c90-0c7904631c78",
+    "expiresAt": 1796768856895
+  },
+  "envelopeSha256": "993959f45051c6e44c5f3bc1e03ade3874036ba41f5261696e430c8d1ddc2d4c",
+  "signedReceipt": "eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiZGFsZWVsLXN1cHBsaWVyLXJlY2VpcHQrandzIn0.eyJ2ZXJzaW9uIjoxLCJjaGFsbGVuZ2UiOnsidGVuYW50SWQiOiJkYWxlZWwtcHJvdmlkZXItcHJvYmUiLCJyb3V0ZUlkIjoic3VwcG9ydC13b3JrZXItcHJvYmUiLCJhY3Rpb24iOiJjbGFzc2lmeS10aWNrZXQiLCJyZXF1ZXN0SWQiOiJkaXhhOjhhMDVkMzBjZmNjMjZhN2FkYjM3NTY2YWI0YTkyZWQ1MjA4NjdhNDg2MWQ5ODI0OTY4MjgxZjUxNmYyY2Q2YzkiLCJvcmlnaW4iOiJodHRwczovLzEyNy4wLjAuMTo2MDY1MSIsImNoYWluSWQiOiJjY2Q6NDIyMTMzMmQzNGUxNjk0MTY4YzJhMGMwYjNmZDBmMjciLCJ0b2tlbklkIjoiMjA0NSIsIm93bmVyIjoiNDR2S1NEbXlFR2E2N1RTWWllVWhScjc5d3JMeHRETlBBNEY0WnFaWmIzNWJIQnBLQVkiLCJjdXN0b2R5RXBvY2giOiJlbnJvbGxtZW50OjgwYzRjN2M4NjA0NDQ3NWRkYWQ5MDMzNDU2ZWM2YzNiMGVmYzM4MGFkYmNlYTUyZjMyODc3OWM0YjM2YmUyNWYiLCJiaW5kaW5nUmV2aXNpb24iOiJlbnJvbGxtZW50OjgwYzRjN2M4NjA0NDQ3NWRkYWQ5MDMzNDU2ZWM2YzNiMGVmYzM4MGFkYmNlYTUyZjMyODc3OWM0YjM2YmUyNWYiLCJjaGFsbGVuZ2VJZCI6IjJkNjFlZDlmLWU3ODctNDgxMS05YzkwLTBjNzkwNDYzMWM3OCIsImV4cGlyZXNBdCI6MTc5Njc2ODg1Njg5NX0sImVudmVsb3BlU2hhMjU2IjoiOTkzOTU5ZjQ1MDUxYzZlNDRjNWYzYmMxZTAzYWRlMzg3NDAzNmJhNDFmNTI2MTY5NmU0MzBjOGQxZGRjMmQ0YyIsInJlY2VpcHRJZCI6ImY3Y2Y1MTZhLTVmMTgtNGNiMi1iMzY2LTk0MGVkYzkyNTU3MiJ9.YtnYm2vYb7Pau3_VCGt8cOKDbHwLVjtCfhl74WJ8Ohj0hI3zC9EFr9KWbCOQE-c37rSftFUi4Mlh36s-p5KRAQ",
+  "localObservations": {
+    "signedSyntheticDixaNotification": true,
+    "wrongTagIgnored": true,
+    "heldUntilExplicitRelease": true,
+    "workerAcknowledgementDropped": true,
+    "workerRequests": [
+      {
+        "method": "POST",
+        "status": 204
+      },
+      {
+        "method": "GET",
+        "status": 204
+      }
+    ],
+    "classification": "general",
+    "committedWorkerRows": 1,
+    "duplicateRetainedOneJob": true,
+    "contractDigest": "sha256:86b07f0ced13cd2df9f228784c3ebfed6809e4d3830c56a0344195bf6e4b8910"
+  }
+}
