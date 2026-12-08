@@ -45,3 +45,5 @@ export { INTERCOM_TICKET_CREATED_PATH, listenIntercomWebhook } from './connector
 export type { IntercomWebhookOptions } from './connectors/intercom.js';
 export { verifyHandoverEvidence } from './operations/evidence.js';
 export type { HandoverEvidenceDocument, SignedHandoverEvidence } from './operations/evidence.js';
+export { HandoverAuthorityError, verifyHandoverEvidenceOnTestnet } from './operations/evidence-authority.js';
+export type { VerifiedTestnetHandover, VerifyHandoverEvidenceOnTestnetOptions } from './operations/evidence-authority.js';

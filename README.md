@@ -67,6 +67,7 @@ const result = await gate.dispatch(
 - [MCP example](examples/customer-mcp/README.md) puts Daleel inside a customer MCP tool and controls whether a supplier MCP tool executes.
 - [One-route pilot](docs/pilot.md) covers buyer-owned routing, separate operator roles, rollout acceptance, and fallback. [Market research](docs/market-research.md) compares alternative controls and identifies prospects to validate the fit.
 - [Private team console](docs/operations-oidc.md) maps authenticated identities to distinct Operations roles. [Two-person handover](docs/operations-two-person.md) can require a different operator for release.
+- [Evidence verification](docs/verify-handover.md) checks the signature locally and can corroborate the binding at the recorded Concordium Testnet checkpoints.
 - [Supplier preflight](docs/mainnet-preflight.md) checks a public agent's registry attachment at one finalized Mainnet or Testnet checkpoint without credentials.
 - [Supplier protocol](docs/protocol.md) specifies the proof, encryption, local policy, and receipt handling.
 - [Testnet reproduction](docs/testnet.md) covers the actual custody transfer, key attachment, and finality checks.

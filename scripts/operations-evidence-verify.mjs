@@ -1,9 +1,9 @@
 import { open } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { verifyHandoverEvidence } from '../dist/index.js';
+import { verifyHandoverEvidence, verifyHandoverEvidenceOnTestnet } from '../dist/index.js';
 
 const maxFileBytes = 768 * 1024;
-const usage = 'Usage: npm run operations:evidence -- <evidence.json> [--fingerprint sha256:<hex>]';
+const usage = 'Usage: npm run operations:evidence -- <evidence.json> [--fingerprint sha256:<hex>] [--check-testnet]';
 
 async function readEvidence(file) {
   const handle = await open(file, 'r');
@@ -23,14 +23,16 @@ async function readEvidence(file) {
 try {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { fingerprint: { type: 'string' }, help: { type: 'boolean' } },
+    options: { fingerprint: { type: 'string' }, 'check-testnet': { type: 'boolean' }, help: { type: 'boolean' } },
   });
   if (values.help) console.log(usage);
   else {
     if (positionals.length !== 1) throw new Error(usage);
     const envelope = await readEvidence(positionals[0]);
-    const document = verifyHandoverEvidence(envelope, values.fingerprint);
-    console.log(JSON.stringify({ verification: values.fingerprint ? 'pinned-issuer' : 'embedded-key', fingerprint: envelope.fingerprint, document }, null, 2));
+    const checked = values['check-testnet']
+      ? await verifyHandoverEvidenceOnTestnet(envelope, { expectedFingerprint: values.fingerprint })
+      : { document: verifyHandoverEvidence(envelope, values.fingerprint) };
+    console.log(JSON.stringify({ verification: values.fingerprint ? 'pinned-issuer' : 'embedded-key', fingerprint: envelope.fingerprint, ...checked }, null, 2));
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Evidence verification failed.');
