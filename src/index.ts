@@ -55,6 +55,8 @@ export { STANDARD_WEBHOOKS_PATH, listenStandardWebhooks } from './connectors/sta
 export type { StandardWebhooksOptions, StandardWebhooksSource } from './connectors/standard-webhooks.js';
 export { SALESFORCE_CASE_CREATED_PATH, SALESFORCE_CASE_CREATED_SCHEMA, listenSalesforceCaseWebhook } from './connectors/salesforce.js';
 export type { SalesforceCaseWebhookOptions } from './connectors/salesforce.js';
+export { LINEAR_ISSUE_CREATED_PATH, listenLinearWebhook } from './connectors/linear.js';
+export type { LinearWebhookOptions } from './connectors/linear.js';
 export { verifyHandoverEvidence } from './operations/evidence.js';
 export type { HandoverEvidenceDocument, SignedHandoverEvidence } from './operations/evidence.js';
 export { HandoverAuthorityError, verifyHandoverEvidenceOnTestnet } from './operations/evidence-authority.js';

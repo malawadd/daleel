@@ -47,6 +47,7 @@
     "operations:jira": "node scripts/jira-webhook.mjs",
     "operations:standard-webhooks": "node scripts/standard-webhooks.mjs",
     "operations:salesforce": "node scripts/salesforce-webhook.mjs",
+    "operations:linear": "node scripts/linear-webhook.mjs",
     "testnet:read": "node scripts/testnet-smoke.mjs",
     "testnet:full": "node scripts/testnet-full-flow.mjs",
     "prepack": "npm run build"
