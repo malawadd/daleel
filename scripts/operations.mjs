@@ -129,6 +129,10 @@ export async function startDaleelOperations({ profile, directory, port, supplier
   if (!local && (!Number.isInteger(monitorMs) || monitorMs < 15_000 || monitorMs > 120_000)) {
     throw new Error('DALEEL_OPERATIONS_MONITOR_MS must be from 15000 through 120000.');
   }
+  const replayBatchBlocks = Number(env.DALEEL_GRPC_REPLAY_BLOCKS ?? 64);
+  if (!local && (!Number.isInteger(replayBatchBlocks) || replayBatchBlocks < 1 || replayBatchBlocks > 512)) {
+    throw new Error('DALEEL_GRPC_REPLAY_BLOCKS must be from 1 through 512.');
+  }
 
   let stateLock;
   let storageKey;
@@ -167,6 +171,7 @@ export async function startDaleelOperations({ profile, directory, port, supplier
     await finishOperationsState(directory, state);
     fixture = local ? await startOperationsFixture({ directory, supplierPort, tenantId }) : undefined;
     const chain = fixture?.chain ?? new ConcordiumTestnetReader({
+      replayBatchBlocks,
       ...(env.DALEEL_GRPC_HOST || env.DALEEL_GRPC_PORT ? {
         endpoint: { host: env.DALEEL_GRPC_HOST || 'grpc.testnet.concordium.com', port: portNumber(env.DALEEL_GRPC_PORT ?? 20000, 'Concordium gRPC port') },
       } : {}),

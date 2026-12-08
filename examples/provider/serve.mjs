@@ -30,9 +30,10 @@ const tls = {
 const storage = resolve(process.env.DALEEL_SUPPLIER_DB_DIR ?? '.daleel-private/supplier');
 await mkdir(storage, { recursive: true, mode: 0o700 });
 const grpcHost = process.env.DALEEL_GRPC_HOST;
-const chain = new ConcordiumTestnetReader(grpcHost ? {
-  endpoint: { host: grpcHost, port: Number(process.env.DALEEL_GRPC_PORT ?? 20000) },
-} : {});
+const chain = new ConcordiumTestnetReader({
+  replayBatchBlocks: Number(process.env.DALEEL_GRPC_REPLAY_BLOCKS ?? 64),
+  ...(grpcHost && { endpoint: { host: grpcHost, port: Number(process.env.DALEEL_GRPC_PORT ?? 20000) } }),
+});
 const authorityStore = new SqliteGateStore(join(storage, 'authority.sqlite'));
 const receipts = new SqliteSupplierStore(join(storage, 'receipts.sqlite'));
 const authority = createRegistrySupplierAuthority({ chain, store: authorityStore, route, tenantIds: [tenant] });

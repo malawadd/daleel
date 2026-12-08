@@ -1,0 +1,21 @@
+{
+  "scope": "public-testnet-read-only",
+  "agentTokenId": "2006",
+  "endpoint": "grpc.testnet.concordium.com:20000",
+  "batchLimit": 16,
+  "interBatchDelayMs": 9000,
+  "start": {
+    "height": "51849200",
+    "hash": "ce14a4d751e685f084d99cd600bd2f40c498777116d76927984ef4b61c32f4ad",
+    "timeMs": 1796757573033
+  },
+  "observedFinalizedHead": {
+    "height": "51849992",
+    "hash": "55469bf26fb08ff1a460d3877352472ba11902923a5bd6618cfd1307e6ce8f05",
+    "timeMs": 1796759157033
+  },
+  "blocksVerified": 792,
+  "segments": 50,
+  "providerThrottlesDuringPacedRun": 0,
+  "durationMs": 523967
+}
