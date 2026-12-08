@@ -4,6 +4,8 @@
 
 **Code** [malawadd/daleel](https://github.com/malawadd/daleel)
 
+**Video** [Daleel Testnet walkthrough, 1 minute 43 seconds](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
+
 **One-line description** Daleel decides whether it is still safe for an app to send private work to an AI agent after the agent changes operators.
 
 ## Project description

@@ -4,6 +4,8 @@ Daleel protects an existing outbound agent call when the service changes operato
 
 In the demo, two customers dispatch fictional support tickets to the same service. A transfer holds both routes. Once the successor attaches its runtime key, work resumes only for the customer who preapproved that owner and key. The supplier records an opaque receipt when it actually accepts a job.
 
+[Watch the Testnet walkthrough](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
+
 ## Run the demo
 
 Use Node.js 24. The demo fixtures generate local keys and use fictional jobs. [Testnet evidence](docs/testnet.md) shows how to verify the real registry history from public data.
