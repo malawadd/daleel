@@ -7,6 +7,7 @@ import type { DispatchResult } from '../types.js';
 import { createHandoverEvidenceSigner } from './evidence.js';
 import type { HandoverEvidenceJob, HandoverEvidenceSigner, SignedHandoverEvidence } from './evidence.js';
 import { describeIntakeContract, matchesIntakeContract } from './intake-contract.js';
+import { allJobCountsSql, fleetJobCountsSql, initializeJobCounts, routeJobCountsSql } from './job-counts.js';
 import { jobStatuses } from './types.js';
 import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSuccessorEndpoint } from './types.js';
 
@@ -269,6 +270,7 @@ export class OperationsStore {
             BEFORE UPDATE OF intake_contract ON ops_routes WHEN OLD.intake_contract IS NOT NEW.intake_contract
             BEGIN SELECT RAISE(ABORT, 'Use a new route ID to change the intake contract.'); END
           `);
+          initializeJobCounts(this.database);
           return { crypto, salt };
         } catch (error) {
           crypto.close();
@@ -568,17 +570,7 @@ export class OperationsStore {
 
   fleet(): OpsFleetSummary {
     const capturedAt = this.now();
-    const rows = this.database.prepare(`
-      WITH grouped AS (
-        SELECT route_id, status, COUNT(*) AS count, MIN(created_at) AS oldest_at
-        FROM ops_jobs
-        GROUP BY route_id, status
-      )
-      SELECT route.id AS route_id, grouped.status, grouped.count, grouped.oldest_at
-      FROM ops_routes AS route
-      LEFT JOIN grouped ON grouped.route_id = route.id
-      ORDER BY route.created_at, route.id
-    `).all();
+    const rows = this.database.prepare(fleetJobCountsSql).all();
     const routes = new Map<string, OpsFleetRoute>();
     for (const row of rows) {
       const routeId = String(row.route_id);
@@ -590,9 +582,8 @@ export class OperationsStore {
       if (row.status === null) continue;
       const status = row.status as JobStatus;
       route.counts[status] = Number(row.count);
-      if (status !== 'delivered' && status !== 'closed') {
-        const oldest = Number(row.oldest_at);
-        route.oldestOpenAt = Math.min(route.oldestOpenAt ?? oldest, oldest);
+      if (typeof row.oldest_at === 'number') {
+        route.oldestOpenAt = Math.min(route.oldestOpenAt ?? row.oldest_at, row.oldest_at);
       }
     }
     return { capturedAt, routes: [...routes.values()] };
@@ -621,8 +612,8 @@ export class OperationsStore {
         SELECT ${jobColumns} FROM ops_jobs ${filter} ORDER BY created_at DESC, id DESC LIMIT ?
       `).all(...values, limit + 1);
       const grouped = routeId === undefined
-        ? this.database.prepare('SELECT status, COUNT(*) AS count FROM ops_jobs GROUP BY status').all()
-        : this.database.prepare('SELECT status, COUNT(*) AS count FROM ops_jobs WHERE route_id = ? GROUP BY status').all(routeId);
+        ? this.database.prepare(allJobCountsSql).all()
+        : this.database.prepare(routeJobCountsSql).all(routeId);
       const counts = emptyJobCounts();
       for (const { status, count } of grouped) counts[status as JobStatus] = Number(count);
       const jobs = rows.slice(0, limit).map((row) => this.normalizeJob(row));

@@ -1,0 +1,44 @@
+# Operations queue and fleet performance
+
+Fleet and queue responses use exact SQLite counts by route and job status. Inserts, deletions, and status changes update those counts in the same transaction as the job. Counts roll back with the job on failure. Fleet computes an open item's age from its original creation time and gets the oldest item by seeking into the existing job index for each nonempty open status. The fleet query includes empty and retired routes and returns the same fields.
+
+Opening an older Operations database builds the counts once from existing jobs before the listener starts. The migration runs within the startup write transaction after key validation. New databases and later opens already have the count table and triggers. Paired backups capture the count table with the job ledger. A backup from an earlier release is backfilled when first opened with this version.
+
+## Reproduce locally
+
+From an installed checkout, run the following commands. Each run gets a new synthetic pair of SQLite files under the system temporary directory, starts a loopback server on an ephemeral port, and cleans up on exit. The full seed commits each job through the store and can take several minutes on a disk with high sync latency.
+
+```sh
+npm run build
+node scripts/operations-fleet-benchmark.mjs --quick
+node scripts/operations-fleet-benchmark.mjs
+```
+
+The full case seeds 100,000 jobs across eight active routes, one retired route with 500 closed jobs, and one empty route. Active routes receive 45,000, 12,000, 11,000, 9,000, 7,500, 7,000, 4,500, and 3,500 jobs. Each active route has 60% held jobs, and the largest has 20 uncertain jobs. Use the same Node and storage volume when comparing versions. The quick case uses 1,000 jobs and fewer samples to verify the setup.
+
+Each candidate is exercised with 100 named operator credentials and eight distinct route-bound intake credentials. The benchmark takes 100 warm measurements for each isolated read and 60 measurements for each concurrent workload. Each concurrent wave starts eight operator views and eight intake requests. A view requests the compact snapshot and its operator metadata, then loads a 30-job held page or fetches fleet counts with its initial reads. The mixed workload places four views in the queue and four in the fleet. The queue-only workload places all eight in the queue.
+
+For the matched comparisons below, both versions start from copies of the same synthetic database. The stock version is `6c19bfecddb5de537c730eba7dbe1ed9de7ea5ef`. The candidate overlays only the count migration, triggers, and read queries. Initial fixture creation for this comparison batched synthetic seeding and checkpointed both databases before copying them. All HTTP writes sampled below use normal store transactions with `journal_mode=WAL` and `synchronous=FULL` on both versions. Each measured database ends with exactly 101,024 jobs, including timed and warm-up writes.
+
+## Matched results
+
+These measurements used an Intel Core i7-8550U with eight logical CPUs on Windows, Node 24.22.3, and SQLite 3.54.1. The second pass ran the candidate first using another pair of fresh copies. Timings include reading and parsing the HTTP bodies.
+
+| Measurement | Pass 1 stock → candidate, p95 ms | Pass 2 stock → candidate, p95 ms | Mean body bytes |
+| --- | ---: | ---: | ---: |
+| Isolated fleet status | 55.69 → 3.95 | 99.12 → 4.01 | 1,482 |
+| Largest route, 30 held jobs | 23.96 → 5.17 | 45.64 → 7.20 | 13,754 |
+| Largest route, 20 uncertain jobs | 20.23 → 5.01 | 42.78 → 5.77 | 6,863 |
+| Isolated compact snapshot | 5.95 → 5.60 | 6.69 → 6.65 | 14,968 |
+| Mixed fleet and queue, entire wave | 606.02 → 186.10 | 510.87 → 184.64 | 178,784 |
+| Intake during mixed wave | 517.83 → 158.37 | 450.66 → 155.83 | 81 |
+| Queue only, entire wave | 208.24 → 241.45 | 254.47 → 147.94 | 227,360 |
+| Intake during queue-only wave | 109.67 → 194.40 | 154.72 → 105.89 | 81 |
+
+The stable gains were in fleet work and large-route reads. Queue-only timings moved in both directions across the two passes. Every status-count update adds a small write to the existing job transaction. On the two copies, first opening the old store took 12–19 ms and first opening the same data with migration took 51–151 ms. The main queue files ended near 158 MB with about 4.2 MB of WAL in each case. These metrics cover local HTTP, authentication, and disk I/O with synthetic data. They exclude browser rendering, OIDC token validation, TLS, supplier calls, and Concordium network calls.
+
+## Verify consistency
+
+The stock fleet query plan reports `SCAN ops_jobs USING COVERING INDEX ops_jobs_by_route_status_creation`. With stored counts, the fleet reads status rows using `SEARCH counts USING PRIMARY KEY (route_id=?)`. It then uses `SEARCH ops_jobs USING COVERING INDEX ops_jobs_by_route_status_creation (route_id=? AND status=?)` to find the first creation timestamp per nonempty open status. The scoped queue count also searches the count table by route.
+
+The job-count regression test checks those plans, compares fleet and queue results through status changes and transaction rollback, kills a writer after one commit and during another transaction, and restores current and older paired backups. Older backups receive the count table on open and restored routes start paused.
