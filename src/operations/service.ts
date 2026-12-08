@@ -42,6 +42,7 @@ const endpointLifetimeMs = 30 * 60 * 1000;
 const holdBatchSize = 64;
 const intakeBatchSize = 16;
 const maxPendingIntake = 128;
+const maxPendingIntakePerRoute = 32;
 const namedApprovalRequired = 'NAMED_HANDOVER_APPROVAL_REQUIRED';
 const inspectionTransport: SupplierTransport = {
   async requestProof() { throw new Error('Read-only authority inspection cannot contact a supplier.'); },
@@ -117,6 +118,7 @@ export class DaleelOperations {
   private resumeHoldTask?: Promise<void>;
   private readonly holdTasks = new Set<{ routeId: string; guard: QueueHoldGuard; task: Promise<void> }>();
   private readonly pendingIntake: PendingIntake[] = [];
+  private readonly pendingIntakeByRoute = new Map<string, number>();
   private intakeFlushScheduled = false;
 
   constructor(private readonly options: DaleelOperationsOptions) {
@@ -530,11 +532,13 @@ export class DaleelOperations {
 
   /** Commit authenticated HTTP arrivals together and acknowledge each only after its commit. */
   async enqueueIntake(input: EnqueueJob, actor: string): Promise<EnqueueResult> {
-    if (this.pendingIntake.length >= maxPendingIntake) {
+    const pendingForRoute = this.pendingIntakeByRoute.get(input.routeId) ?? 0;
+    if (this.pendingIntake.length >= maxPendingIntake || pendingForRoute >= maxPendingIntakePerRoute) {
       throw new OperationsError(503, 'INTAKE_BUSY', 'The intake queue is busy. Retry this request with the same ID.');
     }
     const validated = this.validateEnqueue(input);
     return new Promise((resolve, reject) => {
+      this.pendingIntakeByRoute.set(validated.routeId, pendingForRoute + 1);
       this.pendingIntake.push({ input: validated, actor, resolve, reject });
       this.scheduleIntakeFlush();
     });
@@ -546,6 +550,11 @@ export class DaleelOperations {
     void setImmediate().then(() => {
       this.intakeFlushScheduled = false;
       const entries = this.pendingIntake.splice(0, intakeBatchSize);
+      for (const { input: { routeId } } of entries) {
+        const remaining = this.pendingIntakeByRoute.get(routeId)! - 1;
+        if (remaining === 0) this.pendingIntakeByRoute.delete(routeId);
+        else this.pendingIntakeByRoute.set(routeId, remaining);
+      }
       try {
         const results = this.options.store.enqueueIntakeBatch(entries);
         for (const [index, outcome] of results.entries()) {

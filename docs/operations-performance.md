@@ -64,7 +64,7 @@ An eight-job burst used one workspace read. With the notification path unavailab
 
 ### Concurrent intake commits
 
-Operations groups ready intake requests in batches of up to 16 on the next event-loop turn. It responds only after the full SQLite commit. Each request keeps its own intake contract, held status, audit records, and exact request-ID deduplication. A database failure rolls back the batch. Operations admits up to 128 waiting requests and responds with retryable `503` at the bound. Retry with the original request ID. The job store still uses `synchronous=FULL`.
+Operations groups ready intake requests in batches of up to 16 on the next event-loop turn. It responds only after the full SQLite commit. Each request keeps its own intake contract, held status, audit records, and exact request-ID deduplication. A database failure rolls back the batch. Operations admits up to 32 waiting requests per route and 128 across the listener. At either limit the API returns `503 INTAKE_BUSY` with `Retry-After: 1`. Retry with the original request ID. The job store still uses `synchronous=FULL`.
 
 Run `node scripts/operations-fleet-benchmark.mjs --quick --burst` from a built checkout. This measures 100 serial acknowledgements and 60 bursts of 16 authenticated HTTP writes across eight routes, with one fleet read per burst. Two passes used the same Node 24.23.0, SQLite 3.54.1, Windows host, and local disk. The baseline was `6ad5627`; the batch checkout was `6742061`. The order was batch, baseline, baseline, batch. Each run verified the final job count.
 
@@ -76,6 +76,8 @@ Run `node scripts/operations-fleet-benchmark.mjs --quick --burst` from a built c
 | Serial intake acknowledgement | 63.64 → 4.73 ms | 4.55 → 3.98 ms |
 
 The serial baseline varied with disk activity. These local numbers cover authenticated intake through durable queue acceptance. Measure remote webhook and supplier delivery separately in the buyer’s deployment.
+
+A separate pipelined loopback check sent 128 requests to one route while a second route made a new request and a duplicate. The busy route exceeded its 32-request share. The second route received a `201` and a `200` for the same job. Reopening SQLite preserved that job and its original ID. If all routes together fill the deployment limit, callers can retry after a capacity slot becomes free.
 
 ### Background queue holds
 

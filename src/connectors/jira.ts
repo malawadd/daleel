@@ -73,7 +73,7 @@ function makeHandler({ operationsUrl, intakeToken, signingSecret, projectId, fet
         status = accepted.status;
         void accepted.body?.cancel().catch(() => {});
       } catch {
-        // Return 503 so Jira Cloud can retry a delivery that did not reach the queue.
+        // A timed-out acknowledgement may follow a durable write. Jira can retry the same signed issue ID.
       }
       if (status === 201 || status === 200) return sendJson(response, 200, { accepted: true, duplicate: status === 200 });
       if (status === 409) throw new HttpInputError(422, 'EVENT_CONFLICT');

@@ -164,7 +164,10 @@ function parseAction(body: unknown): OpsAction {
 
 function sendError(response: ServerResponse, error: unknown): void {
   if (response.destroyed || response.headersSent) return;
-  if (error instanceof OperationsError) return sendJson(response, error.status, { error: error.code, message: error.message });
+  if (error instanceof OperationsError) {
+    if (error.code === 'INTAKE_BUSY') response.setHeader('retry-after', '1');
+    return sendJson(response, error.status, { error: error.code, message: error.message });
+  }
   if (error instanceof Held) {
     return sendJson(response, 503, { error: error.reason, message: 'Daleel could not verify the finalized supplier state. Jobs remain with the customer.' });
   }

@@ -198,7 +198,15 @@
               }
             }
           },
-          "500": { "$ref": "#/components/responses/Unavailable" }
+          "500": { "$ref": "#/components/responses/Unavailable" },
+          "503": {
+            "description": "The route or deployment is at its pending request limit, or Operations is shutting down. Retry with the same source request ID and content.",
+            "headers": { "Retry-After": { "schema": { "const": "1" }, "description": "Present when the intake admission limit was reached." } },
+            "content": { "application/json": { "schema": { "allOf": [
+              { "$ref": "#/components/schemas/IntakeError" },
+              { "properties": { "error": { "enum": ["INTAKE_BUSY", "OPERATIONS_UNAVAILABLE"] } } }
+            ] } } }
+          }
         }
       }
     },

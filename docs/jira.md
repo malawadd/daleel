@@ -57,7 +57,7 @@ The connector accepts a single `X-Hub-Signature` with the `sha256=` prefix and v
 
 The job request ID is `jira:<projectId>:<issueId>`. The project and issue IDs come from the verified body, so retries and repeat notifications for the same issue retain one queue record even if the issue key changes. Jira also provides a delivery identifier header that stays stable during retries, which can be used for delivery diagnostics. The connector does not include that header in the queued metadata. [Jira webhook payloads and retries](https://developer.atlassian.com/cloud/jira/platform/webhooks/#retry-policy)
 
-The endpoint acknowledges an accepted item, a duplicate or an authenticated out-of-scope event with HTTP `200`. A temporarily unavailable Operations listener returns `503` so Jira can retry. Keep the source webhook disabled until the authenticated endpoint and route are ready. Test retry behavior in the buyer sandbox and match Jira's work item IDs to Daleel's queue acknowledgements.
+The endpoint acknowledges an accepted item, a duplicate or an authenticated out-of-scope event with HTTP `200`. If the connector misses its Operations acknowledgement, it returns `503` so Jira can retry. The original request may already have committed. Check the original `jira:<projectId>:<issueId>` with the [intake status endpoint](operations-intake-status.md) or let Jira retry the same issue. Before enabling the webhook, verify the connector’s token and expected route with [source preflight](operations-intake-client.md#check-a-connector-preset-before-going-live). Test retry behavior in the buyer sandbox and match Jira's work item IDs to Daleel's queue acknowledgements.
 
 ## First buyer fit
 
