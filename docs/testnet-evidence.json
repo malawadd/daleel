@@ -1,0 +1,53 @@
+{
+  "network": "testnet",
+  "chainId": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+  "transactions": {
+    "outgoingKey": {
+      "transactionHash": "a2a9c804f852085899797a03ad9162cccd82b1e66e99fc2c830e6f3c271c3e2f",
+      "blockHash": "6f8f56dfad988977ad84018e8b33b1f9e5d7b30c318b8735d93e0620a738e8e3"
+    },
+    "successorKey": {
+      "transactionHash": "23691968104b1d13638b6080c3e1719ca71785d11392b420615347924c63a6c6",
+      "blockHash": "6f3a7e97127abeb27bb31bc2a14d8ff13057597ae45bc5480d84d42f9c2417fd"
+    },
+    "register": {
+      "transactionHash": "52c20d6c556a854223956156d223cdb9ca9885ce4f43a147fd28fb3a0e75b852",
+      "blockHash": "0e434cd226a179136ffef65a0878cd96e1ef8d1767781ed77eee64d3d3455cd3"
+    },
+    "transfer": {
+      "transactionHash": "2a3e5b2fba297fbc5ba6bcec8b5ea131c65f852177ae9c9354bd938ca54cac86",
+      "blockHash": "224a6ab93b0af966f62c29d62548f99aad676e16fcd388e849a51884cc0b216f"
+    },
+    "rebind": {
+      "transactionHash": "3d16a4441f4c263566f1e73a5199b0af776e26e27edb3c9f917da677ba9849f5",
+      "blockHash": "4a97f218dd4d0c4ee8333fa04a269c1d93d6ac63cd25121210d0cd1ec41f0f9c"
+    }
+  },
+  "operators": {
+    "outgoing": {
+      "owner": "32tf3ReY5zjdtcXXeaqGGwJfzscGpw2oycgoAMkTTS9oeeoY4x",
+      "keyHex": "121aef1f15d6c6b3627fb5b65690df4a90eafbc6fda3fa7c50f3b62062dffb8d"
+    },
+    "successor": {
+      "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+      "keyHex": "79a5d9cc9fadd8b14862a8064569fc1df20ad7c120d992a95bed0a20b6e49035"
+    }
+  },
+  "tokenHex": "cd07000000000000",
+  "tokenId": "1997",
+  "before": {
+    "height": "51821500",
+    "hash": "0e434cd226a179136ffef65a0878cd96e1ef8d1767781ed77eee64d3d3455cd3",
+    "timeMs": 1796702173033
+  },
+  "transferred": {
+    "height": "51821510",
+    "hash": "224a6ab93b0af966f62c29d62548f99aad676e16fcd388e849a51884cc0b216f",
+    "timeMs": 1796702193033
+  },
+  "rebound": {
+    "height": "51821515",
+    "hash": "4a97f218dd4d0c4ee8333fa04a269c1d93d6ac63cd25121210d0cd1ec41f0f9c",
+    "timeMs": 1796702203033
+  }
+}
