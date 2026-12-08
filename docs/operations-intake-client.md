@@ -2,6 +2,8 @@
 
 Use `createOperationsIntakeClient` in a trusted Node.js service to enqueue work and check a job from its source system. The client uses one Operations origin and one route-bound intake token. It accepts HTTPS or literal loopback HTTP through `127.0.0.1` or `[::1]`. Keep the token in server-side configuration.
 
+For direct HTTP integrations or client generation, use the [Operations intake OpenAPI 3.1 contract](operations-intake.openapi.json).
+
 ```typescript
 import { createOperationsIntakeClient } from '@malawadd/daleel';
 

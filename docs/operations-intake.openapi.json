@@ -1,0 +1,336 @@
+{
+  "openapi": "3.1.2",
+  "info": {
+    "title": "Daleel Operations intake API",
+    "version": "1",
+    "description": "A source system can enqueue work and check its status. The intake bearer selects the buyer's supplier route. Enqueue acknowledges storage in the buyer's queue. Operators explicitly release selected jobs, and supplier delivery is tracked separately."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:4410",
+      "description": "Default local Operations listener. Use the configured Operations origin for your deployment."
+    }
+  ],
+  "security": [{ "routeIntakeBearer": [] }],
+  "paths": {
+    "/v1/operations/intake": {
+      "post": {
+        "operationId": "enqueueOperationsJob",
+        "summary": "Enqueue work on the bearer’s route",
+        "description": "Send this path without query parameters. Supply a stable request ID. Daleel compares the trimmed subject and parsed JSON payload within the route, disregarding differences in JSON object key order. Reuse the same subject and payload with the same request ID to recover an acknowledgement after a timeout. Identical retries keep the original job ID and report its current status, including after the route drains or retires. A reused request ID with different content returns a conflict.",
+        "requestBody": {
+          "required": true,
+          "description": "Send UTF-8 JSON. The entire request body is limited to 73,728 bytes. The serialized payload value, including any JSON delimiters and quotes, is separately limited to 65,536 UTF-8 bytes after parsing and re-serializing it.",
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/IntakeSubmission" },
+              "example": {
+                "requestId": "support:ticket-5158",
+                "subject": "Ticket 5158",
+                "payload": { "ticketId": "5158", "eventType": "ticket.created" }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "An identical submission was already accepted. The acknowledgement contains the original job ID and its current state.",
+            "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/IntakeAcknowledgment" },
+                    { "properties": { "duplicate": { "const": true } } }
+                  ]
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "A new job was accepted into the customer’s queue. Save the returned UUID to check status.",
+            "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/IntakeAcknowledgment" },
+                    { "properties": { "duplicate": { "const": false } } }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid JSON, body shape, request ID, or subject.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/IntakeError" },
+                    { "properties": { "error": {
+                      "enum": ["INVALID_JSON", "INVALID_ACTION", "INVALID_REQUEST_ID", "INVALID_SUBJECT"]
+                    } } }
+                  ]
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": {
+            "description": "The bearer’s configured route is missing, or the target did not match the exact intake path.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/IntakeError" },
+                    { "properties": { "error": { "enum": ["ROUTE_NOT_FOUND", "NOT_FOUND"] } } }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "The intake path accepts POST.",
+            "headers": { "Allow": { "schema": { "const": "POST" } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MethodError" } } }
+          },
+          "409": {
+            "description": "This request ID already identifies different content on the route. Use the previously accepted content or a new request ID for new work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/IntakeError" },
+                    { "properties": { "error": { "const": "REQUEST_CONFLICT" } } }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The route is draining or retired and does not accept new work. Existing jobs still support identical retries and status checks while the intake credential is configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/IntakeError" },
+                    { "properties": { "error": { "enum": ["ROUTE_DRAINING", "ROUTE_RETIRED"] } } }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The complete request or its serialized payload exceeds the corresponding UTF-8 byte limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/IntakeError" },
+                    { "properties": { "error": { "const": "BODY_TOO_LARGE" } } }
+                  ]
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request must use Content-Type: application/json.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/IntakeError" },
+                    { "properties": { "error": { "const": "JSON_REQUIRED" } } }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The submitted payload failed the buyer’s configured intake contract. Rejected field values are omitted from the response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/IntakeError" },
+                    { "properties": { "error": { "const": "INTAKE_CONTRACT_MISMATCH" } } }
+                  ]
+                }
+              }
+            }
+          },
+          "500": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/v1/operations/intake/status": {
+      "get": {
+        "operationId": "readOperationsIntakeStatus",
+        "summary": "Read status for a job on the bearer’s route",
+        "description": "Use the same route-bound bearer as for intake. Send exactly one jobId parameter and no other filters. Status exposes only job ID, state and update time. The response excludes the subject, payload, receipt, and operator details. Keep the existing job ID for reconciliation if the state is uncertain.",
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "query",
+            "required": true,
+            "description": "UUID from the intake acknowledgement. Uppercase hexadecimal is accepted.",
+            "schema": { "$ref": "#/components/schemas/JobId" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job’s current state. The read remains available for an existing job on a draining or retired route while its intake credential is configured.",
+            "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IntakeJobStatus" } } }
+          },
+          "400": {
+            "description": "The jobId UUID is missing, repeated, or malformed, or another query parameter was provided.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/IntakeError" },
+                    { "properties": { "error": { "const": "INVALID_QUERY" } } }
+                  ]
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": {
+            "description": "No job matches this UUID on the bearer’s route. Unknown jobs and jobs on another route produce the same response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/IntakeError" },
+                    { "properties": { "error": { "const": "JOB_NOT_FOUND" } } }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "The status path accepts GET.",
+            "headers": { "Allow": { "schema": { "const": "GET" } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MethodError" } } }
+          },
+          "500": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "routeIntakeBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Use Authorization: Bearer <token> with the dedicated intake secret for one buyer-configured route. An Operations operator token cannot authorize these endpoints."
+      }
+    },
+    "headers": {
+      "NoStore": { "schema": { "const": "no-store" } }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "The request lacks a valid, configured route intake credential.",
+        "headers": { "WWW-Authenticate": { "schema": { "const": "Bearer" } } },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                { "$ref": "#/components/schemas/IntakeError" },
+                { "properties": { "error": { "const": "UNAUTHORIZED" } } }
+              ]
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "Operations could not complete the request. Use the same request ID, subject and payload when recovering an ambiguous submission acknowledgement.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                { "$ref": "#/components/schemas/IntakeError" },
+                { "properties": { "error": { "const": "OPERATIONS_UNAVAILABLE" } } }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "JobId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+      },
+      "JobState": {
+        "type": "string",
+        "enum": ["queued", "held", "dispatching", "uncertain", "delivered", "closed"]
+      },
+      "IntakeSubmission": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "subject", "payload"],
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+            "description": "Stable event or request identifier within this route."
+          },
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "pattern": "\\S",
+            "not": { "pattern": "[\\u0000-\\u001F\\u007F]" },
+            "description": "Operator-visible label with at least one non-whitespace character. Operations limits it to 160 UTF-16 code units before trimming surrounding whitespace."
+          },
+          "payload": {
+            "description": "Any JSON value on a route without an intake contract. If the buyer configured an [intake contract](operations-intake-contracts.md), the payload must be an object with only the declared fields, their required values and types, and the route's UTF-8 byte limits. Ask the buyer for the specific route contract."
+          }
+        }
+      },
+      "IntakeAcknowledgment": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "status", "duplicate"],
+        "properties": {
+          "id": { "$ref": "#/components/schemas/JobId" },
+          "status": { "$ref": "#/components/schemas/JobState" },
+          "duplicate": { "type": "boolean" }
+        }
+      },
+      "IntakeJobStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "status", "updatedAt"],
+        "properties": {
+          "id": { "$ref": "#/components/schemas/JobId" },
+          "status": { "$ref": "#/components/schemas/JobState" },
+          "updatedAt": { "type": "integer", "format": "int64", "minimum": 0, "description": "Last Operations update in Unix milliseconds." }
+        }
+      },
+      "IntakeError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error", "message"],
+        "properties": {
+          "error": { "type": "string", "description": "Machine-readable error code." },
+          "message": { "type": "string", "description": "Displayable message. Use the error code for program logic." }
+        }
+      },
+      "MethodError": {
+        "allOf": [
+          { "$ref": "#/components/schemas/IntakeError" },
+          { "properties": { "error": { "const": "METHOD_NOT_ALLOWED" } } }
+        ]
+      }
+    }
+  }
+}
