@@ -62,6 +62,28 @@ try {
     }
   `], { cwd: consumer, timeout: 30_000 });
 
+  const integration = join(consumer, 'integration.ts');
+  await writeFile(integration, `
+    import {
+      connectorIntakePresets, createOperationsIntakeClient,
+      type OperationsIntakeClient, type OpsIntakeBindingInfo, type OpsIntakeRequestStatus,
+    } from '@malawadd/daleel';
+    import { verifyHandoverEvidenceWeb } from '@malawadd/daleel/evidence-web';
+
+    const current = createOperationsIntakeClient({ origin: 'http://127.0.0.1:4410', intakeToken: 'synthetic-intake-token' });
+    const existing: OperationsIntakeClient = {
+      enqueue: current.enqueue, status: current.status, contract: current.contract,
+    };
+    async function recover(): Promise<[OpsIntakeBindingInfo, OpsIntakeRequestStatus]> {
+      await existing.contract();
+      return Promise.all([current.binding(), current.statusByRequestId('synthetic:case-42')]);
+    }
+    export { connectorIntakePresets, recover, verifyHandoverEvidenceWeb };
+  `);
+  await run(process.execPath, [join(repository, 'node_modules', 'typescript', 'bin', 'tsc'),
+    '--strict', '--noEmit', '--skipLibCheck', '--target', 'ES2022', '--module', 'NodeNext', integration,
+  ], { cwd: consumer, timeout: 30_000 });
+
   const demo = join(repository, 'scripts', 'demo.mjs');
   bridge = spawn(process.execPath, [demo, '--port', '0', '--buyer-port', '0'], { cwd: repository, stdio: ['ignore', 'pipe', 'inherit'] });
   const lines = createInterface({ input: bridge.stdout });
@@ -86,7 +108,7 @@ try {
   });
   const state = await (await fetch(`${urls.bridge}/api/replay`)).json();
   assert.deepEqual(state.supplierReceipts.map(({ tenantId }) => tenantId).sort(), ['http-example', 'node-example']);
-  console.log(`Verified ${artifact.filename} from an independent installation. Node and Python each delivered one encrypted job.`);
+  console.log(`Verified ${artifact.filename} from an independent installation, including TypeScript declarations. Node and Python each delivered one encrypted job.`);
 } finally {
   if (bridge && bridge.exitCode === null && bridge.signalCode === null) {
     const exit = once(bridge, 'exit');
