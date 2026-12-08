@@ -66,6 +66,7 @@
 	let jobHistoryHeading = $state<HTMLElement>();
 	let evidenceRouteId = $state('');
 	let liveRefreshFailed = $state(false);
+	let authorityCheckFailedRoutes = $state<string[]>([]);
 	let canaryJobBusy = $state(false);
 	let canaryJobError = $state('');
 	let modal = $state<DialogView | null>(null);
@@ -162,6 +163,9 @@
 	const openJobs = $derived(counts ? counts.queued + counts.held + counts.dispatching + counts.uncertain : null);
 	const routeRetired = $derived(route?.lifecycle === 'retired');
 	const routeDraining = $derived(route?.lifecycle === 'draining');
+	const queueHold = $derived(route?.queueHold);
+	const authorityCheckFailed = $derived(Boolean(route && authorityCheckFailedRoutes.includes(route.id)));
+	const activeReleaseHold = $derived(routeReleaseHold(route));
 	const releaseBlock = $derived(twoPersonReleaseBlock(route, operator?.id));
 	const releaseModalBlock = $derived(modal?.kind === 'release' ? twoPersonReleaseBlock(route, operator?.id) : null);
 	const endpointReleaseHold = $derived(Boolean(route?.pendingSuccessorEndpoint && route.review?.status === 'held'));
@@ -292,7 +296,7 @@
 		(selectionSummary ?? queueHeading)?.focus({ preventScroll: true });
 	}
 	function reviewRelease(item: OpsRoute, trigger: HTMLElement) {
-		if (twoPersonReleaseBlock(item, operator?.id) || (item.pendingSuccessorEndpoint && item.review?.status === 'held') || canaryProblem) return;
+		if (twoPersonReleaseBlock(item, operator?.id) || routeReleaseHold(item) || (item.pendingSuccessorEndpoint && item.review?.status === 'held') || canaryProblem) return;
 		void openModal({ kind: 'release', route: item, jobs: selected.map((job) => ({ ...job, outsideView: !visibleIds.has(job.id) })) }, trigger);
 	}
 
@@ -322,7 +326,7 @@
 				job = result;
 			}
 			if (!current() || busy || modal) return;
-			if (retry && job.status === 'held' && canRelease && !releaseBlock && !endpointReleaseHold && !route?.paused) {
+			if (retry && job.status === 'held' && canRelease && !releaseBlock && !activeReleaseHold && !endpointReleaseHold) {
 				selected = [identifyJob(job)];
 				await tick();
 				selectionSummary?.focus({ preventScroll: true });
@@ -411,6 +415,7 @@
 		if (current?.approvalEventId !== successorCanary?.approvalEventId || current?.phase !== successorCanary?.phase) canaryJobError = '';
 		override = value;
 		liveRefreshFailed = false;
+		authorityCheckFailedRoutes = [];
 	}
 
 	async function responseError(response: Response, fallback: string): Promise<Error> {
@@ -780,7 +785,7 @@
 			const canaryIssue = fromModal && canary?.approvalEventId !== reviewed?.approvalEventId
 				? 'The approval changed. Close this dialog and review the selection again.' : canaryReleaseProblem(canary, action.jobIds);
 			const message = blocked ? releaseBlockText(blocked) : waitingForEndpoint
-				? 'Review and approve the successor endpoint before releasing jobs.' : canaryIssue;
+				? 'Review and approve the successor endpoint before releasing jobs.' : routeReleaseHold(destination) ?? canaryIssue;
 			if (message) {
 				if (fromModal) modalError = message;
 				else error = message;
@@ -845,6 +850,9 @@
 			return true;
 		} catch (failure) {
 			const message = failure instanceof Error ? failure.message : 'The console could not reach Daleel.';
+			if (action !== 'refresh' && action.type === 'observe' && !authorityCheckFailedRoutes.includes(action.routeId)) {
+				authorityCheckFailedRoutes = [...authorityCheckFailedRoutes, action.routeId];
+			}
 			if (fromModal) modalError = message;
 			else error = message;
 			return false;
@@ -990,7 +998,7 @@
 
 	function mayReview(item: OpsRoute, now = reviewClock): boolean {
 		const invalid = ['CHAIN_STATE_UNAVAILABLE', 'CHAIN_HISTORY_UNVERIFIED', 'CHAIN_HISTORY_CATCHING_UP', 'ROUTE_UNAVAILABLE', 'CHAIN_STATE_STALE', 'ENROLLMENT_UNVERIFIED'];
-		return Boolean(item.lifecycle !== 'retired' && !liveRefreshFailed && item.review?.keyHex && item.review.status === 'held' &&
+		return Boolean(item.lifecycle !== 'retired' && !liveRefreshFailed && !authorityCheckFailedRoutes.includes(item.id) && item.review?.keyHex && item.review.status === 'held' &&
 			now - item.review.observedAt < 10 * 60 * 1000 && !invalid.includes(item.review.reason ?? ''));
 	}
 
@@ -1000,8 +1008,17 @@
 
 	function alertLine(item: OpsRoute): string {
 		if (item.paused) return 'The route is paused. Jobs stay queued until an operator resumes it.';
+		const hold = routeReleaseHold(item);
+		if (hold) return hold;
 		if (item.review?.status === 'ready') return 'Release checks the owner and runtime key again before sending any selected job.';
 		return describeReason(item.review?.reason);
+	}
+
+	function routeReleaseHold(item: OpsRoute | undefined): string | null {
+		if (!item) return null;
+		if (item.queueHold) return describeReason(item.queueHold.reason);
+		if (item.paused) return describeReason('LOCAL_RELEASE_PAUSED');
+		return authorityCheckFailedRoutes.includes(item.id) ? 'The last authority check failed. Refresh the workspace to read the current release state.' : null;
 	}
 </script>
 
@@ -1087,6 +1104,7 @@
 			{:else if view === 'queue'}
 				{#if route}
 					{@const status = routeState(route)}
+					{@const authorityUnavailable = !route.paused && (authorityCheckFailed || (queueHold && !route.review))}
 					{#if routeDraining || routeRetired}
 						<section class="ops-alert" class:is-hold={routeDraining} class:is-retired={routeRetired} aria-labelledby="lifecycle-heading">
 							<div class="ops-alert-copy">
@@ -1107,24 +1125,29 @@
 						</section>
 					{/if}
 					{#if !routeRetired}
-					<div class="ops-alert" class:is-hold={status !== 'ready' || releaseBlock === 'named-review'}>
+					<div class="ops-alert" class:is-hold={authorityUnavailable || status !== 'ready' || releaseBlock === 'named-review'}>
 						<div class="ops-alert-copy">
-							<Icon name={status === 'ready' && releaseBlock !== 'named-review' ? 'shield' : 'review'} size={21} />
-								<div><strong>{releaseBlock === 'named-review' ? 'Named review required' : status === 'ready' ? (releaseBlock === 'different-operator' || (successorCanary && successorCanary.phase !== 'verified') ? 'Supplier binding is verified' : 'Dispatch is authorized') : status === 'paused' ? 'Dispatch paused' : 'Dispatch on hold'}</strong>
-								{#if releaseBlock === 'named-review'}<p id="ops-two-person-hold">{releaseBlockText(releaseBlock)}</p>{:else}<p>{alertLine(route)}</p>{/if}
+							<Icon name={!authorityUnavailable && status === 'ready' && releaseBlock !== 'named-review' ? 'shield' : 'review'} size={21} />
+							<div><strong>{authorityUnavailable ? 'Authority unavailable' : releaseBlock === 'named-review' ? 'Named review required' : status === 'ready' ? (releaseBlock === 'different-operator' || (successorCanary && successorCanary.phase !== 'verified') ? 'Supplier binding is verified' : 'Dispatch is authorized') : status === 'paused' ? 'Dispatch paused' : 'Dispatch on hold'}</strong>
+								{#if releaseBlock !== 'named-review' || (queueHold && queueHold.reason !== 'NAMED_HANDOVER_APPROVAL_REQUIRED') || authorityUnavailable}
+									<p id="ops-route-hold-reason">{alertLine(route)}</p>
+								{/if}
+								{#if releaseBlock === 'named-review'}<p id="ops-two-person-hold">{releaseBlockText(releaseBlock)}</p>{/if}
+								{#if queueHold && queueHold.remainingQueued > 0}<p role="status">{queueHold.remainingQueued.toLocaleString('en-US')} {queueHold.remainingQueued === 1 ? 'job still shows' : 'jobs still show'} as queued. Release is already blocked.</p>{/if}
 								{#if status === 'held' && route.review?.reason === 'CHAIN_HISTORY_CATCHING_UP' && route.review.history}
 									<p>Verified through block <strong class="ops-history-height">#{route.review.history.checkpoint.height}</strong> of <strong class="ops-history-height">#{route.review.history.target.height}</strong>.</p>
 								{/if}
 							</div>
 						</div>
 						{#if allowedActions.has('approve') && mayReview(route)}<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'approve', route })}>Review handover <Icon name="arrow" size={14} /></button>
-						{:else if allowedActions.has('stage-successor-endpoint') && mayStageEndpoint(route)}<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'stage-successor-endpoint', route })}>Stage successor endpoint</button>{/if}
+						{:else if allowedActions.has('stage-successor-endpoint') && mayStageEndpoint(route)}<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'stage-successor-endpoint', route })}>Stage successor endpoint</button>
+						{:else if authorityCheckFailed && !liveRefreshFailed}<button class="ops-button tiny" type="button" disabled={busy !== null} onclick={() => perform('refresh')}>Refresh workspace</button>{/if}
 					</div>
 					{/if}
 
 					<div class="ops-stats" aria-label="Jobs on the current route">
 						{#each stats as stat (stat.id)}
-							<dl class="ops-stat"><div><dt>{stat.label}</dt><dd>{counts?.[stat.id] ?? '—'}</dd></div>
+							<dl class="ops-stat"><div><dt>{stat.id === 'queued' && activeReleaseHold ? 'Queued' : stat.label}</dt><dd>{counts?.[stat.id] ?? '—'}</dd></div>
 								<span class:stat-held={stat.id === 'held'} class:stat-unsettled={stat.id === 'uncertain'}><Icon name={stat.icon} size={15} /></span>
 							</dl>
 						{/each}
@@ -1134,9 +1157,9 @@
 						<section class="ops-panel" aria-labelledby="queued-title" aria-busy={queueBusy}>
 							<div class="ops-panel-head">
 								<div><h2 id="queued-title" bind:this={queueHeading} tabindex="-1">Jobs on {route.name}</h2><p>{route.policy.action} · Agent {route.policy.tokenId}</p></div>
-								{#if canRelease}<button class="ops-button" class:primary={selected.length > 0 && !route.paused && !routeRetired && !releaseBlock && !endpointReleaseHold && !canaryProblem} type="button"
-									disabled={busy !== null || queueBusy || selected.length === 0 || route.paused || routeRetired || Boolean(releaseBlock) || endpointReleaseHold || Boolean(canaryProblem)}
-									aria-describedby={releaseBlock && !routeRetired ? 'ops-two-person-hold' : endpointReleaseHold && !routeRetired ? 'ops-endpoint-release-hold' : successorCanary && successorCanary.phase !== 'verified' ? 'ops-canary-status' : undefined} onclick={(event) => reviewRelease(route, event.currentTarget)}>
+								{#if canRelease}<button class="ops-button" class:primary={selected.length > 0 && !activeReleaseHold && !routeRetired && !releaseBlock && !endpointReleaseHold && !canaryProblem} type="button"
+									disabled={busy !== null || queueBusy || selected.length === 0 || Boolean(activeReleaseHold) || routeRetired || Boolean(releaseBlock) || endpointReleaseHold || Boolean(canaryProblem)}
+									aria-describedby={releaseBlock && !routeRetired ? 'ops-two-person-hold' : endpointReleaseHold && !routeRetired ? 'ops-endpoint-release-hold' : activeReleaseHold && !routeRetired ? 'ops-route-hold-reason' : successorCanary && successorCanary.phase !== 'verified' ? 'ops-canary-status' : undefined} onclick={(event) => reviewRelease(route, event.currentTarget)}>
 									{canaryReleaseMode ? 'Review canary release' : `Release selected${selected.length > 0 ? ` (${selected.length})` : ''}`} <Icon name="arrow" size={14} />
 								</button>{/if}
 							</div>
@@ -1147,7 +1170,7 @@
 								<p id="ops-endpoint-release-hold" class="ops-release-restriction" role="status">Jobs stay queued while the proposed supplier endpoint awaits handover approval.</p>
 							{/if}
 							{#if successorCanary}
-								<SuccessorCanaryCard canary={successorCanary} canRetry={canRelease && !releaseBlock && !endpointReleaseHold && !route.paused}
+								<SuccessorCanaryCard canary={successorCanary} canRetry={canRelease && !releaseBlock && !endpointReleaseHold && !activeReleaseHold}
 									{canReconcile} busy={canaryJobBusy || busy !== null} error={canaryJobError} openJob={(retry) => openCanaryJob(route, retry)} />
 							{/if}
 							<div class="ops-filters">
@@ -1220,7 +1243,7 @@
 							<section class="ops-panel ops-side-card" aria-labelledby="route-heading">
 								<h2 id="route-heading">Route authority</h2>
 								<dl>
-									<div class="ops-kv"><dt>Authority</dt><dd><span class="ops-chip {status}"><i aria-hidden="true"></i>{routeLabels[status]}</span></dd></div>
+									<div class="ops-kv"><dt>Authority</dt><dd><span class="ops-chip {authorityUnavailable ? 'unavailable' : status}"><i aria-hidden="true"></i>{authorityUnavailable ? 'Unavailable' : routeLabels[status]}</span></dd></div>
 									<div class="ops-kv"><dt>Active endpoint</dt><dd><code>{activeOpsSupplierOrigin(route)}</code></dd></div>
 									<div class="ops-kv"><dt>Agent token</dt><dd><code>{route.policy.tokenId}</code></dd></div>
 									<div class="ops-kv"><dt>Last checked</dt><dd>{timeText(route.review?.observedAt)}</dd></div>
@@ -1250,7 +1273,7 @@
 										<div class="ops-kv"><dt>Runtime key</dt><dd>{#if route.review.keyHex}<code title={route.review.keyHex}>{shortened(route.review.keyHex)}</code>{:else}Detached{/if}</dd></div>
 										<div class="ops-kv"><dt>Finalized block</dt><dd><code title={route.review.checkpoint.hash}>#{route.review.checkpoint.height}</code></dd></div>
 									</dl>
-								{:else}<p class="ops-copy">Check authority to read the current owner and runtime key.</p>{/if}
+								{:else}<p class="ops-copy">{authorityUnavailable ? 'No finalized supplier binding has been verified.' : 'Check authority to read the current owner and runtime key.'}</p>{/if}
 								{#if route.policy.reviewedApproval}<div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => openRouteActivity(route)}>Handover evidence <Icon name="chevron" size={13} /></button></div>{/if}
 							</section>
 							{#if !routeRetired && snapshot.mode === 'fixture' && snapshot.fixtureStage}
@@ -1475,6 +1498,7 @@
 							{#if modal.route.twoPersonRelease?.approverId}<div class="ops-kv"><dt>Approving operator</dt><dd>{modal.route.twoPersonRelease.approverId}</dd></div>{/if}
 						</dl></div>
 						{#if releaseModalBlock}<p class="ops-release-restriction" role="alert">{releaseBlockText(releaseModalBlock)}</p>{/if}
+						{#if activeReleaseHold}<p class="ops-release-restriction" role="alert">{activeReleaseHold}</p>{/if}
 						{#if releaseModalCanaryProblem}<p class="ops-release-restriction" role="alert">{releaseModalCanaryProblem}</p>{/if}
 						<ol class="ops-release-list" aria-label="Jobs in this release">
 							{#each modal.jobs as job (job.id)}
@@ -1558,7 +1582,7 @@
 							disabled={busy !== null || ((modal.kind === 'approve' || modal.kind === 'close' || modal.kind === 'retire-route' || (modal.kind === 'job' && !signedReconciliation)) && !formConfirm) ||
 								((modal.kind === 'close' || modal.kind === 'drain-route' || modal.kind === 'retire-route') && !formNote.trim()) || (signedReconciliation && (!signedReceipt || receiptReading)) || Boolean(releaseModalBlock) || Boolean(releaseModalCanaryProblem) ||
 								(modal.kind === 'approve' && (approvalExpired || activeApprovalStatus === 'expired' || activeApprovalStatus === 'stale')) ||
-								(modal.kind === 'stage-successor-endpoint' && !mayStageEndpoint(modal.route)) || (modal.kind === 'release' && endpointReleaseHold)}>
+								(modal.kind === 'stage-successor-endpoint' && !mayStageEndpoint(modal.route)) || (modal.kind === 'release' && (endpointReleaseHold || Boolean(activeReleaseHold)))}>
 						{busy === 'reconcile' ? 'Verifying receipt…' : busy === 'approve' ? 'Verifying supplier…' : busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? (releaseModalCanary ? 'Release canary job' : `Release ${modal.jobs.length} ${modal.jobs.length === 1 ? 'job' : 'jobs'}`) : modal.kind === 'stage-successor-endpoint' ? 'Stage endpoint' : modal.kind === 'cancel-successor-endpoint' ? 'Discard endpoint' : modal.kind === 'drain-route' ? 'Start draining' : modal.kind === 'retire-route' ? 'Retire this route' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close job' : signedReconciliation ? 'Verify signed receipt' : 'Record resolution'}
 						</button>
 					{/if}

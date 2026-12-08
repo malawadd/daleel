@@ -175,6 +175,11 @@ function isSuccessorCanary(value: unknown): value is OpsSuccessorCanary {
 	return canaryJobPhases.some((phase) => phase === value.phase) && typeof value.jobId === 'string' && value.jobId.length > 0;
 }
 
+function isQueueHold(value: unknown): value is NonNullable<OpsRoute['queueHold']> {
+	return record(value) && typeof value.reason === 'string' && value.reason.length > 0 &&
+		typeof value.remainingQueued === 'number' && Number.isSafeInteger(value.remainingQueued) && value.remainingQueued >= 0;
+}
+
 export function actionPermission(action: OpsAction): OperationsPermission {
 	return action.type === 'pause' && action.paused === false ? 'resume' : action.type;
 }
@@ -193,6 +198,7 @@ export function isOpsSnapshot(value: unknown): value is OpsSnapshot {
 			(item.lifecycle === undefined || item.lifecycle === 'active' || item.lifecycle === 'draining' || item.lifecycle === 'retired') &&
 			(item.twoPersonRelease === undefined || isTwoPersonRelease(item.twoPersonRelease)) &&
 			(item.successorCanary === undefined || isSuccessorCanary(item.successorCanary)) &&
+			(item.queueHold === undefined || isQueueHold(item.queueHold)) &&
 			(item.pendingSuccessorEndpoint === undefined || isSuccessorEndpoint(item.pendingSuccessorEndpoint)) &&
 			(item.intakeContract === undefined ? item.intakeContractDigest === undefined : isOpsIntakeContract(item.intakeContract) && isIntakeContractDigest(item.intakeContractDigest))) &&
 		Array.isArray(value.jobs) && value.jobs.every(isOpsJob) &&
@@ -267,6 +273,7 @@ export function twoPersonReleaseBlock(route: OpsRoute | undefined, operatorId: s
 export function routeState(route: OpsRoute): 'retired' | 'paused' | 'ready' | 'held' | 'unavailable' {
 	if (route.lifecycle === 'retired') return 'retired';
 	if (route.paused) return 'paused';
+	if (route.queueHold) return 'held';
 	return route.review?.status ?? 'unavailable';
 }
 
@@ -284,6 +291,7 @@ const reasonLabels: Record<string, string> = {
 	REBIND_REQUIRED: 'The successor must attach a verified runtime key.',
 	CHAIN_STATE_UNAVAILABLE: 'The finalized chain could not be checked.',
 	CHAIN_STATE_STALE: 'The last finalized chain observation is stale.',
+	ROUTE_UNAVAILABLE: 'The supplier route could not be checked.',
 	CHAIN_HISTORY_UNVERIFIED: 'The intervening authority history could not be verified.',
 	CHAIN_HISTORY_CATCHING_UP: 'Daleel is checking finalized chain history.',
 	ENROLLMENT_UNVERIFIED: 'The enrolled owner and key could not be confirmed.',
@@ -295,6 +303,7 @@ const reasonLabels: Record<string, string> = {
 	BINDING_CHANGED: 'The runtime key changed after approval.',
 	BINDING_UNVERIFIED: 'The attached runtime key could not be verified.',
 	ROUTE_PAUSED: 'An operator paused this supplier route.',
+	LOCAL_RELEASE_PAUSED: 'An operator paused release on this supplier route.',
 	AGENT_INACTIVE: 'The enrolled agent is inactive.',
 	POLICY_EXPIRED: 'The route policy expired.',
 	REVIEW_EXPIRED: 'The handover approval expired.',

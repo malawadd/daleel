@@ -65,7 +65,7 @@
 							{#if route.lifecycle === 'draining'}<span class="ops-chip draining"><i aria-hidden="true"></i>Draining</span>{/if}
 							<span class="ops-chip {state}"><i aria-hidden="true"></i>{routeLabels[state]}</span>
 						</div>
-						{#if state === 'held'}<p>{describeReason(route.review?.reason)}</p>{/if}
+						{#if state === 'held'}<p>{describeReason(route.queueHold?.reason ?? route.review?.reason)}</p>{/if}
 					</div>
 					<dl class="ops-fleet-metrics">
 						<div><dt>Held</dt><dd>
