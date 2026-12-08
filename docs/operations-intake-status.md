@@ -27,8 +27,15 @@ A successful response contains the ID, the current state, and the last update ti
 | `delivered` | Daleel has recorded delivery. |
 | `closed` | The customer has closed the job. |
 
-The GET response is limited to status metadata. An unknown UUID and a UUID belonging to another route both return `404 JOB_NOT_FOUND`. An absent or invalid bearer returns `401`. Supply one valid `jobId` UUID. Malformed or additional parameters return `400`.
+Supply exactly one `jobId` UUID or an exact source `requestId`. If the enqueue response was lost, look up the original request ID without sending the payload again. The response includes that request ID alongside the job UUID, status, and update time.
+
+```powershell
+$requestId = [Uri]::EscapeDataString('support:ticket-5158')
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:4410/v1/operations/intake/status?requestId=$requestId" -Headers $intakeHeaders
+```
+
+An unknown or out-of-scope ID returns `404 JOB_NOT_FOUND`. A lookup can also return `404` while the original request is still waiting to commit. If you retry submission, reuse the same request ID, subject, and payload so Daleel retains one job. An absent or invalid bearer returns `401`. Malformed or additional parameters return `400`.
 
 If a route drains or retires, its configured intake credential continues to acknowledge identical retries and read status for jobs on that route. New submissions return `410`. Remove the intake binding and restart Operations when the source no longer needs access.
 
-For custom SDK integrations, `DaleelOperations.intakeStatus(routeId, jobId)` returns the same metadata or `undefined` for an unmatched job. Pass the route from the caller’s authenticated intake binding.
+For custom SDK integrations, `DaleelOperations.intakeStatus(routeId, jobId)` and `intakeStatusByRequestId(routeId, requestId)` return the same metadata or `undefined` for an unmatched job. Pass the route from the caller’s authenticated intake binding.

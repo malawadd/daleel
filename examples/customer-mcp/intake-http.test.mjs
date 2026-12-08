@@ -83,7 +83,7 @@ test('protected HTTP MCP serves both protocol eras and can only queue work on it
       });
       await client.connect(transport);
       assert.deepEqual((await client.listTools()).tools.map(({ name }) => name).sort(), [
-        'daleel_enqueue', 'daleel_intake_contract', 'daleel_job_status',
+        'daleel_enqueue', 'daleel_intake_contract', 'daleel_job_status', 'daleel_request_status',
       ]);
       const description = await client.callTool({ name: 'daleel_intake_contract', arguments: {} });
       assert.equal(description.structuredContent.maxPayloadBytes, 65_536);
@@ -99,6 +99,8 @@ test('protected HTTP MCP serves both protocol eras and can only queue work on it
       const status = await client.callTool({ name: 'daleel_job_status', arguments: { jobId: current.id } });
       assert.deepEqual(Object.keys(status.structuredContent).sort(), ['id', 'status', 'updatedAt']);
       assert.equal(status.structuredContent.status, 'queued');
+      const byRequest = await client.callTool({ name: 'daleel_request_status', arguments: { requestId: job.requestId } });
+      assert.deepEqual(byRequest.structuredContent, { ...status.structuredContent, requestId: job.requestId });
     } finally { await client.close(); }
   }
   assert.equal(running.service.queue({ routeId }).counts.queued, 1);

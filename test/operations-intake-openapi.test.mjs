@@ -15,6 +15,7 @@ const spec = JSON.parse(await readFile(new URL('../docs/operations-intake.openap
 const enqueuePath = '/v1/operations/intake';
 const statusPath = '/v1/operations/intake/status';
 const contractPath = '/v1/operations/intake/contract';
+const bindingPath = '/v1/operations/intake/binding';
 const routeId = 'contracted-route';
 const intakeToken = 'synthetic-openapi-contracted-route-bearer';
 const uncontractedToken = 'synthetic-openapi-legacy-route-bearer';
@@ -33,7 +34,9 @@ function expectContract(operation, result, status, error) {
   const response = dereference(operation.responses[status]);
   assert.match(result.headers.get('content-type'), /^application\/json\b/);
   assert.equal(result.headers.get('cache-control'), 'no-store');
-  const schema = dereference(response.content['application/json'].schema);
+  const raw = dereference(response.content['application/json'].schema);
+  const schema = raw.oneOf?.map(dereference).find(({ required }) =>
+    required.length === Object.keys(result.body).length && required.every((key) => Object.hasOwn(result.body, key))) ?? raw;
   const [base, refinement] = (schema.allOf ?? [schema]).map(dereference);
   assert.equal(base.additionalProperties, false);
   assert.deepEqual(Object.keys(result.body).sort(), [...base.required].sort());
@@ -55,18 +58,17 @@ function expectContract(operation, result, status, error) {
 
 test('the OpenAPI contract matches the real route-bound intake, status and contract endpoints', async () => {
   assert.match(spec.openapi, /^3\.1\./);
-  assert.deepEqual(Object.keys(spec.paths).sort(), [enqueuePath, contractPath, statusPath]);
+  assert.deepEqual(Object.keys(spec.paths).sort(), [enqueuePath, bindingPath, contractPath, statusPath]);
   assert.deepEqual(spec.security, [{ routeIntakeBearer: [] }]);
   assert.equal(spec.components.securitySchemes.routeIntakeBearer.scheme, 'bearer');
   assert.deepEqual([...spec.components.schemas.JobState.enum].sort(), [...jobStatuses].sort());
   const post = spec.paths[enqueuePath].post;
   const get = spec.paths[statusPath].get;
   const discovery = spec.paths[contractPath].get;
+  const binding = spec.paths[bindingPath].get;
   const submission = dereference(post.requestBody.content['application/json'].schema);
   assert.deepEqual(submission.required, ['requestId', 'subject', 'payload']);
-  assert.equal(get.parameters.length, 1);
-  assert.equal(get.parameters[0].name, 'jobId');
-  assert.equal(get.parameters[0].required, true);
+  assert.deepEqual(get.parameters.map(({ name, required }) => [name, required]), [['jobId', false], ['requestId', false]]);
   assert.match(post.requestBody.description, new RegExp(MAX_JOB_BYTES.toLocaleString('en-US')));
   const totalBodyBytes = MAX_OPERATIONS_INTAKE_REQUEST_BYTES;
   assert.match(post.requestBody.description, new RegExp(totalBodyBytes.toLocaleString('en-US')));
@@ -121,12 +123,21 @@ test('the OpenAPI contract matches the real route-bound intake, status and contr
     expectContract(discovery, await request(contractPath, { method: 'POST' }), 405, 'METHOD_NOT_ALLOWED');
     const client = createOperationsIntakeClient({ origin: running.origin, intakeToken });
     assert.deepEqual(await client.contract(), discovered);
+    const bound = { routeId, lifecycle: 'active', paused: false, ...discovered };
+    assert.deepEqual(expectContract(binding, await request(bindingPath), 200), bound);
+    assert.deepEqual(await client.binding(), bound);
+    expectContract(binding, await request(bindingPath, { token: running.operatorToken }), 401, 'UNAUTHORIZED');
+    expectContract(binding, await request(bindingPath, { token: missingRouteToken }), 404, 'ROUTE_NOT_FOUND');
+    expectContract(binding, await request(`${bindingPath}?routeId=support-triage`), 400, 'INVALID_QUERY');
+    expectContract(binding, await request(bindingPath, { method: 'POST' }), 405, 'METHOD_NOT_ALLOWED');
 
     const fresh = expectContract(post, await submit(ticket), 201);
     const duplicate = expectContract(post, await submit({ ...ticket, subject: ` ${ticket.subject} `,
       payload: { eventType: 'ticket.created', ticketId: '5158' } }), 200);
     assert.equal(duplicate.id, fresh.id);
     assert.equal(expectContract(get, await status(fresh.id.toUpperCase()), 200).id, fresh.id);
+    const lookup = await request(`${statusPath}?${new URLSearchParams({ requestId: ticket.requestId })}`);
+    assert.deepEqual(expectContract(get, lookup, 200), { ...await client.status(fresh.id), requestId: ticket.requestId });
     expectContract(post, await submit({ ...ticket, subject: 'Different work' }), 409, 'REQUEST_CONFLICT');
     const outside = expectContract(post, await submit({ ...ticket, requestId: 'new-scope',
       payload: { ...ticket.payload, privateValue: 'synthetic private content' } }), 422, 'INTAKE_CONTRACT_MISMATCH');
@@ -155,6 +166,7 @@ test('the OpenAPI contract matches the real route-bound intake, status and contr
     await act({ type: 'drain-route', routeId, note: 'Pause new work during exit.' });
     expectContract(post, await submit({ ...ticket, requestId: 'new-on-drain' }), 410, 'ROUTE_DRAINING');
     assert.deepEqual(expectContract(discovery, await request(contractPath), 200), discovered);
+    assert.equal(expectContract(binding, await request(bindingPath), 200).lifecycle, 'draining');
     await act({ type: 'resolve', jobId: fresh.id, resolution: 'closed', note: 'Buyer kept this ticket.' });
     await act({ type: 'retire-route', routeId, note: 'All work accounted for.' });
     expectContract(post, await submit({ ...ticket, requestId: 'new-after-retirement' }), 410, 'ROUTE_RETIRED');

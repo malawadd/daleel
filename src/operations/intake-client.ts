@@ -1,9 +1,9 @@
-import { hasExactKeys, isAccessToken, isRecord, MAX_JOB_BYTES } from '../protocol.js';
+import { hasExactKeys, isAccessToken, isContextValue, isRecord, MAX_JOB_BYTES } from '../protocol.js';
 import { describeIntakeContract, MAX_OPERATIONS_INTAKE_REQUEST_BYTES } from './intake-contract.js';
-import type { OpsIntakeContractInfo } from './intake-contract.js';
+import type { OpsIntakeBindingInfo, OpsIntakeContractInfo } from './intake-contract.js';
 import { requestOperationsLoopback } from './loopback-http.js';
 import { jobStatuses } from './types.js';
-import type { EnqueueJob, JobStatus, OpsIntakeJobStatus } from './types.js';
+import type { EnqueueJob, JobStatus, OpsIntakeJobStatus, OpsIntakeRequestStatus } from './types.js';
 
 const originPattern = /^https?:\/\/[^/?#\\@%\s]+\/?$/i;
 const loopbackOrigin = /^http:\/\/(?:127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?\/?$/i;
@@ -11,6 +11,7 @@ const jobUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const requestIdentifier = /^[a-zA-Z0-9._:-]{1,128}$/;
 const maxResponseBytes = 4096;
 const maxContractResponseBytes = 8192;
+const maxBindingResponseBytes = maxContractResponseBytes + 1024;
 const maxTimeoutMs = 30_000;
 const maxEpochMs = 8_640_000_000_000_000;
 
@@ -20,6 +21,7 @@ const messages = {
   INVALID_TIMEOUT: 'Use an intake timeout from 1 to 30000 milliseconds.',
   INVALID_INPUT: 'The intake request is invalid.',
   INVALID_JOB_ID: 'Provide a valid job UUID.',
+  INVALID_REQUEST_ID: 'Provide the exact source request ID.',
   BODY_TOO_LARGE: 'The intake request exceeds the size limit.',
   ABORTED: 'The intake request was cancelled.',
   DEADLINE_EXCEEDED: 'The intake request exceeded its deadline.',
@@ -124,6 +126,15 @@ function readIntakeContractInfo(data: unknown): OpsIntakeContractInfo | undefine
   }
 }
 
+function readIntakeBindingInfo(data: unknown): OpsIntakeBindingInfo | undefined {
+  if (!isRecord(data)) return;
+  const { routeId, lifecycle, paused, ...contract } = data;
+  if (!isContextValue(routeId) || (lifecycle !== 'active' && lifecycle !== 'draining' && lifecycle !== 'retired') ||
+      typeof paused !== 'boolean') return;
+  const info = readIntakeContractInfo(contract);
+  return info && { routeId, lifecycle, paused, ...info };
+}
+
 function discardBody(response: Response): void {
   void response.body?.cancel().catch(() => {});
 }
@@ -175,7 +186,10 @@ function responseError(status: number, data: unknown): OperationsIntakeClientErr
 /** Make route-scoped intake requests from trusted server-side code. */
 export function createOperationsIntakeClient({
   origin, intakeToken, timeoutMs = 10_000,
-}: OperationsIntakeClientOptions): OperationsIntakeClient {
+}: OperationsIntakeClientOptions): OperationsIntakeClient & {
+  statusByRequestId(requestId: string, options?: OperationsIntakeRequestOptions): Promise<OpsIntakeRequestStatus>;
+  binding(options?: OperationsIntakeRequestOptions): Promise<OpsIntakeBindingInfo>;
+} {
   const endpoint = trustedOrigin(origin);
   if (!isAccessToken(intakeToken)) throw new OperationsIntakeClientError('INVALID_TOKEN');
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
@@ -184,6 +198,7 @@ export function createOperationsIntakeClient({
   const intake = new URL('/v1/operations/intake', endpoint);
   const statusEndpoint = new URL('/v1/operations/intake/status', endpoint);
   const contractEndpoint = new URL('/v1/operations/intake/contract', endpoint);
+  const bindingEndpoint = new URL('/v1/operations/intake/binding', endpoint);
 
   async function request(url: URL, body: string | undefined, signal?: AbortSignal, maxBytes = maxResponseBytes) {
     if (signal?.aborted) throw new OperationsIntakeClientError('ABORTED');
@@ -217,6 +232,21 @@ export function createOperationsIntakeClient({
     }
   }
 
+  async function readStatus(key: 'jobId' | 'requestId', value: string, signal?: AbortSignal): Promise<OpsIntakeJobStatus> {
+    const url = new URL(statusEndpoint);
+    url.searchParams.set(key, value);
+    const { data, status } = await request(url, undefined, signal);
+    const fields = ['id', 'status', 'updatedAt'];
+    if (key === 'requestId') fields.push('requestId');
+    if (status !== 200 || !isRecord(data) || !hasExactKeys(data, fields) ||
+        typeof data.id !== 'string' || !jobUuid.test(data.id) || (key === 'jobId' ? data.id !== value : data.requestId !== value) ||
+        !responseStatusIsValid(data.status) || typeof data.updatedAt !== 'number' ||
+        !Number.isSafeInteger(data.updatedAt) || data.updatedAt < 0 || data.updatedAt > maxEpochMs) {
+      throw new OperationsIntakeClientError('INVALID_RESPONSE', status);
+    }
+    return { id: data.id, status: data.status, updatedAt: data.updatedAt };
+  }
+
   return {
     async enqueue(job, { signal } = {}) {
       if (signal?.aborted) throw new OperationsIntakeClientError('ABORTED');
@@ -233,20 +263,24 @@ export function createOperationsIntakeClient({
       if (typeof jobId !== 'string' || jobId.length !== 36 || !jobUuid.test(jobId.toLowerCase())) {
         throw new OperationsIntakeClientError('INVALID_JOB_ID');
       }
-      const id = jobId.toLowerCase();
-      const url = new URL(statusEndpoint);
-      url.searchParams.set('jobId', id);
-      const { data, status } = await request(url, undefined, signal);
-      if (status !== 200 || !isRecord(data) || !hasExactKeys(data, ['id', 'status', 'updatedAt']) ||
-          data.id !== id || !responseStatusIsValid(data.status) || typeof data.updatedAt !== 'number' ||
-          !Number.isSafeInteger(data.updatedAt) || data.updatedAt < 0 || data.updatedAt > maxEpochMs) {
-        throw new OperationsIntakeClientError('INVALID_RESPONSE', status);
+      return readStatus('jobId', jobId.toLowerCase(), signal);
+    },
+    async statusByRequestId(requestId, { signal } = {}) {
+      if (signal?.aborted) throw new OperationsIntakeClientError('ABORTED');
+      if (typeof requestId !== 'string' || !requestIdentifier.test(requestId)) {
+        throw new OperationsIntakeClientError('INVALID_REQUEST_ID');
       }
-      return { id, status: data.status, updatedAt: data.updatedAt };
+      return { ...await readStatus('requestId', requestId, signal), requestId };
     },
     async contract({ signal } = {}) {
       const { data, status } = await request(contractEndpoint, undefined, signal, maxContractResponseBytes);
       const info = status === 200 ? readIntakeContractInfo(data) : undefined;
+      if (!info) throw new OperationsIntakeClientError('INVALID_RESPONSE', status);
+      return info;
+    },
+    async binding({ signal } = {}) {
+      const { data, status } = await request(bindingEndpoint, undefined, signal, maxBindingResponseBytes);
+      const info = status === 200 ? readIntakeBindingInfo(data) : undefined;
       if (!info) throw new OperationsIntakeClientError('INVALID_RESPONSE', status);
       return info;
     },

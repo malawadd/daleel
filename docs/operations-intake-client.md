@@ -37,9 +37,24 @@ The client follows the configured origin only, rejects redirects, and validates 
 
 An intake acknowledgement records acceptance by the customer queue. A job may stay held while an operator verifies the supplier and decides whether to release it. When a status is `uncertain`, keep the existing job ID for reconciliation. [Intake status semantics](operations-intake-status.md)
 
+If intake times out before returning a job ID, use `await intake.statusByRequestId(originalRequestId)` to check the same route without sending the original payload again. It returns the job ID and current status when the request was recorded. If recovery still calls for retrying the POST, keep the original request ID, subject, and payload. Use the new lookup with a server release that supports it.
+
 ## Discover the route contract
 
 Call `await intake.contract()` to read `{ contract, contractDigest, maxPayloadBytes, maxRequestBytes }` before mapping source data to the buyer's route. A configured contract includes sorted field names, required flags, types, and byte limits for strings. Without a buyer-declared contract, both `contract` and `contractDigest` are `null`. Global byte limits still apply. The client verifies the normalized schema and its digest before returning it. `contract()` accepts the same optional cancellation signal as `status()`. [Route contract format](operations-intake-contracts.md)
+
+Call `await intake.binding()` when configuration also needs to confirm the expected route ID and whether the route accepts new jobs. It returns the same contract fields plus `routeId`, `lifecycle`, and `paused`. An active, paused route still accepts intake and holds the jobs for buyer release. Draining and retired routes allow the binding check while the intake token stays configured. Existing `contract()` integrations retain the same response shape. To use `binding()`, update both the Operations server and the SDK.
+
+### Check a connector preset before going live
+
+From a built source checkout, give the checker the source’s private `DALEEL_OPERATIONS_URL` and route-bound `DALEEL_INTAKE_TOKEN`. Use the same private environment as the connector and pass the intended route ID from the buyer’s operator console. The checker compares the authenticated route and its data scope without queueing work.
+
+```sh
+node --env-file=.daleel-private/jira.env scripts/check-intake-profile.mjs --route jira-support --profile jira
+npm run operations:check-source -- --help
+```
+
+`covered` means the active route matches the expected ID and its contract accepts the selected preset. `unrestricted` means the expected active route accepts any JSON within its request limit. `partial` lists missing fields, narrower byte limits, different types, or required values the preset can omit. `route_mismatch`, `inactive`, and `partial` exit with code `2`. Configuration and connectivity failures exit with code `1`. A signed sandbox delivery still verifies the source signature, event selection, and exact queue destination.
 
 ## Run the Node example
 

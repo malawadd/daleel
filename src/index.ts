@@ -34,13 +34,14 @@ export type { OperationsOperatorCredential, OperationsOperatorIdentity, Operatio
 export { SupplierRuntimeProbeError, verifySupplierRuntime } from './operations/probe.js';
 export type { SupplierRuntimeProof, VerifySupplierRuntimeOptions } from './operations/probe.js';
 export { describeIntakeContract } from './operations/intake-contract.js';
-export type { OpsIntakeContract, OpsIntakeContractInfo, OpsIntakeField, OpsIntakeFieldType } from './operations/intake-contract.js';
+export type { OpsIntakeBindingInfo, OpsIntakeContract, OpsIntakeContractInfo, OpsIntakeField, OpsIntakeFieldType } from './operations/intake-contract.js';
 export { createOperationsIntakeClient, OperationsIntakeClientError } from './operations/intake-client.js';
 export type {
   OperationsIntakeAcknowledgment, OperationsIntakeClient, OperationsIntakeClientErrorCode, OperationsIntakeClientOptions,
   OperationsIntakeRequestOptions, OperationsIntakeSubmission,
 } from './operations/intake-client.js';
 export type { ConnectRoute, EnqueueJob, FixtureStage, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSnapshot, OpsSuccessorEndpoint } from './operations/types.js';
+export type { OpsIntakeRequestStatus } from './operations/types.js';
 export {
   listenZendeskWebhook, ZENDESK_TICKET_CREATED_PATH, ZENDESK_TICKET_CREATED_TRIGGER_PATH, ZENDESK_TICKET_CREATED_TRIGGER_SCHEMA,
 } from './connectors/zendesk.js';
@@ -57,6 +58,7 @@ export { SALESFORCE_CASE_CREATED_PATH, SALESFORCE_CASE_CREATED_SCHEMA, listenSal
 export type { SalesforceCaseWebhookOptions } from './connectors/salesforce.js';
 export { LINEAR_ISSUE_CREATED_PATH, listenLinearWebhook } from './connectors/linear.js';
 export type { LinearWebhookOptions } from './connectors/linear.js';
+export { connectorIntakePresets } from './connectors/intake-presets.js';
 export { verifyHandoverEvidence } from './operations/evidence.js';
 export type { HandoverEvidenceDocument, SignedHandoverEvidence } from './operations/evidence.js';
 export { HandoverAuthorityError, verifyHandoverEvidenceOnTestnet } from './operations/evidence-authority.js';

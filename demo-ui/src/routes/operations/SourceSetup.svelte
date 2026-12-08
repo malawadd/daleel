@@ -6,14 +6,36 @@
 	type CopyItem = 'binding' | 'contract' | 'sample';
 	let copied = $state<{ item: CopyItem; confirmed: boolean }>();
 	const intakePath = '/v1/operations/intake';
-	const contractPath = `${intakePath}/contract`;
+	const bindingPath = `${intakePath}/binding`;
 	const statusPath = `${intakePath}/status?jobId=<UUID>`;
+	const connectors = {
+		zendesk: { name: 'Zendesk', paths: ['/webhooks/zendesk/ticket-created', '/webhooks/zendesk/trigger/ticket-created'],
+			settings: ['DALEEL_ZENDESK_ACCOUNT_ID', 'DALEEL_ZENDESK_SIGNING_SECRET'], note: 'Choose native or trigger delivery for the source.' },
+		intercom: { name: 'Intercom', paths: ['/webhooks/intercom/ticket-created'],
+			settings: ['DALEEL_INTERCOM_APP_ID', 'DALEEL_INTERCOM_TICKET_TYPE_ID', 'DALEEL_INTERCOM_CLIENT_SECRET'], note: 'Subscribe the app to ticket.created.' },
+		dixa: { name: 'Dixa', paths: ['/webhooks/dixa/tag-added'],
+			settings: ['DALEEL_DIXA_SUBSCRIPTION_ID', 'DALEEL_DIXA_ORGANIZATION_ID', 'DALEEL_DIXA_SIGNING_SECRET', 'DALEEL_DIXA_TAG'],
+			note: 'Subscribe to Conversation tag added. Set DALEEL_DIXA_QUEUE_ID to restrict deliveries to one queue.' },
+		jira: { name: 'Jira Service Management', paths: ['/webhooks/jira/issue-created'],
+			settings: ['DALEEL_JIRA_PROJECT_ID', 'DALEEL_JIRA_SIGNING_SECRET'], note: 'Use a Jira Cloud admin webhook scoped to one service project.' },
+		salesforce: { name: 'Salesforce Service Cloud', paths: ['/webhooks/salesforce/case-created'],
+			settings: ['DALEEL_SALESFORCE_ORG_ID', 'DALEEL_SALESFORCE_RECORD_TYPE_ID', 'DALEEL_SALESFORCE_FLOW_TOKEN'],
+			note: 'Authenticate the asynchronous Case Flow with a dedicated Named Credential over HTTPS.' },
+		linear: { name: 'Linear', paths: ['/webhooks/linear/issue-created'],
+			settings: ['DALEEL_LINEAR_ORGANIZATION_ID', 'DALEEL_LINEAR_WEBHOOK_ID', 'DALEEL_LINEAR_TEAM_ID', 'DALEEL_LINEAR_SIGNING_SECRET'],
+			note: 'Create a signed Issue webhook for the buyer’s escalation team.' },
+		'standard-webhooks': { name: 'Standard Webhooks', paths: ['/webhooks/standard-webhooks'],
+			settings: ['DALEEL_STANDARD_WEBHOOKS_PROFILE', 'DALEEL_STANDARD_WEBHOOKS_SOURCE_ID', 'DALEEL_STANDARD_WEBHOOKS_SIGNING_SECRET'],
+			note: 'Choose a signed producer, Hookdeck relay, or the scoped Dodo or Replicate profile.' }
+	};
+	let connectorId = $state<keyof typeof connectors>('zendesk');
+	const connector = $derived(connectors[connectorId]);
 	const shellOrigin = $derived(intakeOrigin ?? '$DALEEL_OPERATIONS_URL');
-	const contractCommand = $derived(`printf 'Authorization: Bearer %s\\n' "$DALEEL_INTAKE_TOKEN" | curl --fail-with-body -H @- "${shellOrigin}${contractPath}"`);
+	const contractCommand = $derived(`printf 'Authorization: Bearer %s\\n' "$DALEEL_INTAKE_TOKEN" | curl --fail-with-body -H @- "${shellOrigin}${bindingPath}"`);
 	const binding = $derived(JSON.stringify([{ routeId: route.id, token: '<ROUTE_BOUND_INTAKE_TOKEN>' }], null, 2));
 	const sample = $derived.by(() => {
 		const payload = sampleIntakePayload(route.intakeContract);
-		const entity = payload.eventType === 'CONVERSATION_TAG_ADDED' ? 'conversation' : 'ticket';
+		const entity = 'conversationId' in payload ? 'conversation' : 'issueId' in payload ? 'issue' : 'resourceId' in payload ? 'resource' : 'ticket';
 		return JSON.stringify({ requestId: `demo:${entity}:5158`, subject: `Synthetic ${entity} 5158`, payload }, null, 2);
 	});
 
@@ -67,7 +89,7 @@
 		{:else}
 			<p class="ops-copy">Set <code>DALEEL_OPERATIONS_URL</code> in the source service to its configured private Operations origin. The address used to open this console serves the operator interface.</p>
 		{/if}
-		<p class="ops-copy">Run this check in a POSIX shell from the source environment. Compare the returned contract digest with the saved data scope.</p>
+		<p class="ops-copy">Run this check in a POSIX shell from the source environment. Verify the returned route ID is <code>{route.id}</code>, its lifecycle is <code>{route.lifecycle}</code>, and the contract digest matches the saved scope.</p>
 		<pre class="ops-source-code"><code>{contractCommand}</code></pre>
 		{@render copyButton('contract', contractCommand, 'Copy POSIX shell command')}
 	</section>
@@ -79,16 +101,25 @@
 			<pre class="ops-source-code"><code>{sample}</code></pre>
 			{@render copyButton('sample', sample, 'Copy sample JSON')}
 		{/if}
-		<p class="ops-copy">Save the job ID from the acknowledgement. Use the same bearer with <code>GET {intakeOrigin ?? ''}{statusPath}</code> to check its status.</p>
+		<p class="ops-copy">Use the same bearer with <code>GET {intakeOrigin ?? ''}{statusPath}</code> to check job status. If the acknowledgement is lost, query by the original <code>requestId</code> to recover the job ID.</p>
 	</section>
 
 	{#if route.lifecycle === 'active'}
 		<details class="ops-intake-details ops-source-connectors">
-			<summary>Signed helpdesk adapters</summary>
-			<p class="ops-copy">Put the HTTPS webhook on the signed adapter and forward the raw request and signature headers. Configure the adapter’s <code>DALEEL_OPERATIONS_URL</code> with the private service’s literal loopback address, using <code>127.0.0.1</code> or <code>[::1]</code>.</p>
-			<p class="ops-copy"><strong>Zendesk:</strong> configure <code>DALEEL_ZENDESK_ACCOUNT_ID</code> and <code>DALEEL_ZENDESK_SIGNING_SECRET</code>. Use <code>POST /webhooks/zendesk/ticket-created</code> in native mode or <code>POST /webhooks/zendesk/trigger/ticket-created</code> in trigger mode. Choose one per ticket source. <a class="ops-link" href="https://github.com/malawadd/daleel/blob/main/docs/zendesk.md">Zendesk setup</a></p>
-			<p class="ops-copy"><strong>Intercom:</strong> configure <code>DALEEL_INTERCOM_APP_ID</code>, <code>DALEEL_INTERCOM_TICKET_TYPE_ID</code>, and <code>DALEEL_INTERCOM_CLIENT_SECRET</code>. Subscribe the app to <code>ticket.created</code> at <code>POST /webhooks/intercom/ticket-created</code>. <a class="ops-link" href="https://github.com/malawadd/daleel/blob/main/docs/intercom.md">Intercom setup</a></p>
-			<p class="ops-copy"><strong>Dixa:</strong> subscribe only to <strong>Conversation tag added</strong> at <code>POST /webhooks/dixa/tag-added</code>. Set the subscription and organization UUIDs in <code>DALEEL_DIXA_SUBSCRIPTION_ID</code> and <code>DALEEL_DIXA_ORGANIZATION_ID</code>, the webhook’s hex secret in <code>DALEEL_DIXA_SIGNING_SECRET</code>, and one deliberate, case-sensitive tag in <code>DALEEL_DIXA_TAG</code>. To restrict intake to one queue, set <code>DALEEL_DIXA_QUEUE_ID</code> to its UUID. Deliveries without that queue are ignored. <a class="ops-link" href="https://github.com/malawadd/daleel/blob/main/docs/dixa.md">Dixa setup</a></p>
+			<summary>Webhook connectors</summary>
+			<p class="ops-copy">Expose the connector through HTTPS. Preserve the raw request and authentication headers. Set <code>DALEEL_OPERATIONS_URL</code> to the private service’s literal loopback address.</p>
+			<div class="ops-select">
+				<label for="ops-source-provider">Source provider</label>
+				<select id="ops-source-provider" bind:value={connectorId}>
+					{#each Object.entries(connectors) as [value, { name }] (value)}
+						<option {value}>{name}</option>
+					{/each}
+				</select>
+			</div>
+			<p class="ops-copy">{connector.note}</p>
+			<pre class="ops-source-code"><code>{connector.paths.map((path) => `POST ${path}`).join('\n')}</code></pre>
+			<p class="ops-copy">Set {#each connector.settings as setting, index (setting)}{index ? ', ' : ''}<code>{setting}</code>{/each}.</p>
+			<a class="ops-link" href={`https://github.com/malawadd/daleel/blob/main/docs/${connectorId}.md`}>{connector.name} setup guide</a>
 		</details>
 	{/if}
 </div>

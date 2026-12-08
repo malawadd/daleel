@@ -44,7 +44,7 @@ test('a stdio MCP client can enqueue and observe work across a reviewed supplier
     await client.connect(transport);
     const call = (name, args) => client.callTool({ name, arguments: args });
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(({ name }) => name).sort(), ['daleel_enqueue', 'daleel_intake_contract', 'daleel_job_status']);
+    assert.deepEqual(tools.map(({ name }) => name).sort(), ['daleel_enqueue', 'daleel_intake_contract', 'daleel_job_status', 'daleel_request_status']);
     assert.equal(tools.find(({ name }) => name === 'daleel_job_status').annotations.readOnlyHint, true);
     assert.equal(tools.find(({ name }) => name === 'daleel_enqueue').annotations.idempotentHint, true);
     assert.deepEqual(result(await call('daleel_intake_contract', {})), {
@@ -77,6 +77,8 @@ test('a stdio MCP client can enqueue and observe work across a reviewed supplier
     const queued = await read();
     assert.deepEqual(Object.keys(queued).sort(), ['id', 'status', 'updatedAt']);
     assert.equal(queued.status, 'queued');
+    assert.deepEqual(result(await call('daleel_request_status', { requestId: job.requestId })), { ...queued, requestId: job.requestId });
+    expectError(await call('daleel_request_status', { requestId: 'unknown-request' }), 'JOB_NOT_FOUND');
 
     await act({ type: 'fixture-advance' });
     assert.equal((await read()).status, 'held');

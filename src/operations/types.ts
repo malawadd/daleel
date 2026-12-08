@@ -100,6 +100,10 @@ export interface OpsIntakeJobStatus {
   updatedAt: number;
 }
 
+export interface OpsIntakeRequestStatus extends OpsIntakeJobStatus {
+  requestId: string;
+}
+
 export interface OpsQueueQuery {
   routeId?: string;
   status?: JobStatus;

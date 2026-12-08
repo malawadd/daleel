@@ -12,7 +12,7 @@ import type { SqliteGateStore } from '../store.js';
 import type { ChainReader, DispatchResult, SupplierTransport } from '../types.js';
 import type { SignedHandoverEvidence } from './evidence.js';
 import { describeIntakeContract, MAX_OPERATIONS_INTAKE_REQUEST_BYTES } from './intake-contract.js';
-import type { OpsIntakeContractInfo } from './intake-contract.js';
+import type { OpsIntakeBindingInfo, OpsIntakeContractInfo } from './intake-contract.js';
 import { SupplierRuntimeProbeError, verifySupplierRuntime } from './probe.js';
 import { queueHoldResult, sameQueueHoldGuard, type QueueHoldGuard, type QueueHoldResult } from './queue-hold.js';
 import type { EnqueueResult, OperationsStore } from './store.js';
@@ -66,6 +66,13 @@ function requireLiveSupplier(route: OpsRoute): void {
   if (route.lifecycle === 'retired') {
     throw new OperationsError(410, 'ROUTE_RETIRED', 'This supplier route is retired.');
   }
+}
+
+function intakeContractInfo(route: OpsRoute): OpsIntakeContractInfo {
+  const limits = { maxPayloadBytes: MAX_JOB_BYTES, maxRequestBytes: MAX_OPERATIONS_INTAKE_REQUEST_BYTES };
+  return route.intakeContract && route.intakeContractDigest
+    ? { contract: route.intakeContract, contractDigest: route.intakeContractDigest, ...limits }
+    : { contract: null, contractDigest: null, ...limits };
 }
 
 function reviewPoint(route: OpsRoute, authority: AuthorityInspection): OpsReview {
@@ -171,13 +178,21 @@ export class DaleelOperations {
   }
 
   /** Use the route ID obtained from the authenticated intake binding. */
+  intakeStatusByRequestId(routeId: string, requestId: string) {
+    return this.options.store.intakeStatusByRequestId(routeId, requestId);
+  }
+
+  /** Use the route ID obtained from the authenticated intake binding. */
   intakeContract(routeId: string): OpsIntakeContractInfo | undefined {
     const route = this.options.store.getRoute(routeId);
+    return route && intakeContractInfo(route);
+  }
+
+  /** Use the route ID obtained from the authenticated intake binding. */
+  intakeBinding(routeId: string): OpsIntakeBindingInfo | undefined {
+    const route = this.options.store.getRoute(routeId);
     if (!route) return;
-    const limits = { maxPayloadBytes: MAX_JOB_BYTES, maxRequestBytes: MAX_OPERATIONS_INTAKE_REQUEST_BYTES };
-    return route.intakeContract && route.intakeContractDigest
-      ? { contract: route.intakeContract, contractDigest: route.intakeContractDigest, ...limits }
-      : { contract: null, contractDigest: null, ...limits };
+    return { routeId: route.id, lifecycle: route.lifecycle, paused: route.paused, ...intakeContractInfo(route) };
   }
 
   handoverEvidence(routeId: string, approvalEventId?: number): SignedHandoverEvidence {

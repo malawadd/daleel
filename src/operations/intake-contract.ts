@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { hasExactKeys, isRecord, MAX_JOB_BYTES } from '../protocol.js';
+import type { OpsRouteLifecycle } from './types.js';
 
 export const MAX_OPERATIONS_INTAKE_REQUEST_BYTES = MAX_JOB_BYTES + 8192;
 
@@ -29,6 +30,12 @@ export type OpsIntakeContractInfo = {
   | { contract: OpsIntakeContract; contractDigest: string }
   | { contract: null; contractDigest: null }
 );
+
+export type OpsIntakeBindingInfo = OpsIntakeContractInfo & {
+  routeId: string;
+  lifecycle: OpsRouteLifecycle;
+  paused: boolean;
+};
 
 export function parseIntakeContract(input: unknown): OpsIntakeContract {
   const invalid = () => new Error('An intake contract needs 1 to 64 distinct scalar fields with supported string limits.');

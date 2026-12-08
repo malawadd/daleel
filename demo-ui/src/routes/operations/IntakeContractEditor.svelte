@@ -1,40 +1,17 @@
 <script lang="ts">
 	import { defaultIntakeStringLimit, intakeFieldTypes, type OpsIntakeContract, type OpsIntakeField } from '../../lib/operations.js';
+	import { connectorIntakePresets as intakePresets } from '../../../../src/connectors/intake-presets.js';
 	import IntakeContractFields from './IntakeContractFields.svelte';
 	import Icon from './Icon.svelte';
 
-	type IntakeMode = 'open' | 'zendesk' | 'shared' | 'dixa' | 'custom';
+	type IntakeMode = 'open' | keyof typeof intakePresets | 'custom';
 	type DraftField = OpsIntakeField & { key: number };
-
-	const zendesk: OpsIntakeContract = {
-		version: 1,
-		fields: [
-			{ name: 'ticketId', type: 'string', required: true, maxBytes: 20 },
-			{ name: 'eventType', type: 'string', required: true, maxBytes: 64 },
-			{ name: 'eventId', type: 'string', required: false, maxBytes: 96 },
-			{ name: 'eventTime', type: 'string', required: false, maxBytes: 40 },
-			{ name: 'status', type: 'string', required: false, maxBytes: 8 },
-			{ name: 'priority', type: 'string', required: false, maxBytes: 8 }
-		]
-	};
-	const shared: OpsIntakeContract = {
-		version: 1,
-		fields: zendesk.fields.map((field) => field.name === 'ticketId' ? { ...field, maxBytes: 96 } : field)
-	};
-	const dixa: OpsIntakeContract = {
-		version: 1,
-		fields: [
-			{ name: 'conversationId', type: 'string', required: true, maxBytes: 36 },
-			{ name: 'eventType', type: 'string', required: true, maxBytes: 32 }
-		]
-	};
-	const presets = { zendesk, shared, dixa };
 
 	let { contract = $bindable(), disabled = false }: { contract: OpsIntakeContract | null; disabled?: boolean } = $props();
 	let mode = $state<IntakeMode>('open');
 	let fields = $state<DraftField[]>([]);
 	let nextKey = 0;
-	const preset = $derived(mode === 'open' || mode === 'custom' ? undefined : presets[mode]);
+	const preset = $derived(mode === 'open' || mode === 'custom' ? undefined : intakePresets[mode].contract);
 
 	function addField() {
 		if (fields.length < 64) fields = [...fields, { key: nextKey++, name: '', type: 'string', required: true }];
@@ -63,9 +40,9 @@
 		<label for="ops-contract-mode">Accepted payloads</label>
 		<select id="ops-contract-mode" value={mode} onchange={(event) => chooseMode(event.currentTarget.value as IntakeMode)}>
 			<option value="open">Any JSON</option>
-			<option value="shared">Shared Zendesk and Intercom metadata</option>
-			<option value="zendesk">Zendesk ticket metadata</option>
-			<option value="dixa">Dixa conversation tag metadata</option>
+			{#each Object.entries(intakePresets) as [value, { label }] (value)}
+				<option {value}>{label}</option>
+			{/each}
 			<option value="custom">Custom fields</option>
 		</select>
 	</div>

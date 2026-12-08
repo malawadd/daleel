@@ -11,7 +11,7 @@ import { describeIntakeContract, matchesIntakeContract } from './intake-contract
 import { allJobCountsSql, fleetJobCountsSql, initializeJobCounts, routeJobCountsSql } from './job-counts.js';
 import { queueHoldReason, queueHoldResult, sameQueueHoldGuard, type QueueHoldGuard, type QueueHoldResult } from './queue-hold.js';
 import { jobStatuses } from './types.js';
-import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSuccessorEndpoint } from './types.js';
+import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsIntakeJobStatus, OpsIntakeRequestStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSuccessorEndpoint } from './types.js';
 
 const CLAIM_LIFETIME_MS = 180_000;
 const MAX_SUBJECT_BYTES = 512;
@@ -644,6 +644,13 @@ export class OperationsStore {
       WHERE route_id = ? AND id = ?
     `).get(routeId, jobId.toLowerCase());
     return row && { id: String(row.id), status: row.status as JobStatus, updatedAt: Number(row.updated_at) };
+  }
+
+  intakeStatusByRequestId(routeId: string, requestId: string): OpsIntakeRequestStatus | undefined {
+    const row = this.database.prepare(`
+      SELECT id, request_id, status, updated_at FROM ops_jobs WHERE route_id = ? AND request_id = ?
+    `).get(routeId, requestId);
+    return row && { id: String(row.id), requestId: String(row.request_id), status: row.status as JobStatus, updatedAt: Number(row.updated_at) };
   }
 
   listJobs(limit = SUMMARY_LIMIT): OpsJob[] {

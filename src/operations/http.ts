@@ -54,12 +54,14 @@ function validateParameters(query: URLSearchParams, allowed: readonly string[]):
   if (names.length !== new Set(names).size || names.some((name) => !allowed.includes(name))) invalidQuery();
 }
 
-function parseIntakeJobId(query: URLSearchParams): string {
+function parseIntakeStatusQuery(query: URLSearchParams): { jobId: string } | { requestId: string } {
   const jobId = query.get('jobId');
-  if (query.size !== 1 || jobId === null || !jobUuid.test(jobId)) {
-    throw new OperationsError(400, 'INVALID_QUERY', 'Provide one jobId parameter containing a UUID.');
+  const requestId = query.get('requestId');
+  if (query.size === 1) {
+    if (jobId !== null && jobUuid.test(jobId)) return { jobId };
+    if (isOperationsRequestId(requestId)) return { requestId };
   }
-  return jobId;
+  throw new OperationsError(400, 'INVALID_QUERY', 'Provide one job UUID or one source request ID.');
 }
 
 function pageLimit(query: URLSearchParams): number | undefined {
@@ -267,18 +269,18 @@ export function createOperationsHttpHandler(
       if (path === `${base}/intake/status`) {
         const { routeId } = accessIntake(request, intake);
         if (request.method !== 'GET') return rejectReadOnlyMethod(response);
-        const jobId = parseIntakeJobId(new URLSearchParams(queryStart === -1 ? '' : target.slice(queryStart + 1)));
-        const status = service.intakeStatus(routeId, jobId);
+        const query = parseIntakeStatusQuery(new URLSearchParams(queryStart === -1 ? '' : target.slice(queryStart + 1)));
+        const status = 'jobId' in query ? service.intakeStatus(routeId, query.jobId) : service.intakeStatusByRequestId(routeId, query.requestId);
         if (!status) throw new OperationsError(404, 'JOB_NOT_FOUND', 'No job matches that ID for this intake credential.');
         return sendJson(response, 200, status);
       }
-      if (path === `${base}/intake/contract`) {
+      if (path === `${base}/intake/contract` || path === `${base}/intake/binding`) {
         const { routeId } = accessIntake(request, intake);
         if (request.method !== 'GET') return rejectReadOnlyMethod(response);
         if (queryStart !== -1) invalidQuery();
-        const contract = service.intakeContract(routeId);
-        if (!contract) throw new OperationsError(404, 'ROUTE_NOT_FOUND', 'That supplier route does not exist.');
-        return sendJson(response, 200, contract);
+        const info = path === `${base}/intake/binding` ? service.intakeBinding(routeId) : service.intakeContract(routeId);
+        if (!info) throw new OperationsError(404, 'ROUTE_NOT_FOUND', 'That supplier route does not exist.');
+        return sendJson(response, 200, info);
       }
       if (path !== `${base}/snapshot` && path !== `${base}/action` && path !== `${base}/queue` &&
           path !== `${base}/evidence` && path !== `${base}/audit` && path !== `${base}/operator` &&

@@ -4,9 +4,9 @@ import * as z from 'zod/v4';
 
 const jobId = z.string().regex(/^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$/);
 const status = z.enum(['queued', 'held', 'dispatching', 'delivered', 'uncertain', 'closed']);
+const requestId = z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/);
 const submission = z.strictObject({
-  requestId: z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/)
-    .describe('Stable ID assigned by the source application. Reuse it with identical content after a timeout.'),
+  requestId: requestId.describe('Stable ID assigned by the source application. Look up this ID if intake times out.'),
   subject: z.string().min(1).max(160),
   payload: z.json().describe('Only the metadata approved for this supplier route.'),
 });
@@ -42,6 +42,14 @@ export function createIntakeMcpServer(intake) {
     outputSchema: z.object({ id: jobId, status, updatedAt: z.number().int() }),
     annotations: { readOnlyHint: true },
   }, asToolResult(({ jobId }, options) => intake.status(jobId, options)));
+
+  server.registerTool('daleel_request_status', {
+    title: 'Find a job by source request ID',
+    description: 'Read status for an exact source request ID on the configured Daleel route, including when the original enqueue response was lost.',
+    inputSchema: z.strictObject({ requestId }),
+    outputSchema: z.object({ requestId, id: jobId, status, updatedAt: z.number().int() }),
+    annotations: { readOnlyHint: true },
+  }, asToolResult(({ requestId }, options) => intake.statusByRequestId(requestId, options)));
 
   server.registerTool('daleel_intake_contract', {
     title: 'Read approved intake fields',

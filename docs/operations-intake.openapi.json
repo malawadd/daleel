@@ -13,6 +13,25 @@
   ],
   "security": [{ "routeIntakeBearer": [] }],
   "paths": {
+    "/v1/operations/intake/binding": {
+      "get": {
+        "operationId": "readOperationsIntakeBinding",
+        "summary": "Verify the route selected by the intake bearer",
+        "description": "Send the route-bound intake bearer and no query string. Returns the bound route ID, its lifecycle and pause state, and the normalized contract in one read. Check the route ID even when multiple routes share a contract. Paused active routes continue to accept intake.",
+        "responses": {
+          "200": {
+            "description": "Binding and normalized contract for this credential’s route.",
+            "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IntakeBindingInfo" } } }
+          },
+          "400": { "$ref": "#/components/responses/DiscoveryNoQuery" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/RouteNotFound" },
+          "405": { "$ref": "#/components/responses/ReadOnlyMethod" },
+          "500": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/v1/operations/intake/contract": {
       "get": {
         "operationId": "readOperationsIntakeContract",
@@ -24,38 +43,10 @@
             "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IntakeContractInfo" } } }
           },
-          "400": {
-            "description": "Contract discovery accepts no query parameters.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    { "$ref": "#/components/schemas/IntakeError" },
-                    { "properties": { "error": { "const": "INVALID_QUERY" } } }
-                  ]
-                }
-              }
-            }
-          },
+          "400": { "$ref": "#/components/responses/DiscoveryNoQuery" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": {
-            "description": "The bearer’s provisioned route does not exist.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    { "$ref": "#/components/schemas/IntakeError" },
-                    { "properties": { "error": { "const": "ROUTE_NOT_FOUND" } } }
-                  ]
-                }
-              }
-            }
-          },
-          "405": {
-            "description": "The contract path accepts GET.",
-            "headers": { "Allow": { "schema": { "const": "GET" } } },
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MethodError" } } }
-          },
+          "404": { "$ref": "#/components/responses/RouteNotFound" },
+          "405": { "$ref": "#/components/responses/ReadOnlyMethod" },
           "500": { "$ref": "#/components/responses/Unavailable" }
         }
       }
@@ -215,24 +206,34 @@
       "get": {
         "operationId": "readOperationsIntakeStatus",
         "summary": "Read status for a job on the bearer’s route",
-        "description": "Use the same route-bound bearer as for intake. Send exactly one jobId parameter and no other filters. Status exposes only job ID, state and update time. The response excludes the subject, payload, receipt, and operator details. Keep the existing job ID for reconciliation if the state is uncertain.",
+        "description": "Use the same route-bound bearer as for intake. Send exactly one of jobId or requestId. Status exposes the job ID, state and update time. A requestId lookup also returns the exact matched source ID. The response excludes subject, payload, receipt and operator details.",
         "parameters": [
           {
             "name": "jobId",
             "in": "query",
-            "required": true,
+            "required": false,
             "description": "UUID from the intake acknowledgement. Uppercase hexadecimal is accepted.",
             "schema": { "$ref": "#/components/schemas/JobId" }
+          },
+          {
+            "name": "requestId",
+            "in": "query",
+            "required": false,
+            "description": "Original case-sensitive source ID. Use it when the intake acknowledgement was lost.",
+            "schema": { "$ref": "#/components/schemas/IntakeSubmission/properties/requestId" }
           }
         ],
         "responses": {
           "200": {
             "description": "The job’s current state. The read remains available for an existing job on a draining or retired route while its intake credential is configured.",
             "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IntakeJobStatus" } } }
+            "content": { "application/json": { "schema": { "oneOf": [
+              { "$ref": "#/components/schemas/IntakeJobStatus" },
+              { "$ref": "#/components/schemas/IntakeRequestStatus" }
+            ] } } }
           },
           "400": {
-            "description": "The jobId UUID is missing, repeated, or malformed, or another query parameter was provided.",
+            "description": "Supply exactly one valid job UUID or source request ID without additional parameters.",
             "content": {
               "application/json": {
                 "schema": {
@@ -246,7 +247,7 @@
           },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "404": {
-            "description": "No job matches this UUID on the bearer’s route. Unknown jobs and jobs on another route produce the same response.",
+            "description": "No job matches this identifier on the bearer’s route. Unknown jobs and jobs on another route produce the same response.",
             "content": {
               "application/json": {
                 "schema": {
@@ -280,6 +281,25 @@
       "NoStore": { "schema": { "const": "no-store" } }
     },
     "responses": {
+      "DiscoveryNoQuery": {
+        "description": "Intake discovery accepts no query parameters.",
+        "content": { "application/json": { "schema": { "allOf": [
+          { "$ref": "#/components/schemas/IntakeError" },
+          { "properties": { "error": { "const": "INVALID_QUERY" } } }
+        ] } } }
+      },
+      "RouteNotFound": {
+        "description": "The bearer’s provisioned route does not exist.",
+        "content": { "application/json": { "schema": { "allOf": [
+          { "$ref": "#/components/schemas/IntakeError" },
+          { "properties": { "error": { "const": "ROUTE_NOT_FOUND" } } }
+        ] } } }
+      },
+      "ReadOnlyMethod": {
+        "description": "Read the endpoint with GET.",
+        "headers": { "Allow": { "schema": { "const": "GET" } } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MethodError" } } }
+      },
       "Unauthorized": {
         "description": "The request lacks a valid, configured route intake credential.",
         "headers": { "WWW-Authenticate": { "schema": { "const": "Bearer" } } },
@@ -363,6 +383,17 @@
           "updatedAt": { "type": "integer", "format": "int64", "minimum": 0, "description": "Last Operations update in Unix milliseconds." }
         }
       },
+      "IntakeRequestStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "requestId", "status", "updatedAt"],
+        "properties": {
+          "id": { "$ref": "#/components/schemas/JobId" },
+          "requestId": { "$ref": "#/components/schemas/IntakeSubmission/properties/requestId" },
+          "status": { "$ref": "#/components/schemas/JobState" },
+          "updatedAt": { "$ref": "#/components/schemas/IntakeJobStatus/properties/updatedAt" }
+        }
+      },
       "IntakeContractInfo": {
         "type": "object",
         "additionalProperties": false,
@@ -378,6 +409,23 @@
           },
           "maxPayloadBytes": { "type": "integer", "const": 65536, "description": "Maximum UTF-8 bytes of the serialized JSON payload value." },
           "maxRequestBytes": { "type": "integer", "const": 73728, "description": "Maximum UTF-8 bytes of the complete POST request body." }
+        },
+        "if": { "properties": { "contract": { "type": "null" } } },
+        "then": { "properties": { "contractDigest": { "type": "null" } } },
+        "else": { "properties": { "contractDigest": { "type": "string" } } }
+      },
+      "IntakeBindingInfo": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["routeId", "lifecycle", "paused", "contract", "contractDigest", "maxPayloadBytes", "maxRequestBytes"],
+        "properties": {
+          "routeId": { "type": "string", "pattern": "^[!-~]{1,256}$" },
+          "lifecycle": { "type": "string", "enum": ["active", "draining", "retired"] },
+          "paused": { "type": "boolean", "description": "Paused routes can accept jobs while release stays closed." },
+          "contract": { "$ref": "#/components/schemas/IntakeContractInfo/properties/contract" },
+          "contractDigest": { "$ref": "#/components/schemas/IntakeContractInfo/properties/contractDigest" },
+          "maxPayloadBytes": { "$ref": "#/components/schemas/IntakeContractInfo/properties/maxPayloadBytes" },
+          "maxRequestBytes": { "$ref": "#/components/schemas/IntakeContractInfo/properties/maxRequestBytes" }
         },
         "if": { "properties": { "contract": { "type": "null" } } },
         "then": { "properties": { "contractDigest": { "type": "null" } } },

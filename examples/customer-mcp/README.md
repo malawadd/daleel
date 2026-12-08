@@ -9,6 +9,7 @@ Install the example dependencies after building Daleel. Configure your MCP host 
 | `daleel_intake_contract` | Read the buyer’s declared payload fields, contract digest, and size limits. |
 | `daleel_enqueue` | Store the approved metadata with a stable `requestId`. Save the returned job UUID. Retry with the same content if the acknowledgement is lost. |
 | `daleel_job_status` | Check the accepted job with its returned UUID. A held job stays pending operator review. |
+| `daleel_request_status` | Find the job by the original source request ID after a lost or timed-out intake acknowledgement. |
 
 For example, the host can call `daleel_enqueue` with these arguments after checking the route’s intake contract.
 

@@ -26,10 +26,17 @@ export const intakeFieldName = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
 
 export function sampleIntakePayload(contract?: OpsIntakeContract): Record<string, string | number | boolean> {
 	if (!contract) return { ticketId: '5158', eventType: 'ticket.created' };
-	const dixaScope = contract.fields.length === 2 && contract.fields.some((field) => field.name === 'conversationId');
+	const fieldLimits = new Map(contract.fields.map(({ name, maxBytes }) => [name, maxBytes]));
+	const salesforce = fieldLimits.get('ticketId') === 18 && fieldLimits.get('eventType') === 23;
+	let eventType = 'ticket.created';
+	if (fieldLimits.has('conversationId')) eventType = 'CONVERSATION_TAG_ADDED';
+	else if (fieldLimits.has('issueId')) eventType = 'issue.created';
+	else if (fieldLimits.has('resourceId')) eventType = 'task.ready';
+	else if (salesforce) eventType = 'salesforce.case.created';
+	else if (fieldLimits.get('ticketId') === 20 && fieldLimits.get('eventType') === 32) eventType = 'jira:issue_created';
 	const samples: Record<string, string> = {
-		ticketId: '5158', conversationId: '00000000-0000-4000-8000-000000000001',
-		eventType: dixaScope ? 'CONVERSATION_TAG_ADDED' : 'ticket.created'
+		ticketId: salesforce ? '500000000000001AAA' : '5158', conversationId: '00000000-0000-4000-8000-000000000001',
+		issueId: '00000000-0000-4000-8000-000000000002', sourceId: 'partner-triage', resourceId: 'task_004', eventType
 	};
 	return Object.fromEntries(contract.fields.filter((field) => field.required).map((field) => {
 		if (field.type === 'number') return [field.name, 1];

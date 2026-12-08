@@ -93,6 +93,12 @@ test('intake status limits each caller to its own status metadata and indistingu
     assert.deepEqual(expect(await status(tokenA, randomUUID()), 404, 'JOB_NOT_FOUND'), unavailable);
     assert.deepEqual(expect(await status(tokenB, first.id), 404, 'JOB_NOT_FOUND'), unavailable);
     assert.deepEqual(expect(await status(tokenB, second.id), 200), { id: second.id, status: 'queued', updatedAt: 1000 });
+    const sourceStatus = (token, requestId) => request(origin, `intake/status?${new URLSearchParams({ requestId })}`, token);
+    assert.deepEqual(expect(await sourceStatus(tokenA, 'private-source-request'), 200), { ...own.body, requestId: 'private-source-request' });
+    assert.deepEqual(expect(await sourceStatus(tokenA, 'other-private-source-request'), 404, 'JOB_NOT_FOUND'), unavailable);
+    assert.deepEqual(expect(await sourceStatus(tokenB, 'private-source-request'), 404, 'JOB_NOT_FOUND'), unavailable);
+    expect(await sourceStatus(operatorToken, 'private-source-request'), 401, 'UNAUTHORIZED');
+    expect(await sourceStatus(tokenA, 'invalid request ID'), 400, 'INVALID_QUERY');
     expect(await status(operatorToken, first.id), 401, 'UNAUTHORIZED');
     expect(await status(undefined, first.id), 401, 'UNAUTHORIZED');
     expect(await request(origin, 'snapshot', tokenA), 401, 'UNAUTHORIZED');
@@ -100,6 +106,8 @@ test('intake status limits each caller to its own status metadata and indistingu
       'intake/status',
       'intake/status?jobId=invalid',
       `intake/status?jobId=${first.id}&jobId=${second.id}`,
+      `intake/status?jobId=${first.id}&requestId=private-source-request`,
+      'intake/status?requestId=private-source-request&requestId=private-source-request',
       `intake/status?jobId=${first.id}&routeId=${routeB}`,
     ]) {
       expect(await request(origin, endpoint, tokenA), 400, 'INVALID_QUERY');

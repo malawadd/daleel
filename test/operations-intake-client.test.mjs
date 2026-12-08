@@ -79,6 +79,9 @@ test('the packaged client enqueues, detects duplicates and observes held and rel
     const held = await client.status(acknowledgment.id.toUpperCase());
     assert.deepEqual(Object.keys(held).sort(), ['id', 'status', 'updatedAt']);
     assert.equal(held.status, 'held');
+    assert.deepEqual(await client.statusByRequestId(ticket.requestId), { ...held, requestId: ticket.requestId });
+    await assert.rejects(client.statusByRequestId('bad request ID'), isError('INVALID_REQUEST_ID'));
+    await assert.rejects(client.statusByRequestId('unseen-request'), isError('JOB_NOT_FOUND', 404));
     const paused = await act({ type: 'release', routeId, jobIds: [held.id] });
     assert.equal(paused.jobs[0].status, 'held');
     assert.equal(running.fixture.receipts().length, 0);
@@ -96,6 +99,7 @@ test('the packaged client enqueues, detects duplicates and observes held and rel
     await act({ type: 'retire-route', routeId, note: 'Completed supplier exit' });
     await assert.rejects(client.enqueue({ ...ticket, requestId: 'new-job' }), isError('ROUTE_RETIRED', 410));
     assert.deepEqual(await client.status(held.id), delivered);
+    assert.deepEqual(await client.statusByRequestId(ticket.requestId), { ...delivered, requestId: ticket.requestId });
   } finally {
     try { await running?.close(); }
     finally {
@@ -215,6 +219,32 @@ test('contract discovery validates scope, digest, limits and the bounded respons
     const controller = new AbortController();
     controller.abort();
     await assert.rejects(client.contract({ signal: controller.signal }), isError('ABORTED'));
+  } finally { await server.close(); }
+});
+
+test('binding discovery validates exact route and contract metadata', async () => {
+  const valid = { routeId: 'support-triage', lifecycle: 'draining', paused: true, contract: null, contractDigest: null,
+    maxPayloadBytes: MAX_JOB_BYTES, maxRequestBytes: MAX_OPERATIONS_INTAKE_REQUEST_BYTES };
+  let body = valid;
+  const server = await openHandler((request, response) => {
+    assert.equal(request.method, 'GET');
+    assert.equal(request.url, '/v1/operations/intake/binding');
+    assert.equal(request.headers.authorization, `Bearer ${syntheticToken}`);
+    reply(response, 200, body);
+  });
+  const client = createOperationsIntakeClient({ origin: server.origin, intakeToken: syntheticToken });
+  try {
+    assert.deepEqual(await client.binding(), valid);
+    for (const malformed of [
+      { ...valid, routeId: 'contains a space' },
+      { ...valid, lifecycle: 'closing' },
+      { ...valid, paused: 'false' },
+      { ...valid, contractDigest: 'sha256:wrong' },
+      { ...valid, supplierToken: 'private-upstream' },
+    ]) {
+      body = malformed;
+      await assert.rejects(client.binding(), isError('INVALID_RESPONSE', 200));
+    }
   } finally { await server.close(); }
 });
 
