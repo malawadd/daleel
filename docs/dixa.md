@@ -53,6 +53,8 @@ Use this [route intake contract](operations-intake-contracts.md) to declare the 
 
 The connector verifies HMAC-SHA256 with the decoded subscription key over the original signed timestamp, a period, and the original JSON bytes. It accepts up to 512 KiB of uncompressed UTF-8 JSON. As a local replay bound, it accepts delivery signatures up to 10 minutes old and allows five minutes of forward clock skew. The request key hashes the signed organization UUID and event UUID. Retry timestamps and event version information stay out of the queued payload. [Dixa signature format](https://docs.dixa.io/docs/webhooks/webhooks-security) · [Dixa event envelope](https://docs.dixa.io/docs/webhooks/webhooks-payloads)
 
+For uploads within 64 KiB over the limit, the connector discards the upload within its request deadline before returning `413`. For larger uploads, it can close the connection while the sender is still uploading. Oversized events never reach the queue.
+
 | HTTP status | Meaning |
 | --- | --- |
 | `200` | New job safely recorded, duplicate delivery acknowledged, or a different tag or queue ignored. |

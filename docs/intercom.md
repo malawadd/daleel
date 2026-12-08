@@ -53,6 +53,8 @@ An optional [route intake contract](operations-intake-contracts.md) can declare 
 
 The connector verifies the Intercom-specific HMAC-SHA1 signature over the raw body before parsing. It accepts up to 512 KiB of uncompressed UTF-8 JSON. Within the configured app and topic, it accepts ticket notifications up to 24 hours old and allows five minutes of forward clock skew. It derives the stable request key from the signed app and notification IDs, so a retry keeps its original queue record. The app client secret is used for signature verification and the Daleel token is used for intake. An Intercom API bearer is unnecessary. [Intercom v2.14 signed notifications](https://developers.intercom.com/docs/references/2.14/webhooks/webhook-models#signed-notifications)
 
+For uploads within 64 KiB over the limit, the connector discards the upload within its request deadline before returning `413`. For larger uploads, it can close the connection while the sender is still uploading. Oversized events never reach the queue.
+
 | HTTP status | Meaning |
 | --- | --- |
 | `202` | New ticket metadata was durably queued. |

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -168,6 +169,58 @@ test('Intercom verifies exact raw bytes, app, topic, scope and freshness before 
       assert.deepEqual(await response.json(), { accepted: false, ignored: true });
     }
     assert.equal(calls, 0);
+  } finally { await close(server); }
+});
+
+test('Intercom acknowledges bounded oversized bodies and refuses farther uploads from their headers', async () => {
+  const cap = 512 * 1024;
+  const discardAllowance = 64 * 1024;
+  const json = Buffer.from(JSON.stringify(event));
+  const padded = (bytes) => Buffer.concat([json, Buffer.alloc(bytes - json.length, 0x20)]);
+  let calls = 0;
+  const server = await listen({ fetch: async () => { calls++; return new Response(null, { status: 201 }); } });
+  const framing = [];
+  server.on('request', ({ headers }) => { framing.push([headers['content-length'], headers['transfer-encoding']]); });
+  const endpoint = `http://127.0.0.1:${server.address().port}${INTERCOM_TICKET_CREATED_PATH}`;
+  try {
+    const exact = await send(server, padded(cap));
+    assert.equal(exact.status, 202);
+    assert.deepEqual(await exact.json(), { accepted: true, duplicate: false });
+
+    const near = padded(cap + 1);
+    const fixed = await send(server, near);
+    assert.equal(fixed.status, 413);
+    assert.deepEqual(await fixed.json(), { error: 'BODY_TOO_LARGE' });
+
+    const atDiscardCeiling = padded(cap + discardAllowance);
+    async function* chunkedBody() {
+      yield atDiscardCeiling.subarray(0, cap - 1);
+      yield atDiscardCeiling.subarray(cap - 1);
+    }
+    const streamed = await fetch(endpoint, {
+      method: 'POST', headers: signed(atDiscardCeiling), body: chunkedBody(), duplex: 'half', signal: AbortSignal.timeout(6000),
+    });
+    assert.equal(streamed.status, 413);
+    assert.deepEqual(await streamed.json(), { error: 'BODY_TOO_LARGE' });
+
+    const farLength = cap + discardAllowance + 1;
+    const rejectedFromHeaders = await new Promise((resolve, reject) => {
+      const client = httpRequest(endpoint, {
+        method: 'POST', headers: { ...signed(near), 'content-length': farLength }, signal: AbortSignal.timeout(2500),
+      }, (response) => {
+        response.setEncoding('utf8');
+        let body = '';
+        response.on('data', (chunk) => { body += chunk; });
+        response.on('error', reject);
+        response.on('end', () => { resolve({ status: response.statusCode, body }); });
+      });
+      client.on('error', reject);
+      client.flushHeaders();
+    });
+    assert.equal(rejectedFromHeaders.status, 413);
+    assert.deepEqual(JSON.parse(rejectedFromHeaders.body), { error: 'BODY_TOO_LARGE' });
+    assert.deepEqual(framing, [[String(cap), undefined], [String(cap + 1), undefined], [undefined, 'chunked'], [String(farLength), undefined]]);
+    assert.equal(calls, 1);
   } finally { await close(server); }
 });
 

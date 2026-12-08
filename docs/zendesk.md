@@ -61,6 +61,8 @@ To terminate TLS at a reverse proxy, keep the connector on loopback and expose o
 
 The connector verifies HMAC-SHA256 over the original timestamp and raw HTTP body, then checks the account ID in the signed body. It accepts uncompressed UTF-8 JSON up to 256 KiB. Native events use the stable key `zendesk:<account-id>:<event-id>`. Trigger deliveries use `zendesk-trigger:<account-id>:<ticket-id>` for one creation job per ticket. A fresh signature does not change the queued trigger metadata. An Operations acknowledgement confirms that the metadata is in Daleel’s queue. Supplier delivery requires a separate gated release and produces its own receipt.
 
+For uploads within 64 KiB over the limit, the connector discards the upload within its request deadline before returning `413`. For larger uploads, it can close the connection while the sender is still uploading. Oversized events never reach the queue.
+
 | HTTP status | Meaning |
 | --- | --- |
 | `202` | The event's metadata is durably queued in Operations. |

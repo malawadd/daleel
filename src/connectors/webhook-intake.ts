@@ -3,6 +3,8 @@ import { HttpInputError } from '../http.js';
 import { requestOperationsLoopback } from '../operations/loopback-http.js';
 import { isAccessToken } from '../protocol.js';
 
+const maxOverflowDiscardBytes = 64 * 1024;
+
 export function postWebhookIntake(url: URL, intakeToken: string, body: string, signal: AbortSignal, fetch?: typeof globalThis.fetch): Promise<Response> {
   const init = {
     method: 'POST', headers: { authorization: `Bearer ${intakeToken}`, 'content-type': 'application/json' }, body, signal,
@@ -32,15 +34,24 @@ export async function readRawJson(request: IncomingMessage, maxBodyBytes: number
       (request.headersDistinct['content-encoding'] && encoding?.toLowerCase() !== 'identity')) {
     throw new HttpInputError(415, 'JSON_REQUIRED');
   }
-  if (Number(request.headers['content-length']) > maxBodyBytes) throw new HttpInputError(413, 'BODY_TOO_LARGE');
+  const declaredLength = Number(request.headers['content-length']);
+  const discardLimit = maxBodyBytes + maxOverflowDiscardBytes;
+  if (declaredLength > discardLimit) throw new HttpInputError(413, 'BODY_TOO_LARGE');
+  // Let near-limit uploads finish within the listener's request timeout so the peer can receive the 413.
+  let oversized = declaredLength > maxBodyBytes;
   const chunks: Buffer[] = [];
   let length = 0;
   for await (const part of request.iterator({ destroyOnReturn: false })) {
     const chunk = Buffer.isBuffer(part) ? part : Buffer.from(part);
     length += chunk.length;
-    if (length > maxBodyBytes) throw new HttpInputError(413, 'BODY_TOO_LARGE');
-    chunks.push(chunk);
+    if (length > discardLimit) throw new HttpInputError(413, 'BODY_TOO_LARGE');
+    if (oversized) continue;
+    if (length > maxBodyBytes) {
+      oversized = true;
+      chunks.length = 0;
+    } else chunks.push(chunk);
   }
+  if (oversized) throw new HttpInputError(413, 'BODY_TOO_LARGE');
   return Buffer.concat(chunks, length);
 }
 
