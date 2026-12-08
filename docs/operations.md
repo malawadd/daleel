@@ -90,6 +90,8 @@ Reuse the same stable `requestId` for a retry of the same payload, such as the s
 
 The operator API can page through the whole queue using `GET /v1/operations/queue`. Use `routeId` to select a supplier and `status` to filter jobs. Each page returns route-wide counts by status and a `nextCursor` to use with the same filters. Pages contain 30 jobs by default and accept `limit` from 1 to 100. New jobs above the current page are visible on refresh. The console uses the compact snapshot for route state and recent activity.
 
+To leave a supplier, [drain and retire its route](operations-lifecycle.md). Draining stops new intake while operators finish existing work. Retirement clears the locally stored supplier credential and keeps receipts and history accessible.
+
 `GET /v1/operations/audit` retrieves the operator's local activity history. Filter by `routeId`, `jobId`, or both. The response lists newest records first and returns a `nextCursor` for older records under the same filters. The default page size is 30 and `limit` may be 1 to 100. Job payloads and subject fields stay out of activity responses. Operator notes are included here for local investigation. For sharing evidence outside the operator console, use the signed, redacted export.
 
 ## Recovery and evidence

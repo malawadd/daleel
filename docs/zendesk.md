@@ -67,6 +67,7 @@ The connector verifies HMAC-SHA256 over the original timestamp and raw HTTP body
 | `200` | Operations already has the same event metadata. |
 | `400`, `403`, `413`, `415` | Invalid event, failed verification, oversized body, or unsupported encoding. |
 | `422` | The same event key was already used for different projected metadata. Check the webhook activity and the Operations queue. |
+| `410` | The Daleel supplier route is draining or retired. Change the upstream rule before sending new events to a replacement route. |
 | `503` with `Retry-After: 5` | The Operations intake did not acknowledge the job. Zendesk can retry this response. |
 
 Zendesk documents possible duplicate and missing webhook deliveries. Use its invocation log during the pilot and reconcile failed or missing intake against the source. A successful webhook acknowledgement does not update the Zendesk ticket. [Zendesk retry and circuit-breaker behavior](https://developer.zendesk.com/documentation/webhooks/creating-and-monitoring-webhooks/#webhook-retry-logic)

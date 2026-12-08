@@ -5,6 +5,7 @@ export type OpsMode = 'fixture' | 'testnet';
 export type FixtureStage = 'original' | 'transferred' | 'rebound';
 export type JobStatus = 'queued' | 'held' | 'dispatching' | 'delivered' | 'uncertain' | 'closed';
 export type JobResolution = 'completed' | 'closed';
+export type OpsRouteLifecycle = 'active' | 'draining' | 'retired';
 export const jobStatuses = ['queued', 'held', 'dispatching', 'delivered', 'uncertain', 'closed'] as const satisfies readonly JobStatus[];
 
 export interface OpsReview {
@@ -23,6 +24,7 @@ export interface OpsRoute {
   id: string;
   name: string;
   policy: RoutePolicy;
+  lifecycle: OpsRouteLifecycle;
   paused: boolean;
   version: number;
   createdAt: number;
@@ -108,6 +110,8 @@ export type OpsAction =
   | { type: 'approve'; routeId: string; reviewId: string; note: string }
   | { type: 'release'; routeId: string; jobIds: string[] }
   | { type: 'pause'; routeId: string; paused: boolean; note: string }
+  | { type: 'drain-route'; routeId: string; note: string }
+  | { type: 'retire-route'; routeId: string; note: string }
   | { type: 'resolve'; jobId: string; resolution: JobResolution; note: string; receiptId?: string }
   | { type: 'reconcile'; jobId: string; signedReceipt: string }
   | { type: 'fixture-advance' };

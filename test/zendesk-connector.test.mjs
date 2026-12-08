@@ -170,8 +170,8 @@ test('Zendesk webhook rejects tampering, stale timestamps, wrong accounts, unsup
   } finally { await close(server); }
 });
 
-test('Zendesk webhook signals retryable Operations failures and avoids retrying conflicting events', async () => {
-  const statuses = [503, 409];
+test('Zendesk webhook distinguishes outage retries from conflicting events and a closed route', async () => {
+  const statuses = [503, 409, 410];
   const server = await webhook({ fetch: async () => new Response(null, { status: statuses.shift() }) });
   try {
     const unavailable = await send(server);
@@ -182,6 +182,10 @@ test('Zendesk webhook signals retryable Operations failures and avoids retrying 
     assert.equal(conflict.status, 422);
     assert(!conflict.headers.has('retry-after'));
     assert.deepEqual(await conflict.json(), { error: 'EVENT_CONFLICT' });
+    const closed = await send(server);
+    assert.equal(closed.status, 410);
+    assert(!closed.headers.has('retry-after'));
+    assert.deepEqual(await closed.json(), { error: 'ROUTE_CLOSED' });
   } finally { await close(server); }
 });
 

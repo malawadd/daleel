@@ -45,6 +45,12 @@ function requiredText(value: string, max: number, code: string, label: string): 
   return value.trim();
 }
 
+function requireLiveSupplier(route: OpsRoute): void {
+  if (route.lifecycle === 'retired') {
+    throw new OperationsError(410, 'ROUTE_RETIRED', 'This supplier route is retired.');
+  }
+}
+
 function reviewPoint(route: OpsRoute, authority: AuthorityInspection): OpsReview {
   const { routeId: _id, ...point } = authority;
   const id = createHash('sha256').update(JSON.stringify([
@@ -100,6 +106,7 @@ export class DaleelOperations {
   }
 
   private transport(route: OpsRoute, token?: string): SupplierTransport {
+    requireLiveSupplier(route);
     if (!this.origins.has(route.policy.origin)) throw new OperationsError(409, 'ORIGIN_NOT_ALLOWED', 'The supplier origin is outside this deployment’s allowlist.');
     return createSupplierTransport({
       origin: route.policy.origin, accessToken: token ?? this.options.store.getSupplierToken(route.id),
@@ -113,7 +120,7 @@ export class DaleelOperations {
       tenantId, chain, store: gateStore, maxCheckpointAgeMs, requireReviewedSuccessor: true, routes: [{ policy: route.policy, transport }],
       canRelease: () => {
         const current = store.getRoute(route.id);
-        return Boolean(current && !current.paused && current.version === route.version);
+        return Boolean(current && current.lifecycle !== 'retired' && !current.paused && current.version === route.version);
       },
     });
   }
@@ -134,7 +141,7 @@ export class DaleelOperations {
     }
     const id = input.policy.routeId;
     if (store.getRoute(id)) throw new OperationsError(409, 'ROUTE_EXISTS', 'A route already uses that ID.');
-    const draft: OpsRoute = { id, name, policy: input.policy, version: 1, paused: false, createdAt: Date.now() };
+    const draft: OpsRoute = { id, name, policy: input.policy, lifecycle: 'active', version: 1, paused: false, createdAt: Date.now() };
     const transport = this.transport(draft, input.supplierToken);
     let gate;
     try { gate = this.gate(draft, transport); }
@@ -157,6 +164,7 @@ export class DaleelOperations {
   }
 
   private async observe(route: OpsRoute, actor: string): Promise<OpsReview> {
+    requireLiveSupplier(route);
     const { store } = this.options;
     let review: OpsReview;
     try { review = await this.inspect(route, this.gate(route, this.transport(route))); }
@@ -183,6 +191,7 @@ export class DaleelOperations {
     try {
       this.recoverInterruptedDeliveries(actor);
       for (const route of this.options.store.listRoutes()) {
+        if (route.lifecycle === 'retired') continue;
         try { await this.observe(route, actor); } catch { /* Queue status already records a failed observation. */ }
       }
     } finally { this.synchronizing = false; }
@@ -190,6 +199,7 @@ export class DaleelOperations {
 
   private async approve(input: Extract<OpsAction, { type: 'approve' }>, actor: string): Promise<string> {
     const route = this.route(input.routeId);
+    requireLiveSupplier(route);
     const reviewed = route.review;
     if (!reviewed || reviewed.id !== input.reviewId || Date.now() - reviewed.observedAt >= reviewWindowMs) {
       throw new OperationsError(409, 'STALE_REVIEW', 'Inspect the latest finalized authority before approving a successor.');
@@ -229,9 +239,10 @@ export class DaleelOperations {
 
   private async release(input: Extract<OpsAction, { type: 'release' }>, actor: string): Promise<string> {
     const route = this.route(input.routeId);
+    requireLiveSupplier(route);
     const { store } = this.options;
     if (input.jobIds.length < 1 || input.jobIds.length > 12 || new Set(input.jobIds).size !== input.jobIds.length) {
-      throw new OperationsError(400, 'INVALID_SELECTION', 'Select up to 12 different jobs from the active route.');
+      throw new OperationsError(400, 'INVALID_SELECTION', 'Select up to 12 different jobs from the supplier route.');
     }
     const jobs = input.jobIds.map((id) => store.getJob(id));
     if (jobs.some((job) => job?.routeId !== route.id)) throw new OperationsError(404, 'JOB_NOT_FOUND', 'One or more selected jobs are outside this supplier route.');
@@ -315,12 +326,27 @@ export class DaleelOperations {
       case 'reconcile': message = await this.reconcile(input, actor); break;
       case 'pause': {
         const route = this.route(input.routeId);
+        requireLiveSupplier(route);
         const note = requiredText(input.note, 280, 'INVALID_NOTE', 'pause or resume reason');
         if (!store.setPaused(route.id, route.version, input.paused, actor, note)) {
           throw new OperationsError(409, 'ROUTE_CHANGED', 'The route settings changed. Inspect the latest state again.');
         }
         if (input.paused) this.holdQueue(route.id, actor, 'LOCAL_RELEASE_PAUSED', route.review);
         message = input.paused ? 'Route paused. Queued jobs remain with the customer.' : 'Route resumed. Held jobs still require an explicit release.';
+        break;
+      }
+      case 'drain-route':
+      case 'retire-route': {
+        const route = this.route(input.routeId);
+        const draining = input.type === 'drain-route';
+        const next = draining ? 'draining' : 'retired';
+        const note = requiredText(input.note, 280, 'INVALID_NOTE', draining ? 'drain reason' : 'retirement reason');
+        if (!store.setRouteLifecycle(route.id, route.version, next, actor, note)) {
+          throw new OperationsError(409, 'ROUTE_CHANGED', 'The route settings changed. Inspect the latest state again.');
+        }
+        message = draining
+          ? 'Route draining. Review, release, or close the work already in the queue.'
+          : 'Route retired. Its delivery and audit history remain available.';
         break;
       }
       case 'resolve': {

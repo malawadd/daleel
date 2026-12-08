@@ -6,7 +6,7 @@ import type { DispatchResult } from '../types.js';
 import { createHandoverEvidenceSigner } from './evidence.js';
 import type { HandoverEvidenceJob, HandoverEvidenceSigner, SignedHandoverEvidence } from './evidence.js';
 import { jobStatuses } from './types.js';
-import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute } from './types.js';
+import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle } from './types.js';
 
 const CLAIM_LIFETIME_MS = 180_000;
 const MAX_SUBJECT_BYTES = 512;
@@ -115,6 +115,7 @@ class StoreCrypto {
   }
 }
 
+const lifecycleColumn = "lifecycle TEXT NOT NULL DEFAULT 'active' CHECK (lifecycle IN ('active', 'draining', 'retired'))";
 const schema = `
   PRAGMA busy_timeout = 5000;
   PRAGMA foreign_keys = ON;
@@ -126,7 +127,7 @@ const schema = `
   CREATE TABLE IF NOT EXISTS ops_routes (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, policy TEXT NOT NULL, supplier_token BLOB NOT NULL,
     review TEXT, paused INTEGER NOT NULL CHECK (paused IN (0, 1)), version INTEGER NOT NULL,
-    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ${lifecycleColumn}
   ) STRICT;
   CREATE TABLE IF NOT EXISTS ops_jobs (
     id TEXT PRIMARY KEY, route_id TEXT NOT NULL REFERENCES ops_routes(id), request_id TEXT NOT NULL,
@@ -155,7 +156,7 @@ const schema = `
 type Row = Record<string, SQLOutputValue>;
 type AuditDetails = Pick<OpsAuditEvent, 'note' | 'evidenceId' | 'approval' | 'observation'>;
 
-const routeColumns = 'id, name, policy, review, paused, version, created_at';
+const routeColumns = 'id, name, policy, review, paused, version, created_at, lifecycle';
 const jobColumns = 'id, route_id, request_id, subject, status, created_at, updated_at, attempts, evidence, resolution';
 
 function blob(value: SQLOutputValue | undefined): Uint8Array {
@@ -174,7 +175,8 @@ function parseJson<T>(value: string): T {
 function normalizeRoute(row: Row): OpsRoute {
   return {
     id: String(row.id), name: String(row.name), policy: parseJson<RoutePolicy>(String(row.policy)),
-    paused: row.paused === 1, version: Number(row.version), createdAt: Number(row.created_at),
+    lifecycle: row.lifecycle as OpsRouteLifecycle, paused: row.paused === 1,
+    version: Number(row.version), createdAt: Number(row.created_at),
     ...(row.review === null ? {} : { review: parseJson<OpsReview>(String(row.review)) }),
   };
 }
@@ -209,21 +211,26 @@ export class OperationsStore {
       this.database.exec(schema);
       const state = this.transaction(() => {
         const meta = this.database.prepare('SELECT salt, key_check FROM ops_meta WHERE singleton = 1').get();
-        if (!meta) {
-          const salt = randomBytes(32);
-          const crypto = new StoreCrypto(key, salt);
-          this.database.prepare('INSERT INTO ops_meta VALUES (1, ?, ?)').run(salt, crypto.keyCheck());
-          return { crypto, salt };
-        }
-        const salt = blob(meta.salt);
+        const salt = meta ? blob(meta.salt) : randomBytes(32);
         const crypto = new StoreCrypto(key, salt);
-        const expected = crypto.keyCheck();
-        const actual = blob(meta.key_check);
-        if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+        try {
+          const expected = crypto.keyCheck();
+          if (meta) {
+            const actual = blob(meta.key_check);
+            if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+              throw new OperationsStoreError('INVALID_STORE_KEY');
+            }
+          } else {
+            this.database.prepare('INSERT INTO ops_meta VALUES (1, ?, ?)').run(salt, expected);
+          }
+          if (!this.database.prepare('PRAGMA table_info(ops_routes)').all().some(({ name }) => name === 'lifecycle')) {
+            this.database.exec(`ALTER TABLE ops_routes ADD COLUMN ${lifecycleColumn}`);
+          }
+          return { crypto, salt };
+        } catch (error) {
           crypto.close();
-          throw new OperationsStoreError('INVALID_STORE_KEY');
+          throw error;
         }
-        return { crypto, salt };
       });
       this.crypto = state.crypto;
       this.evidenceSigner = createHandoverEvidenceSigner(key, state.salt);
@@ -264,7 +271,7 @@ export class OperationsStore {
       `).run(routeId, name, JSON.stringify(policy), sealed, timestamp, timestamp);
       if (Number(result.changes) !== 1) throw new OperationsStoreError('ROUTE_EXISTS');
       this.audit('route_connected', actor, routeId);
-      return { id: routeId, name, policy: structuredClone(policy), paused: false, version: 1, createdAt: timestamp };
+      return { id: routeId, name, policy: structuredClone(policy), lifecycle: 'active', paused: false, version: 1, createdAt: timestamp };
     });
   }
 
@@ -278,15 +285,16 @@ export class OperationsStore {
   }
 
   getSupplierToken(routeId: string): string {
-    const row = this.database.prepare('SELECT supplier_token FROM ops_routes WHERE id = ?').get(routeId);
+    const row = this.database.prepare('SELECT supplier_token, lifecycle FROM ops_routes WHERE id = ?').get(routeId);
     if (!row) throw new OperationsStoreError('ROUTE_NOT_FOUND');
+    if (row.lifecycle === 'retired') throw new OperationsStoreError('ROUTE_RETIRED');
     return this.crypto.open(blob(row.supplier_token), aad('token', routeId));
   }
 
   saveReview(routeId: string, review: OpsReview, expectedVersion: number, actor = 'system'): boolean {
     return this.transaction(() => {
       const route = this.getRoute(routeId);
-      if (!route || route.version !== expectedVersion) return false;
+      if (!route || route.lifecycle === 'retired' || route.version !== expectedVersion) return false;
       const previous = route.review;
       if (previous && (BigInt(review.checkpoint.height) < BigInt(previous.checkpoint.height) ||
           (review.checkpoint.height === previous.checkpoint.height &&
@@ -307,7 +315,7 @@ export class OperationsStore {
   approve(routeId: string, expectedVersion: number, approval: ReviewedApproval, actor: string, note: string): boolean {
     return this.transaction(() => {
       const route = this.getRoute(routeId);
-      if (!route || route.version !== expectedVersion || !approvalMatches(approval, route.review)) return false;
+      if (!route || route.lifecycle === 'retired' || route.version !== expectedVersion || !approvalMatches(approval, route.review)) return false;
       const policy = { ...route.policy, reviewedApproval: approval };
       this.database.prepare('UPDATE ops_routes SET policy = ?, version = version + 1, updated_at = ? WHERE id = ?')
         .run(JSON.stringify(policy), this.now(), routeId);
@@ -319,11 +327,39 @@ export class OperationsStore {
   setPaused(routeId: string, expectedVersion: number, paused: boolean, actor: string, note: string): boolean {
     return this.transaction(() => {
       const route = this.getRoute(routeId);
-      if (!route || route.version !== expectedVersion) return false;
+      if (!route || route.lifecycle === 'retired' || route.version !== expectedVersion) return false;
       if (route.paused === paused) return true;
       this.database.prepare('UPDATE ops_routes SET paused = ?, version = version + 1, updated_at = ? WHERE id = ?')
         .run(paused ? 1 : 0, this.now(), routeId);
       this.audit(paused ? 'route_paused' : 'route_resumed', actor, routeId, undefined, { note });
+      return true;
+    });
+  }
+
+  setRouteLifecycle(routeId: string, expectedVersion: number, next: Exclude<OpsRouteLifecycle, 'active'>, actor: string, note: string): boolean {
+    if (next !== 'draining' && next !== 'retired') throw new OperationsStoreError('INVALID_ROUTE_LIFECYCLE');
+    return this.transaction(() => {
+      const route = this.getRoute(routeId);
+      if (!route) throw new OperationsStoreError('ROUTE_NOT_FOUND');
+      if (route.lifecycle === next) return true;
+      if (route.version !== expectedVersion) return false;
+      if (route.lifecycle === 'retired') throw new OperationsStoreError('ROUTE_RETIRED');
+
+      if (next === 'retired') {
+        if (route.lifecycle !== 'draining') throw new OperationsStoreError('ROUTE_NOT_DRAINING');
+        const changed = this.database.prepare(`
+          UPDATE ops_routes SET lifecycle = 'retired', paused = 1, supplier_token = x'', version = version + 1, updated_at = ?
+          WHERE id = ? AND NOT EXISTS (
+            SELECT 1 FROM ops_jobs WHERE route_id = ops_routes.id AND status NOT IN ('delivered', 'closed')
+          )
+        `).run(this.now(), routeId);
+        if (Number(changed.changes) !== 1) throw new OperationsStoreError('ROUTE_HAS_OPEN_JOBS');
+      } else {
+        this.database.prepare(`
+          UPDATE ops_routes SET lifecycle = 'draining', version = version + 1, updated_at = ? WHERE id = ?
+        `).run(this.now(), routeId);
+      }
+      this.audit(next === 'draining' ? 'route_draining' : 'route_retired', actor, routeId, undefined, { note });
       return true;
     });
   }
@@ -348,7 +384,11 @@ export class OperationsStore {
         if (stored.length !== fingerprint.length || !timingSafeEqual(stored, fingerprint)) throw new OperationsStoreError('REQUEST_CONFLICT');
         return { job: this.normalizeJob(previous), duplicate: true };
       }
-      if (!this.database.prepare('SELECT 1 FROM ops_routes WHERE id = ?').get(routeId)) throw new OperationsStoreError('ROUTE_NOT_FOUND');
+      const route = this.database.prepare('SELECT lifecycle FROM ops_routes WHERE id = ?').get(routeId);
+      if (!route) throw new OperationsStoreError('ROUTE_NOT_FOUND');
+      if (route.lifecycle !== 'active') {
+        throw new OperationsStoreError(route.lifecycle === 'draining' ? 'ROUTE_DRAINING' : 'ROUTE_RETIRED');
+      }
       const id = randomUUID();
       const timestamp = this.now();
       this.database.prepare(`
@@ -442,7 +482,7 @@ export class OperationsStore {
       const row = this.database.prepare(`
         UPDATE ops_jobs SET status = 'dispatching', attempts = attempts + 1, updated_at = ?, claim_id = ?, claim_expires_at = ?
         WHERE id = ? AND status IN ('queued', 'held') AND EXISTS (
-          SELECT 1 FROM ops_routes AS route WHERE route.id = ops_jobs.route_id AND route.paused = 0
+          SELECT 1 FROM ops_routes AS route WHERE route.id = ops_jobs.route_id AND route.paused = 0 AND route.lifecycle != 'retired'
         )
         RETURNING route_id
       `).get(timestamp, claimId, timestamp + CLAIM_LIFETIME_MS, id);
@@ -455,7 +495,9 @@ export class OperationsStore {
   loadClaimPayload(id: string, claimId: string): unknown {
     const row = this.database.prepare(`
       SELECT route_id, payload FROM ops_jobs WHERE id = ? AND claim_id = ? AND status = 'dispatching' AND claim_expires_at > ?
-        AND EXISTS (SELECT 1 FROM ops_routes AS route WHERE route.id = ops_jobs.route_id AND route.paused = 0)
+        AND EXISTS (
+          SELECT 1 FROM ops_routes AS route WHERE route.id = ops_jobs.route_id AND route.paused = 0 AND route.lifecycle != 'retired'
+        )
     `).get(id, claimId, this.now());
     if (!row) throw new OperationsStoreError('CLAIM_UNAVAILABLE');
     return parseJson<unknown>(this.crypto.open(blob(row.payload), aad('body', String(row.route_id), id)));

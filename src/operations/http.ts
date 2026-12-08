@@ -101,6 +101,11 @@ function parseAction(body: unknown): OpsAction {
       text('routeId', 'note');
       if (typeof body.paused !== 'boolean') invalidAction();
       break;
+    case 'drain-route':
+    case 'retire-route':
+      check(['routeId', 'note']);
+      text('routeId', 'note');
+      break;
     case 'resolve':
       check(['jobId', 'resolution', 'note', ...(Object.hasOwn(body, 'receiptId') ? ['receiptId'] : [])]);
       text('jobId', 'note');
@@ -141,6 +146,11 @@ function sendError(response: ServerResponse, error: unknown): void {
       REQUEST_CONFLICT: [409, 'That request ID is already attached to different job content.'],
       ROUTE_EXISTS: [409, 'A route already uses that ID.'],
       ROUTE_NOT_FOUND: [404, 'That supplier route does not exist.'],
+      ROUTE_DRAINING: [410, 'This supplier route is draining and no longer accepts new jobs.'],
+      ROUTE_RETIRED: [410, 'This supplier route is retired.'],
+      ROUTE_NOT_DRAINING: [409, 'Begin draining the supplier route before retiring it.'],
+      ROUTE_HAS_OPEN_JOBS: [409, 'Finish, close, or reconcile all open jobs on this route before retiring it.'],
+      INVALID_ROUTE_LIFECYCLE: [400, 'Choose draining or retired for the route.'],
       JOB_NOT_FOUND: [404, 'That job does not exist in the selected route.'],
       INVALID_PAYLOAD: [400, 'The job payload must be valid JSON within the size limit.'],
       INVALID_SUBJECT: [400, 'The job subject is invalid or too large.'],
