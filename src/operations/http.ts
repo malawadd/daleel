@@ -4,6 +4,8 @@ import { Held } from '../authority.js';
 import { HttpInputError, accessTokenFrom, readJsonRequest, sendJson, tokensMatch } from '../http.js';
 import { hasExactKeys, isAccessToken, isContextValue, isRecord, MAX_JOB_BYTES } from '../protocol.js';
 import { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES } from '../types.js';
+import { mayPerformOperationsAction, operationsOperatorIdentity, parseOperationsOperators } from './operators.js';
+import type { OperationsOperatorCredential, OperationsOperatorIdentity } from './operators.js';
 import { OperationsError } from './service.js';
 import type { DaleelOperations } from './service.js';
 import { OperationsStoreError } from './store.js';
@@ -14,15 +16,23 @@ const base = '/v1/operations';
 
 interface IntakeBinding { token: string; routeId: string }
 
-export interface OperationsHttpOptions {
+export type OperationsHttpOptions = {
   service: DaleelOperations;
-  operatorToken: string;
   intake?: readonly IntakeBinding[];
-}
+} & (
+  | { operatorToken: string; operators?: never }
+  | { operatorToken?: never; operators: readonly OperationsOperatorCredential[] }
+);
 
-export interface OperationsListenOptions extends OperationsHttpOptions {
+export type OperationsListenOptions = OperationsHttpOptions & {
   host?: '127.0.0.1' | '::1';
   port?: number;
+};
+
+interface OperatorSession {
+  token: string;
+  actor: string;
+  identity: OperationsOperatorIdentity;
 }
 
 function invalidAction(): never {
@@ -172,9 +182,37 @@ function accessIntake(request: IncomingMessage, bindings: readonly IntakeBinding
   return binding;
 }
 
-export function createOperationsHttpHandler({ service, operatorToken, intake = [] }: OperationsHttpOptions): RequestListener {
-  if (!isAccessToken(operatorToken) || intake.some((binding) => !isAccessToken(binding.token) || !isContextValue(binding.routeId)) ||
-      new Set([operatorToken, ...intake.map(({ token }) => token)]).size !== intake.length + 1) {
+function configureOperatorSessions(operatorToken?: string, operators?: readonly OperationsOperatorCredential[]): OperatorSession[] {
+  if (operators !== undefined) {
+    if (operatorToken !== undefined) throw new Error('Choose named Operations operators or a shared operator token.');
+    return parseOperationsOperators(operators).map(({ id, role, token }) => ({
+      token,
+      actor: `operator:${id}`,
+      identity: operationsOperatorIdentity({ id, role }),
+    }));
+  }
+  if (!isAccessToken(operatorToken)) throw new Error('A valid Operations operator token is required.');
+  return [{ token: operatorToken, actor: 'operator', identity: operationsOperatorIdentity({ id: 'legacy', role: 'admin' }) }];
+}
+
+function accessOperator(request: IncomingMessage, sessions: readonly OperatorSession[]): OperatorSession {
+  const token = accessTokenFrom(request);
+  const operator = sessions.find((session) => tokensMatch(token, session.token));
+  if (!operator) throw new HttpInputError(401, 'UNAUTHORIZED');
+  return operator;
+}
+
+function rejectOperatorInfoMethod(response: ServerResponse): void {
+  response.writeHead(405, { allow: 'GET', 'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+  response.end(JSON.stringify({ error: 'METHOD_NOT_ALLOWED', message: 'Read operator information with GET.' }));
+}
+
+export function createOperationsHttpHandler({ service, operatorToken, operators, intake = [] }: OperationsHttpOptions): RequestListener {
+  const sessions = configureOperatorSessions(operatorToken, operators);
+  const tokens = [...sessions.map(({ token }) => token), ...intake.map(({ token }) => token)];
+  if (intake.some((binding) => !isAccessToken(binding.token) || !isContextValue(binding.routeId)) ||
+      new Set(tokens).size !== tokens.length) {
     throw new Error('Operations operator and route intake tokens must be valid and distinct');
   }
   return async (request, response) => {
@@ -193,9 +231,14 @@ export function createOperationsHttpHandler({ service, operatorToken, intake = [
         return sendJson(response, result.duplicate ? 200 : 201, { id: result.job.id, status: result.job.status, duplicate: result.duplicate });
       }
       if (path !== `${base}/snapshot` && path !== `${base}/action` && path !== `${base}/queue` &&
-          path !== `${base}/evidence` && path !== `${base}/audit`) throw new HttpInputError(404, 'NOT_FOUND');
-      if (!tokensMatch(accessTokenFrom(request), operatorToken)) throw new HttpInputError(401, 'UNAUTHORIZED');
+          path !== `${base}/evidence` && path !== `${base}/audit` && path !== `${base}/operator`) throw new HttpInputError(404, 'NOT_FOUND');
+      const { actor, identity } = accessOperator(request, sessions);
       const query = new URLSearchParams(queryStart === -1 ? '' : target.slice(queryStart + 1));
+      if (path === `${base}/operator`) {
+        if (request.method !== 'GET') return rejectOperatorInfoMethod(response);
+        validateParameters(query, []);
+        return sendJson(response, 200, identity);
+      }
       if (path === `${base}/queue`) {
         if (request.method !== 'GET') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
         return sendJson(response, 200, service.queue(parseQueueQuery(query)));
@@ -218,7 +261,10 @@ export function createOperationsHttpHandler({ service, operatorToken, intake = [
       if (path === `${base}/snapshot` && request.method === 'GET') return sendJson(response, 200, service.snapshot(compact));
       if (path !== `${base}/action` || request.method !== 'POST') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
       const action = parseAction(await readJsonRequest(request, MAX_JOB_BYTES + 8192));
-      return sendJson(response, 200, await service.act(action, 'operator', compact));
+      if (!mayPerformOperationsAction(identity.role, action)) {
+        throw new OperationsError(403, 'OPERATOR_FORBIDDEN', 'Your operator role does not allow this action.');
+      }
+      return sendJson(response, 200, await service.act(action, actor, compact));
     } catch (error) { sendError(response, error); }
   };
 }

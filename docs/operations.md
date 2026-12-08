@@ -50,12 +50,15 @@ Use a private environment file or your deployment's secret store. Supply these s
 | --- | --- |
 | `DALEEL_OPERATIONS_TENANT_ID` | Customer tenant identifier provisioned with the supplier. |
 | `DALEEL_OPERATIONS_TOKEN` | Dedicated URL-safe operator secret of at least 32 characters. Use the same secret on the SvelteKit server. |
+| `DALEEL_OPERATIONS_OPERATORS_FILE` | Alternative to the shared token. Configure distinct named credentials for administrators, reviewers, dispatchers, and observers. |
 | `DALEEL_OPERATIONS_STORAGE_KEY` | Random 32-byte key encoded as 64 hexadecimal characters. Keep the key with your secret backups so queued work can be restored. |
 | `DALEEL_OPERATIONS_STORAGE_KEY_FILE` | Alternative to the inline key. Use a private file containing the same 64-character value and configure just one key source. |
 | `DALEEL_OPERATIONS_SUPPLIER_ORIGINS` | Comma-separated trusted HTTPS origins. Example `https://supplier.example.com`. |
 | `DALEEL_OPERATIONS_DIR` | Optional private state directory. The default is `.daleel-private/operations-testnet`. |
 | `DALEEL_OPERATIONS_INTAKE_FILE` | Optional private file containing an array of `{ "routeId": "support-triage", "token": "..." }`. Give each upstream connector a distinct random token. |
 | `DALEEL_GRPC_HOST`, `DALEEL_GRPC_PORT` | Optional customer-operated TLS gRPC node for the pinned Testnet deployment. |
+
+Use [named Operations operators](operations-operators.md) when the buyer's review and dispatch responsibilities belong to different people. In named mode the console server uses one of the configured named credentials.
 
 ```powershell
 node --env-file=.env scripts/operations.mjs --profile testnet

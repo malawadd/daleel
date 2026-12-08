@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import { lstat, readFile, writeFile } from 'node:fs/promises';
+import { lstat, open, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   ConcordiumTestnetReader, DaleelOperations, listenOperationsHttp, OperationsStore, SqliteGateStore,
 } from '@malawadd/daleel';
+import { parseOperationsOperators } from '../dist/operations/operators.js';
 import { isAccessToken, normalizeSupplierOrigin } from '../dist/protocol.js';
 import { startOperationsFixture } from '../examples/operations/fixture.mjs';
 import { finishOperationsState, lockOperationsState, prepareOperationsState, readOperationsStorageKey } from './operations-state.mjs';
@@ -20,6 +21,37 @@ function portNumber(value, name) {
 function validToken(value, name, minimum = 32) {
   if (!isAccessToken(value) || value.length < minimum) throw new Error(`Set ${name} to a URL-safe random secret of at least ${minimum} characters.`);
   return value;
+}
+
+async function operatorCredentials(env, local) {
+  const path = env.DALEEL_OPERATIONS_OPERATORS_FILE;
+  if (path !== undefined) {
+    if (env.DALEEL_OPERATIONS_TOKEN !== undefined) {
+      throw new Error('Set DALEEL_OPERATIONS_OPERATORS_FILE or DALEEL_OPERATIONS_TOKEN, not both.');
+    }
+    let content;
+    try {
+      const file = await open(path, 'r');
+      try {
+        const metadata = await file.stat();
+        if (!metadata.isFile() || metadata.size > 64 * 1024) throw new Error();
+        content = await file.readFile('utf8');
+        if (Buffer.byteLength(content, 'utf8') > 64 * 1024) throw new Error();
+      } finally {
+        await file.close();
+      }
+    } catch {
+      throw new Error('DALEEL_OPERATIONS_OPERATORS_FILE must point to a readable private JSON file up to 64 KiB.');
+    }
+    let config;
+    try { config = JSON.parse(content); }
+    catch { throw new Error('The named Operations operator file must contain valid JSON.'); }
+    return { operators: parseOperationsOperators(config) };
+  }
+  const operatorToken = local && env.DALEEL_OPERATIONS_TOKEN === undefined
+    ? fixtureOperatorToken : validToken(env.DALEEL_OPERATIONS_TOKEN, 'DALEEL_OPERATIONS_TOKEN', local ? 16 : 32);
+  if (!local && operatorToken === fixtureOperatorToken) throw new Error('Use a dedicated operator secret for Testnet.');
+  return { operatorToken };
 }
 
 async function getFixtureStorageKey(directory) {
@@ -47,11 +79,11 @@ function testnetOrigins(value) {
   return [...new Set(listed.map((origin) => normalizeSupplierOrigin(origin)))];
 }
 
-async function intakeCredentials(path, operatorToken) {
+async function intakeCredentials(path, operatorTokens) {
   if (!path) return [];
   const entries = JSON.parse(await readFile(path, 'utf8'));
   if (!Array.isArray(entries) || entries.length > 100) throw new Error('The intake credential file must contain an array of up to 100 route credentials.');
-  const tokens = new Set([operatorToken]);
+  const tokens = new Set(operatorTokens);
   return entries.map((entry) => {
     if (!entry || !/^[A-Za-z0-9._:-]{1,128}$/.test(entry.routeId ?? '')) throw new Error('Each intake credential requires a route ID.');
     const token = validToken(entry.token, 'each intake token');
@@ -89,9 +121,9 @@ export async function startDaleelOperations({ profile, directory, port, supplier
   supplierPort = portNumber(supplierPort ?? env.DALEEL_OPERATIONS_FIXTURE_SUPPLIER_PORT ?? 0, 'Fixture supplier port');
   const tenantId = env.DALEEL_OPERATIONS_TENANT_ID ?? (local ? 'ops-fixture-customer' : undefined);
   if (!/^[A-Za-z0-9._:-]{1,128}$/.test(tenantId ?? '')) throw new Error('Set DALEEL_OPERATIONS_TENANT_ID to the agreed supplier tenant identifier.');
-  const operatorToken = local && env.DALEEL_OPERATIONS_TOKEN === undefined
-    ? fixtureOperatorToken : validToken(env.DALEEL_OPERATIONS_TOKEN, 'DALEEL_OPERATIONS_TOKEN', local ? 16 : 32);
-  if (!local && operatorToken === fixtureOperatorToken) throw new Error('Use a dedicated operator secret for Testnet.');
+  const operatorAuth = await operatorCredentials(env, local);
+  const operatorTokens = operatorAuth.operators?.map(({ token }) => token) ?? [operatorAuth.operatorToken];
+  const intake = await intakeCredentials(env.DALEEL_OPERATIONS_INTAKE_FILE, operatorTokens);
   const permittedOrigins = local ? undefined : testnetOrigins(env.DALEEL_OPERATIONS_SUPPLIER_ORIGINS);
   const monitorMs = Number(env.DALEEL_OPERATIONS_MONITOR_MS ?? 20_000);
   if (!local && (!Number.isInteger(monitorMs) || monitorMs < 15_000 || monitorMs > 120_000)) {
@@ -148,15 +180,14 @@ export async function startDaleelOperations({ profile, directory, port, supplier
     if (fixture && !(await service.snapshot()).routes.some(({ id }) => id === fixture.offer.policy.routeId)) {
       await service.act({ type: 'connect', ...fixture.offer }, 'fixture-operator');
     }
-    const intake = await intakeCredentials(env.DALEEL_OPERATIONS_INTAKE_FILE, operatorToken);
     if (fixture && !env.DALEEL_OPERATIONS_INTAKE_FILE) {
       intake.push({ token: fixtureIntakeToken, routeId: fixture.offer.policy.routeId });
     }
-    server = await listenOperationsHttp({ service, operatorToken, port, intake });
+    server = await listenOperationsHttp({ service, ...operatorAuth, port, intake });
     if (!fixture) stopMonitor = startMonitor(service, monitorMs);
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('The Operations listener did not bind to a TCP port');
-    return { origin: `http://127.0.0.1:${address.port}`, operatorToken, service, fixture, close };
+    return { origin: `http://127.0.0.1:${address.port}`, operatorToken: operatorAuth.operatorToken, service, fixture, close };
   } catch (error) {
     await close();
     throw error;
