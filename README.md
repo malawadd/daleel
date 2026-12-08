@@ -65,7 +65,7 @@ const result = await gate.dispatch(
 - [Typed intake client](docs/operations-intake-client.md) lets an upstream application queue jobs and check their status using its route credential.
 - [Zendesk intake](docs/zendesk.md) accepts signed Ticket Created events and scoped triggers. [Intercom intake](docs/intercom.md) accepts signed events for a dedicated ticket type.
 - [MCP example](examples/customer-mcp/README.md) puts Daleel inside a customer MCP tool and controls whether a supplier MCP tool executes.
-- [One-route pilot](docs/pilot.md) covers buyer-owned routing, separate operator roles, rollout acceptance, and fallback. [Market research](docs/market-research.md) compares alternative controls and identifies prospects to validate the fit.
+- [One-route pilot](docs/pilot.md) covers buyer-owned routing, separate operator roles, rollout acceptance, and fallback. [Market research](docs/market-research.md) compares alternative controls. [Adoption research](docs/adoption-research.md) maps specific buyer and integrator prospects across regions.
 - [Private team console](docs/operations-oidc.md) maps authenticated identities to distinct Operations roles. [Two-person handover](docs/operations-two-person.md) can require a different operator for release.
 - [Evidence verification](docs/verify-handover.md) checks the signature locally and can corroborate the binding at the recorded Concordium Testnet checkpoints.
 - [Supplier preflight](docs/mainnet-preflight.md) checks a public agent's registry attachment at one finalized Mainnet or Testnet checkpoint without credentials.
