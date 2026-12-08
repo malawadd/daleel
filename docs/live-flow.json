@@ -1,0 +1,287 @@
+{
+  "testnet": {
+    "network": "testnet",
+    "chainId": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+    "transactions": {
+      "outgoingKey": {
+        "transactionHash": "0977f0eec427a1118362bc61f8f9c6ef2682ca4afd4077cacb11b4b232967b53",
+        "blockHash": "46413e47db7c64f5f9683393f579a8887a88d0e61ee8cf39062820f6a9337402"
+      },
+      "successorKey": {
+        "transactionHash": "d8420d1572424a82e8886d4663865d23a998148b359cf896721e72fe06e70939",
+        "blockHash": "5193c7dc8827706fbf694d0d20ccf846a0ee51171ceaab88549f6f2b0533583d"
+      },
+      "register": {
+        "transactionHash": "818278564bf8347f3d6d5a63ab912908b4e8a3870a79482efb496a59d222ab51",
+        "blockHash": "7959f7ed07a3e413f85f639d693b500fd89ac4d30784af9b3e40302c7645fd95"
+      },
+      "transfer": {
+        "transactionHash": "ebe835b3d0382f44027bb467e10405fc5578be1cd8c732b2ad566ab6e5e0b2a6",
+        "blockHash": "205bd1e1c3ce4ddf952014172c017859d5eb6129427483906cd2c0637c79d0da"
+      },
+      "rebind": {
+        "transactionHash": "0699c3b5dc22a47e0bc1021e5a0ffdd4e980f7a6314f59559cc19264513ff212",
+        "blockHash": "117c586906fadbf80a5d60bda58e5e5f945719571bec888440c99e717a2f3d83"
+      }
+    },
+    "operators": {
+      "outgoing": {
+        "owner": "32tf3ReY5zjdtcXXeaqGGwJfzscGpw2oycgoAMkTTS9oeeoY4x",
+        "keyHex": "d694910eccc5ce00bfe8c510cdb8653e732f53b4f2d4f1ed8fa435f6f2bdd84e"
+      },
+      "successor": {
+        "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+        "keyHex": "aadd3c60b46e18ced53921fc6b989db75c8bdc0a9b7cf3d879799440fdba253b"
+      }
+    },
+    "tokenHex": "cf07000000000000",
+    "tokenId": "1999",
+    "before": {
+      "height": "51821843",
+      "hash": "7959f7ed07a3e413f85f639d693b500fd89ac4d30784af9b3e40302c7645fd95",
+      "timeMs": 1796702859033
+    },
+    "transferred": {
+      "height": "51821849",
+      "hash": "205bd1e1c3ce4ddf952014172c017859d5eb6129427483906cd2c0637c79d0da",
+      "timeMs": 1796702871033
+    },
+    "rebound": {
+      "height": "51821854",
+      "hash": "117c586906fadbf80a5d60bda58e5e5f945719571bec888440c99e717a2f3d83",
+      "timeMs": 1796702881033
+    }
+  },
+  "results": [
+    {
+      "mode": "testnet-live",
+      "stage": "before",
+      "tokenId": "1999",
+      "owner": "32tf3ReY5zjdtcXXeaqGGwJfzscGpw2oycgoAMkTTS9oeeoY4x",
+      "keyHex": "d694910eccc5ce00bfe8c510cdb8653e732f53b4f2d4f1ed8fa435f6f2bdd84e",
+      "checkpoints": [
+        {
+          "stage": "before",
+          "title": "Original operator",
+          "blockHash": "7959f7ed07a3e413f85f639d693b500fd89ac4d30784af9b3e40302c7645fd95",
+          "blockHeight": "51821843",
+          "owner": "32tf3ReY5zjdtcXXeaqGGwJfzscGpw2oycgoAMkTTS9oeeoY4x",
+          "keyHex": "d694910eccc5ce00bfe8c510cdb8653e732f53b4f2d4f1ed8fa435f6f2bdd84e",
+          "transactionUrl": "https://ccdexplorer.io/testnet/transaction/818278564bf8347f3d6d5a63ab912908b4e8a3870a79482efb496a59d222ab51"
+        }
+      ],
+      "customers": [
+        {
+          "id": "customer-a",
+          "name": "Customer A",
+          "policy": "Successor preapproved",
+          "result": {
+            "evidenceId": "83d609eb-d5c3-4963-8eb5-0cf02b76b074",
+            "checkpoint": {
+              "height": "51821844",
+              "hash": "4cb78c83d439100a523066b2e8a2b011e82a59848f29a287a0a566ca8d7aa104",
+              "timeMs": 1796702861033
+            },
+            "status": "delivered",
+            "receiptId": "1f292785-bbf3-4fe9-be79-1a8074ad25c7"
+          }
+        },
+        {
+          "id": "customer-b",
+          "name": "Customer B",
+          "policy": "Manual review required",
+          "result": {
+            "evidenceId": "e6508fd7-83e5-4148-95d1-dddbc13431a1",
+            "checkpoint": {
+              "height": "51821844",
+              "hash": "4cb78c83d439100a523066b2e8a2b011e82a59848f29a287a0a566ca8d7aa104",
+              "timeMs": 1796702861033
+            },
+            "status": "delivered",
+            "receiptId": "2effdea1-5f1e-498e-ba94-0b2d26838972"
+          }
+        }
+      ],
+      "supplierReceipts": [
+        {
+          "tenantId": "customer-b",
+          "requestId": "ad56ce0d-615e-4885-ac9d-6d653dc2da70",
+          "receiptId": "2effdea1-5f1e-498e-ba94-0b2d26838972"
+        },
+        {
+          "tenantId": "customer-a",
+          "requestId": "ad56ce0d-615e-4885-ac9d-6d653dc2da70",
+          "receiptId": "1f292785-bbf3-4fe9-be79-1a8074ad25c7"
+        }
+      ],
+      "jobsLoaded": {
+        "customer-a": 1,
+        "customer-b": 1
+      }
+    },
+    {
+      "mode": "testnet-live",
+      "stage": "transferred",
+      "tokenId": "1999",
+      "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+      "keyHex": null,
+      "checkpoints": [
+        {
+          "stage": "before",
+          "title": "Original operator",
+          "blockHash": "7959f7ed07a3e413f85f639d693b500fd89ac4d30784af9b3e40302c7645fd95",
+          "blockHeight": "51821843",
+          "owner": "32tf3ReY5zjdtcXXeaqGGwJfzscGpw2oycgoAMkTTS9oeeoY4x",
+          "keyHex": "d694910eccc5ce00bfe8c510cdb8653e732f53b4f2d4f1ed8fa435f6f2bdd84e",
+          "transactionUrl": "https://ccdexplorer.io/testnet/transaction/818278564bf8347f3d6d5a63ab912908b4e8a3870a79482efb496a59d222ab51"
+        },
+        {
+          "stage": "transferred",
+          "title": "Transfer finalized",
+          "blockHash": "205bd1e1c3ce4ddf952014172c017859d5eb6129427483906cd2c0637c79d0da",
+          "blockHeight": "51821849",
+          "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+          "keyHex": null,
+          "transactionUrl": "https://ccdexplorer.io/testnet/transaction/ebe835b3d0382f44027bb467e10405fc5578be1cd8c732b2ad566ab6e5e0b2a6"
+        }
+      ],
+      "customers": [
+        {
+          "id": "customer-a",
+          "name": "Customer A",
+          "policy": "Successor preapproved",
+          "result": {
+            "evidenceId": "5f6f937c-e934-472c-9b8c-7850fdea1d25",
+            "checkpoint": {
+              "height": "51821849",
+              "hash": "205bd1e1c3ce4ddf952014172c017859d5eb6129427483906cd2c0637c79d0da",
+              "timeMs": 1796702871033
+            },
+            "status": "held",
+            "reason": "REBIND_REQUIRED"
+          }
+        },
+        {
+          "id": "customer-b",
+          "name": "Customer B",
+          "policy": "Manual review required",
+          "result": {
+            "evidenceId": "958b2b3b-345c-44e2-a30a-ad9a102e93c2",
+            "checkpoint": {
+              "height": "51821849",
+              "hash": "205bd1e1c3ce4ddf952014172c017859d5eb6129427483906cd2c0637c79d0da",
+              "timeMs": 1796702871033
+            },
+            "status": "held",
+            "reason": "OWNER_CHANGED"
+          }
+        }
+      ],
+      "supplierReceipts": [
+        {
+          "tenantId": "customer-b",
+          "requestId": "ad56ce0d-615e-4885-ac9d-6d653dc2da70",
+          "receiptId": "2effdea1-5f1e-498e-ba94-0b2d26838972"
+        },
+        {
+          "tenantId": "customer-a",
+          "requestId": "ad56ce0d-615e-4885-ac9d-6d653dc2da70",
+          "receiptId": "1f292785-bbf3-4fe9-be79-1a8074ad25c7"
+        }
+      ],
+      "jobsLoaded": {
+        "customer-a": 1,
+        "customer-b": 1
+      }
+    },
+    {
+      "mode": "testnet-live",
+      "stage": "rebound",
+      "tokenId": "1999",
+      "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+      "keyHex": "aadd3c60b46e18ced53921fc6b989db75c8bdc0a9b7cf3d879799440fdba253b",
+      "checkpoints": [
+        {
+          "stage": "before",
+          "title": "Original operator",
+          "blockHash": "7959f7ed07a3e413f85f639d693b500fd89ac4d30784af9b3e40302c7645fd95",
+          "blockHeight": "51821843",
+          "owner": "32tf3ReY5zjdtcXXeaqGGwJfzscGpw2oycgoAMkTTS9oeeoY4x",
+          "keyHex": "d694910eccc5ce00bfe8c510cdb8653e732f53b4f2d4f1ed8fa435f6f2bdd84e",
+          "transactionUrl": "https://ccdexplorer.io/testnet/transaction/818278564bf8347f3d6d5a63ab912908b4e8a3870a79482efb496a59d222ab51"
+        },
+        {
+          "stage": "transferred",
+          "title": "Transfer finalized",
+          "blockHash": "205bd1e1c3ce4ddf952014172c017859d5eb6129427483906cd2c0637c79d0da",
+          "blockHeight": "51821849",
+          "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+          "keyHex": null,
+          "transactionUrl": "https://ccdexplorer.io/testnet/transaction/ebe835b3d0382f44027bb467e10405fc5578be1cd8c732b2ad566ab6e5e0b2a6"
+        },
+        {
+          "stage": "rebound",
+          "title": "Successor key attached",
+          "blockHash": "117c586906fadbf80a5d60bda58e5e5f945719571bec888440c99e717a2f3d83",
+          "blockHeight": "51821854",
+          "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+          "keyHex": "aadd3c60b46e18ced53921fc6b989db75c8bdc0a9b7cf3d879799440fdba253b",
+          "transactionUrl": "https://ccdexplorer.io/testnet/transaction/0699c3b5dc22a47e0bc1021e5a0ffdd4e980f7a6314f59559cc19264513ff212"
+        }
+      ],
+      "customers": [
+        {
+          "id": "customer-a",
+          "name": "Customer A",
+          "policy": "Successor preapproved",
+          "result": {
+            "evidenceId": "0aca9ce1-5e82-4101-ac71-ce2e98425df9",
+            "checkpoint": {
+              "height": "51821855",
+              "hash": "907e5367027bf50dfaae098a0e24392864f3811561717dba3c4bb693fc1bbecd",
+              "timeMs": 1796702883033
+            },
+            "status": "delivered",
+            "receiptId": "d5099d88-1b0b-4b73-98a1-c79eb729894e"
+          }
+        },
+        {
+          "id": "customer-b",
+          "name": "Customer B",
+          "policy": "Manual review required",
+          "result": {
+            "evidenceId": "355d0ded-f4e5-4b83-b8c6-793fac6b7563",
+            "checkpoint": {
+              "height": "51821854",
+              "hash": "117c586906fadbf80a5d60bda58e5e5f945719571bec888440c99e717a2f3d83",
+              "timeMs": 1796702881033
+            },
+            "status": "held",
+            "reason": "OWNER_CHANGED"
+          }
+        }
+      ],
+      "supplierReceipts": [
+        {
+          "tenantId": "customer-b",
+          "requestId": "ad56ce0d-615e-4885-ac9d-6d653dc2da70",
+          "receiptId": "2effdea1-5f1e-498e-ba94-0b2d26838972"
+        },
+        {
+          "tenantId": "customer-a",
+          "requestId": "ad56ce0d-615e-4885-ac9d-6d653dc2da70",
+          "receiptId": "1f292785-bbf3-4fe9-be79-1a8074ad25c7"
+        },
+        {
+          "tenantId": "customer-a",
+          "requestId": "66ffceb4-2d7b-48d1-9cc4-74f94a37a99b",
+          "receiptId": "d5099d88-1b0b-4b73-98a1-c79eb729894e"
+        }
+      ],
+      "jobsLoaded": {
+        "customer-a": 2,
+        "customer-b": 1
+      }
+    }
+  ]
+}

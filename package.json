@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Customer-owned authorization for third-party agent handovers",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/malawadd/daleel.git"
@@ -17,11 +17,18 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test test/*.test.mjs",
+    "test:pack": "node scripts/check-package.mjs",
+    "demo": "node scripts/demo.mjs",
+    "testnet:read": "node scripts/testnet-smoke.mjs",
+    "testnet:full": "node scripts/testnet-full-flow.mjs",
     "prepack": "npm run build"
   },
   "dependencies": {
     "@concordium/web-sdk": "12.1.0",
     "jose": "^6.1.3"
+  },
+  "overrides": {
+    "@concordium/web-sdk": { "uuid": "11.1.1" }
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
