@@ -69,9 +69,7 @@ function makeHandler({ operationsUrl, intakeToken, signingSecret, projectId, fet
 
       let status: number | undefined;
       try {
-        const accepted = await postWebhookIntake(intake, intakeToken, JSON.stringify(job), AbortSignal.timeout(2_500), fetch);
-        status = accepted.status;
-        void accepted.body?.cancel().catch(() => {});
+        status = await postWebhookIntake(intake, intakeToken, JSON.stringify(job), AbortSignal.timeout(2_500), fetch);
       } catch {
         // A timed-out acknowledgement may follow a durable write. Jira can retry the same signed issue ID.
       }

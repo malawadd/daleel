@@ -79,6 +79,12 @@ The serial baseline varied with disk activity. These local numbers cover authent
 
 A separate pipelined loopback check sent 128 requests to one route while a second route made a new request and a duplicate. The busy route exceeded its 32-request share. The second route received a `201` and a `200` for the same job. Reopening SQLite preserved that job and its original ID. If all routes together fill the deployment limit, callers can retry after a capacity slot becomes free.
 
+### Loopback connection reuse
+
+The SDK and signed connector forwarding use a bounded, proxy-free HTTP pool for short loopback calls. The workspace change wait uses its own socket. Each request carries its own route bearer. A reset still returns an error to the caller so an uncertain acknowledgement can be resolved by source request ID.
+
+Two order-reversed SDK comparisons made 240 measured serial status reads, 30 bursts of eight writes, and 15 read warmups against the same in-memory Operations listener on Windows and Node 24.23.0. Each pass started with no open sockets. The number of new TCP connections dropped from 495 to 8 per pass. Median status reads went from 2.83 to 1.22 ms and from 2.08 to 1.01 ms. Median write acknowledgement went from 20.22 to 14.35 ms and from 18.38 to 12.27 ms. Write p95 rose from 34.5 to 38.9 ms and from 29.72 to 40.96 ms in this repeat. Disk-backed durability and network latency need separate measurement. [Node HTTP agent behavior](https://nodejs.org/download/release/latest-v24.x/docs/api/http.html#class-httpagent)
+
 ### Background queue holds
 
 Operations saves the observed custody stop or local pause before converting existing jobs. The pause action acknowledges after its first bounded write. The service writes up to 64 jobs at a time, yields to incoming requests between transactions, and stops the old work when a new review or route version takes over. Each transaction stores its job state, queue counts, and encrypted audit entries together. During this transition, some existing rows can still appear queued under a route that has already stopped releases. New intake on that route writes its own held job and audits atomically. On restart, the service uses the saved hold condition to pick up remaining rows.

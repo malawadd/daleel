@@ -4,12 +4,31 @@ import { requestOperationsLoopback } from '../operations/loopback-http.js';
 import { isAccessToken } from '../protocol.js';
 
 const maxOverflowDiscardBytes = 64 * 1024;
+const maxAcknowledgementBytes = 4096;
 
-export function postWebhookIntake(url: URL, intakeToken: string, body: string, signal: AbortSignal, fetch?: typeof globalThis.fetch): Promise<Response> {
+async function drainAcknowledgement(response: Response): Promise<void> {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  try {
+    let length = 0;
+    while (length <= maxAcknowledgementBytes) {
+      const chunk = await reader.read();
+      if (chunk.done) return;
+      length += chunk.value.byteLength;
+    }
+    await reader.cancel();
+  } finally { reader.releaseLock(); }
+}
+
+export async function postWebhookIntake(url: URL, intakeToken: string, body: string, signal: AbortSignal, fetch?: typeof globalThis.fetch): Promise<number> {
   const init = {
     method: 'POST', headers: { authorization: `Bearer ${intakeToken}`, 'content-type': 'application/json' }, body, signal,
   } as const;
-  return fetch ? fetch(url, { ...init, redirect: 'error' }) : requestOperationsLoopback(url, init);
+  const response = fetch ? await fetch(url, { ...init, redirect: 'error' })
+    : await requestOperationsLoopback(url, { ...init, reuseConnection: true });
+  if (fetch) void response.body?.cancel().catch(() => {});
+  else void drainAcknowledgement(response).catch(() => {});
+  return response.status;
 }
 
 export function intakeEndpoint(operationsUrl: string, intakeToken: string): URL {

@@ -81,9 +81,7 @@ function makeHandler({
       let status: number | undefined;
       try {
         const signal = AbortSignal.any([deadline, AbortSignal.timeout(2_500)]);
-        const accepted = await postWebhookIntake(intake, intakeToken, JSON.stringify(job), signal, fetch);
-        status = accepted.status;
-        void accepted.body?.cancel().catch(() => {});
+        status = await postWebhookIntake(intake, intakeToken, JSON.stringify(job), signal, fetch);
       } catch { /* A transient local outage requests an Intercom retry. */ }
       if (status === 201 || status === 200) {
         return sendJson(response, status === 201 ? 202 : 200, { accepted: true, duplicate: status === 200 });

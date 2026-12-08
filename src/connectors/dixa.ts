@@ -96,9 +96,7 @@ function makeHandler({
       let status: number | undefined;
       try {
         const signal = AbortSignal.any([deadline, AbortSignal.timeout(2_500)]);
-        const accepted = await postWebhookIntake(intake, intakeToken, JSON.stringify(job), signal, fetch);
-        status = accepted.status;
-        void accepted.body?.cancel().catch(() => {});
+        status = await postWebhookIntake(intake, intakeToken, JSON.stringify(job), signal, fetch);
       } catch { /* Return 503 so Dixa can redeliver after a transient outage. */ }
       if (status === 201 || status === 200) return sendJson(response, 200, { accepted: true, duplicate: status === 200 });
       if (status === 409) throw new HttpInputError(422, 'EVENT_CONFLICT');

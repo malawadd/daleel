@@ -1,4 +1,4 @@
-import { request } from 'node:http';
+import { Agent, request } from 'node:http';
 import type { LookupFunction } from 'node:net';
 import { Readable } from 'node:stream';
 
@@ -7,7 +7,11 @@ interface LoopbackRequest {
   headers: Record<string, string>;
   body?: string;
   signal: AbortSignal;
+  reuseConnection?: boolean;
 }
+
+// An explicit, proxy-free pool for short intake calls. Long workspace reads use separate sockets.
+const intakeAgent = new Agent({ keepAlive: true, maxSockets: 16, maxTotalSockets: 64, maxFreeSockets: 8, proxyEnv: {} });
 
 const lookupLocalhost: LookupFunction = (_hostname, { all, family }, callback) => {
   if (all) {
@@ -19,14 +23,14 @@ const lookupLocalhost: LookupFunction = (_hostname, { all, family }, callback) =
 };
 
 /** Send trusted local Operations traffic over a direct socket, regardless of process proxy settings. */
-export function requestOperationsLoopback(url: URL, { method, headers, body, signal }: LoopbackRequest): Promise<Response> {
+export function requestOperationsLoopback(url: URL, { method, headers, body, signal, reuseConnection = false }: LoopbackRequest): Promise<Response> {
   const localhost = url.hostname === 'localhost';
   if (url.protocol !== 'http:' || (!localhost && url.hostname !== '127.0.0.1' && url.hostname !== '[::1]')) {
     throw new Error('Operations HTTP requires a loopback address.');
   }
   return new Promise((resolve, reject) => {
     const outgoing = request(url, {
-      method, agent: false, signal,
+      method, agent: reuseConnection && !localhost ? intakeAgent : false, signal,
       // Let the socket choose a reachable family before sending any HTTP bytes.
       ...(localhost && { lookup: lookupLocalhost, autoSelectFamily: true }),
       headers: body === undefined ? headers : { ...headers, 'content-length': Buffer.byteLength(body) },

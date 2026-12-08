@@ -213,7 +213,7 @@ export function createOperationsIntakeClient({
         },
         body, signal: active,
       } as const;
-      const response = url.protocol === 'http:' ? await requestOperationsLoopback(url, init)
+      const response = url.protocol === 'http:' ? await requestOperationsLoopback(url, { ...init, reuseConnection: true })
         : await fetch(url, { ...init, redirect: 'manual', cache: 'no-store' });
       if (response.status >= 300 && response.status < 400) {
         discardBody(response);

@@ -71,9 +71,7 @@ function makeHandler({
 
       let status: number | undefined;
       try {
-        const accepted = await postWebhookIntake(intake, intakeToken, JSON.stringify(job), AbortSignal.timeout(2_500), fetch);
-        status = accepted.status;
-        void accepted.body?.cancel().catch(() => {});
+        status = await postWebhookIntake(intake, intakeToken, JSON.stringify(job), AbortSignal.timeout(2_500), fetch);
       } catch {
         // The Flow fault path can retain the source Case ID for reconciliation.
       }
