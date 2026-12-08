@@ -11,10 +11,12 @@
 	type View = 'queue' | 'routes' | 'activity';
 	type Filter = 'all' | JobStatus;
 	type QueueView = OpsQueuePage & { routeId: string; filter: Filter; expanded: boolean };
+	type SelectedJob = Pick<OpsJob, 'id' | 'subject' | 'requestId'>;
+	type ReleaseItem = SelectedJob & { outsideView: boolean };
 	type DialogView =
 		| { kind: 'connect' }
 		| { kind: 'enqueue' | 'pause' | 'approve'; route: OpsRoute }
-		| { kind: 'release'; route: OpsRoute; jobIds: string[] }
+		| { kind: 'release'; route: OpsRoute; jobs: ReleaseItem[] }
 		| { kind: 'job' | 'close'; job: OpsJob };
 
 	let { data }: PageProps = $props();
@@ -23,7 +25,7 @@
 	let routeId = $state('');
 	let filter = $state<Filter>('all');
 	let search = $state('');
-	let selected = $state<string[]>([]);
+	let selected = $state<SelectedJob[]>([]);
 	let busy = $state<OpsAction['type'] | 'refresh' | null>(null);
 	let error = $state('');
 	let notice = $state('');
@@ -36,6 +38,10 @@
 	let liveRefreshFailed = $state(false);
 	let modal = $state<DialogView | null>(null);
 	let dialog = $state<HTMLDialogElement>();
+	let dialogHeading = $state<HTMLHeadingElement>();
+	let queueHeading = $state<HTMLHeadingElement>();
+	let selectionSummary = $state<HTMLElement>();
+	let releaseTrigger: HTMLElement | null = null;
 	let modalError = $state('');
 	let formName = $state('');
 	let formPolicy = $state('');
@@ -87,8 +93,11 @@
 		return !match || `${job.subject} ${job.requestId} ${job.resolution?.receiptId ??
 			(job.result?.status === 'delivered' ? job.result.receiptId : '')}`.toLowerCase().includes(match);
 	}));
-	const latestJobs = $derived(visibleJobs.filter(eligible));
-	const selectedVisible = $derived(latestJobs.filter((job) => selected.includes(job.id)).length);
+	const visibleIds = $derived(new Set(visibleJobs.map((job) => job.id)));
+	const selectedIds = $derived(new Set(selected.map((job) => job.id)));
+	const outsideViewCount = $derived(selected.filter((job) => !visibleIds.has(job.id)).length);
+	const visibleCandidates = $derived(visibleJobs.filter((job) => eligible(job) && !selectedIds.has(job.id)));
+	const bulkCandidates = $derived(visibleCandidates.slice(0, batchLimit - selected.length));
 	const summaryCount = $derived(search.trim() ? routeJobs.length : matchingTotal ?? routeJobs.length);
 	const modalJob = $derived(modal?.kind === 'job' || modal?.kind === 'close' ? modal.job : undefined);
 	const selectedModalJob = $derived(modalJob && (routeJobs.find((job) => job.id === modalJob.id) ?? modalJob));
@@ -106,13 +115,26 @@
 		search = '';
 		evidenceError = '';
 	}
-	function toggleJob(id: string, checked: boolean) {
-		if (checked && !selected.includes(id) && selected.length < batchLimit) selected = [...selected, id];
-		else if (!checked) selected = selected.filter((entry) => entry !== id);
+	function identifyJob({ id, subject, requestId }: OpsJob): SelectedJob {
+		return { id, subject, requestId };
 	}
-	function toggleVisible(checked: boolean) {
-		if (checked) selected = [...new Set([...selected, ...latestJobs.map((entry) => entry.id)])].slice(0, batchLimit);
-		else selected = selected.filter((entry) => !latestJobs.some((job) => job.id === entry));
+	function toggleJob(job: OpsJob, checked: boolean) {
+		if (checked && eligible(job) && !selectedIds.has(job.id) && selected.length < batchLimit) selected = [...selected, identifyJob(job)];
+		else if (!checked) selected = selected.filter((entry) => entry.id !== job.id);
+	}
+	async function addVisibleJobs() {
+		selected = [...selected, ...bulkCandidates.map(identifyJob)];
+		await tick();
+		if (!bulkCandidates.length) selectionSummary?.focus({ preventScroll: true });
+	}
+	async function clearSelection() {
+		selected = [];
+		await tick();
+		(selectionSummary ?? queueHeading)?.focus({ preventScroll: true });
+	}
+	function reviewRelease(item: OpsRoute, trigger: HTMLElement) {
+		releaseTrigger = trigger;
+		void openModal({ kind: 'release', route: item, jobs: selected.map((job) => ({ ...job, outsideView: !visibleIds.has(job.id) })) });
 	}
 
 	function replaceSnapshot(value: OpsSnapshot) {
@@ -148,7 +170,7 @@
 			latestCounts = { routeId: id, counts: page.counts };
 			queueError = '';
 			const noLongerEligible = new Set(page.jobs.filter((job) => !eligible(job)).map((job) => job.id));
-			if (noLongerEligible.size) selected = selected.filter((jobId) => !noLongerEligible.has(jobId));
+			if (noLongerEligible.size) selected = selected.filter((job) => !noLongerEligible.has(job.id));
 			if (quiet && previous?.expanded) {
 				const refreshed = new Map(page.jobs.map((job) => [job.id, job]));
 				queueOverride = { ...previous, jobs: previous.jobs.map((job) => refreshed.get(job.id) ?? job) };
@@ -243,13 +265,24 @@
 		modal = kind;
 		await tick();
 		dialog?.showModal();
+		if (kind.kind === 'release') {
+			dialogHeading?.focus({ preventScroll: true });
+			dialog?.scrollTo({ top: 0 });
+		}
 	}
 
-	function clearModal() {
+	async function clearModal() {
+		const trigger = modal?.kind === 'release' ? releaseTrigger : null;
+		releaseTrigger = null;
 		modal = null;
 		formSecret = '';
 		formPolicy = '';
 		formPayload = '';
+		if (trigger) {
+			await tick();
+			if (trigger.isConnected && !trigger.matches(':disabled')) trigger.focus({ preventScroll: true });
+			else queueHeading?.focus({ preventScroll: true });
+		}
 	}
 
 	async function confirmCloseJob(job: OpsJob) {
@@ -290,8 +323,8 @@
 				replaceSnapshot(payload.snapshot);
 				notice = payload.message;
 				if (action.type === 'connect') chooseRoute(action.policy.routeId);
-				if (action.type === 'release') selected = selected.filter((id) => !action.jobIds.includes(id));
-				if (action.type === 'resolve') selected = selected.filter((id) => id !== action.jobId);
+				if (action.type === 'release') selected = selected.filter((job) => !action.jobIds.includes(job.id));
+				if (action.type === 'resolve') selected = selected.filter((job) => job.id !== action.jobId);
 			} else {
 				throw new Error('Daleel returned an invalid response.');
 			}
@@ -342,7 +375,7 @@
 					action = { type: 'pause', routeId: modal.route.id, paused: !modal.route.paused, note: formNote.trim() };
 					break;
 				case 'release':
-					action = { type: 'release', routeId: modal.route.id, jobIds: modal.jobIds };
+					action = { type: 'release', routeId: modal.route.id, jobIds: modal.jobs.map((job) => job.id) };
 					break;
 				case 'close':
 					if (!selectedModalJob || !eligible(selectedModalJob) || !formConfirm || !formNote.trim()) {
@@ -468,8 +501,8 @@
 					<div class="ops-grid">
 						<section class="ops-panel" aria-labelledby="queued-title" aria-busy={queueBusy}>
 							<div class="ops-panel-head">
-								<div><h2 id="queued-title">Jobs on {route.name}</h2><p>{route.policy.action} · Agent {route.policy.tokenId}</p></div>
-								<button class="ops-button" class:primary={selected.length > 0 && !route.paused} type="button" disabled={busy !== null || queueBusy || selected.length === 0 || route.paused} onclick={() => openModal({ kind: 'release', route, jobIds: selected.slice() })}>
+								<div><h2 id="queued-title" bind:this={queueHeading} tabindex="-1">Jobs on {route.name}</h2><p>{route.policy.action} · Agent {route.policy.tokenId}</p></div>
+								<button class="ops-button" class:primary={selected.length > 0 && !route.paused} type="button" disabled={busy !== null || queueBusy || selected.length === 0 || route.paused} onclick={(event) => reviewRelease(route, event.currentTarget)}>
 									Release selected{selected.length > 0 ? ` (${selected.length})` : ''} <Icon name="arrow" size={14} />
 								</button>
 							</div>
@@ -482,18 +515,33 @@
 								</div>
 								<label class="ops-search"><Icon name="search" size={14} /><input type="search" aria-label="Search loaded jobs" placeholder="Search loaded jobs" bind:value={search} /></label>
 							</div>
+							{#if visibleCandidates.length || selected.length}
+								<div class="ops-selection-bar" role="group" aria-label="Release selection">
+									<p class="ops-count" bind:this={selectionSummary} tabindex="-1" aria-live="polite">
+										{selected.length} of {batchLimit} selected on this route{outsideViewCount ? ` · ${outsideViewCount} outside this view` : ''}
+									</p>
+									<div class="ops-inline">
+										{#if bulkCandidates.length}
+											<button class="ops-button tiny" type="button" disabled={queueBusy || busy !== null} onclick={addVisibleJobs}>
+												Select {bulkCandidates.length < visibleCandidates.length ? 'first ' : ''}{bulkCandidates.length} visible {bulkCandidates.length === 1 ? 'job' : 'jobs'}
+											</button>
+										{/if}
+										{#if selected.length}<button class="ops-button tiny" type="button" disabled={busy !== null} onclick={clearSelection}>Clear selection</button>{/if}
+									</div>
+								</div>
+							{/if}
 							{#if visibleJobs.length}
 								<div class="ops-scroll">
 									<table class="ops-table" aria-label="Delivery queue">
 											<thead><tr>
-												<th scope="col"><input type="checkbox" aria-label="Select visible releasable jobs" disabled={!latestJobs.length || busy !== null} checked={latestJobs.length > 0 && selectedVisible === latestJobs.length} indeterminate={selectedVisible > 0 && selectedVisible < latestJobs.length} onchange={(event) => toggleVisible(event.currentTarget.checked)} /></th>
+												<th scope="col" aria-label="Selection"></th>
 											<th scope="col">Job</th><th scope="col">Status</th><th scope="col" class="ops-optional-col">Updated</th><th scope="col" class="ops-optional-col">Receipt</th>
 										</tr></thead>
 										<tbody>
 											{#each visibleJobs as job (job.id)}
 												{@const receipt = rowReceipt(job)}
-												<tr data-selected={selected.includes(job.id)}>
-													<td><input type="checkbox" aria-label={'Select ' + job.subject} disabled={!eligible(job) || busy !== null || (selected.length >= batchLimit && !selected.includes(job.id))} checked={selected.includes(job.id)} onchange={(event) => toggleJob(job.id, event.currentTarget.checked)} /></td>
+												<tr data-selected={selectedIds.has(job.id)}>
+													<td><input type="checkbox" aria-label={`Select ${job.subject}, request ID ${job.requestId}`} disabled={!eligible(job) || busy !== null || queueBusy || (selected.length >= batchLimit && !selectedIds.has(job.id))} checked={selectedIds.has(job.id)} onchange={(event) => toggleJob(job, event.currentTarget.checked)} /></td>
 													<td><button class="ops-job-title" type="button" onclick={() => openModal({ kind: 'job', job })}>{job.subject}</button><span class="ops-job-sub">{job.requestId}</span></td>
 													<td><span class="ops-chip {job.status}"><i aria-hidden="true"></i>{jobLabels[job.status]}</span></td>
 													<td class="ops-optional-col"><time class="ops-time" datetime={new Date(job.updatedAt).toISOString()}>{timeText(job.updatedAt)}</time></td>
@@ -515,7 +563,6 @@
 							<div class="ops-panel-foot">
 								<div class="ops-queue-summary" aria-live="polite">
 									{#if queue}<span class="ops-count">{visibleJobs.length} of {summaryCount}{search.trim() ? ' loaded' : ''} {summaryCount === 1 ? 'job' : 'jobs'}</span>{/if}
-									{#if selected.length}<span class="ops-count">{selected.length} selected{selected.length > selectedVisible ? ` · ${selected.length - selectedVisible} outside this view` : ''}</span>{/if}
 								</div>
 								{#if queueError}<button class="ops-button tiny" type="button" onclick={() => loadJobs(route.id, filter)}>Refresh jobs <Icon name="refresh" size={13} /></button>
 								{:else if queue?.nextCursor}<button class="ops-button tiny" type="button" disabled={queueBusy || busy !== null} onclick={() => loadJobs(route.id, filter, queue?.nextCursor ?? undefined)}>{queueBusy ? 'Loading…' : 'Load more'} <Icon name="chevron" size={13} /></button>{/if}
@@ -628,7 +675,7 @@
 			<form onsubmit={submitModal}>
 				<header class="ops-dialog-head">
 					<div>
-						<h2 id="ops-dialog-heading">{modal.kind === 'connect' ? 'Connect supplier' : modal.kind === 'enqueue' ? 'Queue job' : modal.kind === 'approve' ? 'Review handover' : modal.kind === 'release' ? 'Release selected jobs' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close without sending' : 'Job details'}</h2>
+					<h2 id="ops-dialog-heading" bind:this={dialogHeading} tabindex="-1">{modal.kind === 'connect' ? 'Connect supplier' : modal.kind === 'enqueue' ? 'Queue job' : modal.kind === 'approve' ? 'Review handover' : modal.kind === 'release' ? 'Release selected jobs' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close without sending' : 'Job details'}</h2>
 						{#if modal.kind === 'connect'}<p>Use the connection policy and token shared by the supplier.</p>
 						{:else if modal.kind === 'enqueue'}<p>Queue a job for {modal.route.name}. The body is encrypted in local storage.</p>
 						{:else if modal.kind === 'close'}<p>Daleel removes the stored job body and records the closure reason in the customer audit trail.</p>
@@ -666,8 +713,16 @@
 						<div class="ops-item"><dl>
 							<div class="ops-kv"><dt>Supplier</dt><dd>{modal.route.name}</dd></div>
 							<div class="ops-kv"><dt>Supplier origin</dt><dd><code>{modal.route.policy.origin}</code></dd></div>
-							<div class="ops-kv"><dt>Selected jobs</dt><dd>{modal.jobIds.length}</dd></div>
+							<div class="ops-kv"><dt>Selected jobs</dt><dd>{modal.jobs.length}</dd></div>
 						</dl></div>
+						<ol class="ops-release-list" aria-label="Jobs in this release">
+							{#each modal.jobs as job (job.id)}
+								<li>
+									<div><strong>{job.subject}</strong><span>Request ID <code>{job.requestId}</code></span></div>
+									{#if job.outsideView}<span class="ops-release-outside">Outside this view</span>{/if}
+								</li>
+							{/each}
+						</ol>
 					{:else if modal.kind === 'close' && selectedModalJob}
 						<div class="ops-item"><dl>
 							<div class="ops-kv"><dt>Job</dt><dd>{selectedModalJob.subject}</dd></div>
@@ -703,7 +758,7 @@
 						<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => confirmCloseJob(selectedModalJob)}>Close without sending</button>
 					{:else if modal.kind !== 'job' || selectedModalJob?.status === 'uncertain'}
 						<button class="ops-button" class:primary={modal.kind !== 'close'} class:o-warning={modal.kind === 'close'} type="submit" disabled={busy !== null || ((modal.kind === 'approve' || modal.kind === 'job' || modal.kind === 'close') && !formConfirm) || (modal.kind === 'close' && !formNote.trim())}>
-							{busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? `Release ${modal.jobIds.length} ${modal.jobIds.length === 1 ? 'job' : 'jobs'}` : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close job' : 'Record resolution'}
+							{busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? `Release ${modal.jobs.length} ${modal.jobs.length === 1 ? 'job' : 'jobs'}` : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close job' : 'Record resolution'}
 						</button>
 					{/if}
 				</footer>
