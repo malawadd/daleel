@@ -533,18 +533,21 @@ export class DaleelOperations {
     const review = await this.observe(route, actor);
     if (review.status === 'held') return 'The route needs an authority review. The selected jobs stay on hold.';
     const gate = this.gate(route, this.transport(route), true);
+    const canaryAttempt = canaryPending && { canaryApprovalEventId: canaryPending.approvalEventId };
+    const fence = { routeId: route.id, version: route.version, reviewId: review.id, ...canaryAttempt };
     const outcomes: DispatchResult[] = [];
+    let routeChanged = false;
     for (let from = 0; from < jobs.length; from += 3) {
       const batch = jobs.slice(from, from + 3).map(async (job) => {
-        if (!job) return;
-        const claim = canaryPending ? store.claimCanary(route.id, route.version, canaryPending.approvalEventId, job.id, actor)
-          : store.claim(job.id, actor);
-        if (!claim) {
+        if (!job || routeChanged) return;
+        const claim = store.claimForRelease(job.id, actor, fence);
+        if (claim.status !== 'claimed') {
           if (canaryPending) throw new OperationsError(409, 'CANARY_CLAIM_UNAVAILABLE', 'The route or canary changed. Refresh the current selection.');
+          if (claim.status === 'route_changed') routeChanged = true;
           return;
         }
         const result = await gate.dispatch({ routeId: route.id, action: route.policy.action, requestId: job.requestId },
-          () => store.loadClaimPayload(job.id, claim.claimId), canaryPending && { canaryApprovalEventId: canaryPending.approvalEventId });
+          () => store.loadClaimPayload(job.id, claim.claimId), canaryAttempt);
         store.settle(job.id, claim.claimId, result, actor);
         outcomes.push(result);
       });
@@ -554,15 +557,18 @@ export class DaleelOperations {
         await Promise.allSettled(batch);
         throw error;
       }
+      if (routeChanged) break;
     }
-    if (outcomes.length === 0) return 'Those jobs already have a final state or are being dispatched.';
+    const refresh = 'The route or its authority review changed. Refresh before releasing remaining work.';
+    if (outcomes.length === 0) return routeChanged ? refresh : 'Those jobs already have a final state or are being dispatched.';
     const delivered = outcomes.filter((result) => result.status === 'delivered').length;
     const uncertain = outcomes.filter((result) => result.status === 'uncertain').length;
-    return [
+    const summary = [
       delivered ? `${delivered} delivered` : '',
       outcomes.length - delivered - uncertain ? `${outcomes.length - delivered - uncertain} held or denied` : '',
       uncertain ? `${uncertain} need reconciliation` : '',
     ].filter(Boolean).join(' · ');
+    return routeChanged ? `${summary}. ${refresh}` : summary;
   }
 
   private async reconcile(input: Extract<OpsAction, { type: 'reconcile' }>, actor: string): Promise<string> {

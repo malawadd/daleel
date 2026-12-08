@@ -182,6 +182,16 @@ interface CanarySelection {
   job?: { id: string; requestId: string; status: JobStatus; hasManualResolution: boolean };
 }
 
+interface ReleaseClaimFence {
+  routeId: string;
+  version: number;
+  reviewId: string;
+  canaryApprovalEventId?: number;
+}
+
+interface JobClaim { id: string; claimId: string }
+type ReleaseClaim = (JobClaim & { status: 'claimed' }) | { status: 'route_changed' } | { status: 'unavailable' };
+
 const routeColumns = 'id, name, policy, review, paused, version, created_at, lifecycle, intake_contract, pending_endpoint';
 const jobColumns = 'id, route_id, request_id, subject, status, created_at, updated_at, attempts, evidence, resolution';
 
@@ -733,44 +743,61 @@ export class OperationsStore {
     };
   }
 
-  private claimJob(id: string, actor: string): { id: string; claimId: string } | undefined {
+  private claimJob(id: string, actor: string, routeId?: string): JobClaim | undefined {
     const claimId = randomUUID();
     const timestamp = this.now();
     const row = this.database.prepare(`
       UPDATE ops_jobs SET status = 'dispatching', attempts = attempts + 1, updated_at = ?, claim_id = ?, claim_expires_at = ?
-      WHERE id = ? AND status IN ('queued', 'held') AND EXISTS (
+      WHERE id = ? AND (? IS NULL OR route_id = ?) AND status IN ('queued', 'held') AND EXISTS (
         SELECT 1 FROM ops_routes AS route WHERE route.id = ops_jobs.route_id AND route.paused = 0 AND route.lifecycle != 'retired'
       )
       RETURNING route_id
-    `).get(timestamp, claimId, timestamp + CLAIM_LIFETIME_MS, id);
+    `).get(timestamp, claimId, timestamp + CLAIM_LIFETIME_MS, id, routeId ?? null, routeId ?? null);
     if (!row) return undefined;
     this.audit('release_started', actor, String(row.route_id), id);
     return { id, claimId };
   }
 
-  claimCanary(routeId: string, expectedVersion: number, approvalEventId: number, id: string, actor: string): { id: string; claimId: string } | undefined {
+  private claimCanaryJob(routeId: string, expectedVersion: number, approvalEventId: number, id: string, actor: string): JobClaim | undefined {
+    const available = this.database.prepare(`
+      SELECT 1 FROM ops_jobs AS job JOIN ops_routes AS route ON route.id = job.route_id
+      WHERE job.id = ? AND route.id = ? AND route.version = ?
+        AND NOT EXISTS (
+          SELECT 1 FROM ops_handover_canary AS canary JOIN ops_jobs AS active ON active.id = canary.job_id
+          WHERE active.route_id = route.id AND active.status = 'dispatching'
+        )
+    `).get(id, routeId, expectedVersion);
+    if (!available) return;
+    const selection = this.getCanarySelection(routeId);
+    if (!selection || selection.approvalEventId !== approvalEventId || (selection.job &&
+        (selection.job.id !== id || selection.job.status !== 'held'))) return;
+    const claim = this.claimJob(id, actor, routeId);
+    if (claim && !selection.job) {
+      this.database.prepare('INSERT INTO ops_handover_canary (approval_event_id, job_id) VALUES (?, ?)').run(approvalEventId, id);
+    }
+    return claim;
+  }
+
+  claimCanary(routeId: string, expectedVersion: number, approvalEventId: number, id: string, actor: string): JobClaim | undefined {
+    return this.transaction(() => this.claimCanaryJob(routeId, expectedVersion, approvalEventId, id, actor));
+  }
+
+  claimForRelease(id: string, actor: string, fence: ReleaseClaimFence): ReleaseClaim {
     return this.transaction(() => {
-      const available = this.database.prepare(`
-        SELECT 1 FROM ops_jobs AS job JOIN ops_routes AS route ON route.id = job.route_id
-        WHERE job.id = ? AND route.id = ? AND route.version = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM ops_handover_canary AS canary JOIN ops_jobs AS active ON active.id = canary.job_id
-            WHERE active.route_id = route.id AND active.status = 'dispatching'
-          )
-      `).get(id, routeId, expectedVersion);
-      if (!available) return;
-      const selection = this.getCanarySelection(routeId);
-      if (!selection || selection.approvalEventId !== approvalEventId || (selection.job &&
-          (selection.job.id !== id || selection.job.status !== 'held'))) return;
-      const claim = this.claimJob(id, actor);
-      if (claim && !selection.job) {
-        this.database.prepare('INSERT INTO ops_handover_canary (approval_event_id, job_id) VALUES (?, ?)').run(approvalEventId, id);
+      const { routeId, version, reviewId, canaryApprovalEventId } = fence;
+      const current = this.getQueueHoldGuard(routeId);
+      if (!current || current.version !== version || current.paused || current.observationFailure !== null || current.review === null) {
+        return { status: 'route_changed' };
       }
-      return claim;
+      const review = parseJson<OpsReview>(current.review);
+      if (review.status !== 'ready' || review.id !== reviewId) return { status: 'route_changed' };
+      const claim = canaryApprovalEventId === undefined ? this.claimJob(id, actor, routeId)
+        : this.claimCanaryJob(routeId, version, canaryApprovalEventId, id, actor);
+      return claim ? { ...claim, status: 'claimed' } : { status: 'unavailable' };
     });
   }
 
-  claim(id: string, actor: string): { id: string; claimId: string } | undefined {
+  claim(id: string, actor: string): JobClaim | undefined {
     return this.transaction(() => this.claimJob(id, actor));
   }
 
