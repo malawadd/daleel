@@ -1,0 +1,60 @@
+{
+  "verifiedAt": "2026-12-08T23:09:39.739Z",
+  "tokenId": "2045",
+  "chainId": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+  "enrollmentCheckpoint": {
+    "height": "51856098",
+    "hash": "77b684a379d01affc4367d2a8fcf0962fdad626798480e45e63f42d184887e96",
+    "timeMs": 1796771369033
+  },
+  "deliveryCheckpoint": {
+    "height": "51856102",
+    "hash": "20dfb94d3ded6421df7ee9b06d5b2b4da49e2098c137e5ba70f4a1c33c7b3a4f",
+    "timeMs": 1796771377033
+  },
+  "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+  "keyHex": "58056fe46cc67e96777ed100c9944bc6b099c191c296cfb47bda7fbf269e7de9",
+  "receiptId": "6176f826-a6e7-432e-83fb-f71dda656793",
+  "challenge": {
+    "routeId": "support-worker-probe",
+    "action": "classify-ticket",
+    "requestId": "jira:10152:27814",
+    "tenantId": "daleel-provider-probe",
+    "origin": "https://127.0.0.1:57474",
+    "chainId": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+    "tokenId": "2045",
+    "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+    "custodyEpoch": "enrollment:77b684a379d01affc4367d2a8fcf0962fdad626798480e45e63f42d184887e96",
+    "bindingRevision": "enrollment:77b684a379d01affc4367d2a8fcf0962fdad626798480e45e63f42d184887e96",
+    "challengeId": "b363f248-7254-4a4f-9c70-a9fd7c11cf84",
+    "expiresAt": 1796771393028
+  },
+  "envelopeSha256": "148e55c83e951eb784369f1cb0d1fb8e65927876498b14eb7718cfb334bec336",
+  "signedReceipt": "eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiZGFsZWVsLXN1cHBsaWVyLXJlY2VpcHQrandzIn0.eyJ2ZXJzaW9uIjoxLCJjaGFsbGVuZ2UiOnsidGVuYW50SWQiOiJkYWxlZWwtcHJvdmlkZXItcHJvYmUiLCJyb3V0ZUlkIjoic3VwcG9ydC13b3JrZXItcHJvYmUiLCJhY3Rpb24iOiJjbGFzc2lmeS10aWNrZXQiLCJyZXF1ZXN0SWQiOiJqaXJhOjEwMTUyOjI3ODE0Iiwib3JpZ2luIjoiaHR0cHM6Ly8xMjcuMC4wLjE6NTc0NzQiLCJjaGFpbklkIjoiY2NkOjQyMjEzMzJkMzRlMTY5NDE2OGMyYTBjMGIzZmQwZjI3IiwidG9rZW5JZCI6IjIwNDUiLCJvd25lciI6IjQ0dktTRG15RUdhNjdUU1lpZVVoUnI3OXdyTHh0RE5QQTRGNFpxWlpiMzViSEJwS0FZIiwiY3VzdG9keUVwb2NoIjoiZW5yb2xsbWVudDo3N2I2ODRhMzc5ZDAxYWZmYzQzNjdkMmE4ZmNmMDk2MmZkYWQ2MjY3OTg0ODBlNDVlNjNmNDJkMTg0ODg3ZTk2IiwiYmluZGluZ1JldmlzaW9uIjoiZW5yb2xsbWVudDo3N2I2ODRhMzc5ZDAxYWZmYzQzNjdkMmE4ZmNmMDk2MmZkYWQ2MjY3OTg0ODBlNDVlNjNmNDJkMTg0ODg3ZTk2IiwiY2hhbGxlbmdlSWQiOiJiMzYzZjI0OC03MjU0LTRhNGYtOWM3MC1hOWZkN2MxMWNmODQiLCJleHBpcmVzQXQiOjE3OTY3NzEzOTMwMjh9LCJlbnZlbG9wZVNoYTI1NiI6IjE0OGU1NWM4M2U5NTFlYjc4NDM2OWYxY2IwZDFmYjhlNjU5Mjc4NzY0OThiMTRlYjc3MThjZmIzMzRiZWMzMzYiLCJyZWNlaXB0SWQiOiI2MTc2ZjgyNi1hNmU3LTQzMmUtODNmYi1mNzFkZGE2NTY3OTMifQ.SUl5avyfvCNDY1NjZ5fB_PVN-aYSWoSzcln3WPtfLx8jbPgu77PphhU5U37m38GwZU7tBdbjwdDueUBu1gh3BQ",
+  "localObservations": {
+    "signedSyntheticJiraEvent": true,
+    "jiraCloudDeliveryTested": false,
+    "issueId": "27814",
+    "projectId": "10152",
+    "contractDigest": "sha256:a31f11f7ccdd06f0147b0a60477f2f38f5ef086e0c9141d7301f5d222f326507",
+    "workerClassification": "general",
+    "workerCommittedRows": 1,
+    "supplierReceiptVerified": true,
+    "duplicateReturnedSameJob": true,
+    "supplierJobHeldUntilExplicitRelease": true,
+    "wrongProjectIgnored": true,
+    "intakeMs": 8,
+    "releaseMs": 1762,
+    "discardedWorkerAcknowledgement": true,
+    "workerExchanges": [
+      {
+        "method": "POST",
+        "status": 204
+      },
+      {
+        "method": "GET",
+        "status": 204
+      }
+    ]
+  }
+}

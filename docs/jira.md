@@ -14,6 +14,12 @@ node --test test/jira-connector.test.mjs
 
 The test verifies raw-body signatures, exact project filtering, one queue record after a restart and retry, and release by the buyer. A real Jira Cloud delivery requires the buyer's tenant and webhook configuration.
 
+A separate rehearsal sent a signed synthetic Jira event through a buyer-held queue to the local HTTPS supplier for Concordium Testnet agent 2045. The buyer released the job, the Python worker committed once, and the supplier recovered its dropped acknowledgement with one read-only lookup. The retry retained the original job. Verify the signed receipt against the finalized Testnet key from a built checkout. [Rehearsal record](operations-jira-worker-evidence.json)
+
+```sh
+node scripts/operations-worker-verify.mjs docs/operations-jira-worker-evidence.json
+```
+
 ## Connect a buyer sandbox
 
 1. Choose a dedicated Jira Service Management sandbox project. Record its numeric project ID and its JQL project key. Connect the approved supplier in [Daleel Operations](operations.md#connect-a-real-testnet-supplier), assign a separate route-bound intake token, and set the intake contract below.
