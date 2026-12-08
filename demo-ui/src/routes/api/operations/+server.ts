@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { isOpsAction } from '../../../lib/operations.js';
-import { isLocalOperationsConsole, OperationsBridgeError, readOperations, writeOperations } from '../../../lib/server/operations-bridge.js';
+import { isLocalOperationsConsole, isOperationsReadAllowed, OperationsBridgeError, readOperations, writeOperations } from '../../../lib/server/operations-bridge.js';
 import type { RequestHandler } from './$types';
 
 const noCache = { 'cache-control': 'no-store' };
@@ -16,7 +16,7 @@ function bridgeFailure(cause: unknown) {
 }
 
 export const GET: RequestHandler = async ({ url, request, getClientAddress }) => {
-	if (!isLocalOperationsConsole(url, request.headers, getClientAddress)) return failure(403, 'Open the Daleel operations console on this computer.');
+	if (!isOperationsReadAllowed(url, request.headers, getClientAddress)) return failure(403, 'Open the Daleel operations console on this computer.');
 	try {
 		return json(await readOperations(), { headers: noCache });
 	} catch (cause) {

@@ -2,14 +2,15 @@
 	import type { PageProps } from './$types';
 	import Icon from './Icon.svelte';
 	import './operations.css';
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import {
-		auditTitle, describeReason, isOpsActionResult, isOpsSnapshot, jobLabels, routeLabels, routeState, shortened, timeText,
-		type JobResolution, type OpsAction, type OpsJob, type OpsRoute, type OpsSnapshot, type RoutePolicy
+		auditTitle, describeReason, evidenceFilename, isOpsActionResult, isOpsQueuePage, isOpsSnapshot, jobLabels, routeLabels, routeState, shortened, timeText,
+		type JobResolution, type JobStatus, type OpsAction, type OpsJob, type OpsQueuePage, type OpsRoute, type OpsSnapshot, type RoutePolicy
 	} from '../../lib/operations.js';
 
 	type View = 'queue' | 'routes' | 'activity';
-	type Filter = 'all' | 'queued' | 'held' | 'delivered' | 'uncertain';
+	type Filter = 'all' | JobStatus;
+	type QueueView = OpsQueuePage & { routeId: string; filter: Filter; expanded: boolean };
 	type DialogView =
 		| { kind: 'connect' }
 		| { kind: 'enqueue' | 'pause' | 'approve'; route: OpsRoute }
@@ -26,6 +27,12 @@
 	let busy = $state<OpsAction['type'] | 'refresh' | null>(null);
 	let error = $state('');
 	let notice = $state('');
+	let queueOverride = $state<QueueView>();
+	let queueBusy = $state(false);
+	let queueError = $state('');
+	let latestCounts = $state<{ routeId: string; counts: OpsQueuePage['counts'] }>();
+	let evidenceBusy = $state(false);
+	let evidenceError = $state('');
 	let liveRefreshFailed = $state(false);
 	let modal = $state<DialogView | null>(null);
 	let dialog = $state<HTMLDialogElement>();
@@ -48,7 +55,8 @@
 	];
 	const filters: { id: Filter; label: string }[] = [
 		{ id: 'all', label: 'All' }, { id: 'queued', label: 'Queued' }, { id: 'held', label: 'Held' },
-		{ id: 'delivered', label: 'Delivered' }, { id: 'uncertain', label: 'Uncertain' }
+		{ id: 'dispatching', label: 'Dispatching' }, { id: 'delivered', label: 'Delivered' },
+		{ id: 'uncertain', label: 'Uncertain' }, { id: 'closed', label: 'Closed' }
 	];
 	const stats = [
 		{ id: 'queued', label: 'Awaiting release', icon: 'queue' },
@@ -59,19 +67,29 @@
 	const batchLimit = 12;
 	let snapshotVersion = 0;
 	let reading = false;
+	let queueDirty = false;
+	let queueRequest: AbortController | undefined;
 	const snapshot = $derived(override ?? data.snapshot);
 	const route = $derived(snapshot?.routes.find((entry) => entry.id === routeId) ?? snapshot?.routes[0]);
-	const routeJobs = $derived(snapshot?.jobs.filter((job) => job.routeId === route?.id) ?? []);
+	const initialRouteId = $derived(data.snapshot?.routes[0]?.id);
+	const initialQueue = $derived<QueueView | undefined>(data.initialQueue && initialRouteId
+		? { ...data.initialQueue, routeId: initialRouteId, filter: 'all', expanded: false } : undefined);
+	const lastQueue = $derived(queueOverride ?? initialQueue);
+	const queue = $derived(lastQueue && lastQueue.routeId === route?.id && lastQueue.filter === filter ? lastQueue : undefined);
+	const routeJobs = $derived(queue?.jobs ?? []);
+	const counts = $derived(latestCounts?.routeId === route?.id ? latestCounts?.counts :
+		lastQueue?.routeId === route?.id ? lastQueue?.counts : undefined);
+	const total = $derived(counts ? Object.values(counts).reduce((sum, count) => sum + count, 0) : null);
+	const matchingTotal = $derived(filter === 'all' ? total : counts?.[filter] ?? null);
 	const visibleJobs = $derived(routeJobs.filter((job) => {
 		const match = search.trim().toLowerCase();
-		return (filter === 'all' || job.status === filter) && (!match ||
-			`${job.subject} ${job.requestId} ${job.result?.status === 'delivered' ? job.result.receiptId : ''}`.toLowerCase().includes(match));
+		return !match || `${job.subject} ${job.requestId} ${job.resolution?.receiptId ??
+			(job.result?.status === 'delivered' ? job.result.receiptId : '')}`.toLowerCase().includes(match);
 	}));
 	const latestJobs = $derived(visibleJobs.filter(eligible));
 	const selectedVisible = $derived(latestJobs.filter((job) => selected.includes(job.id)).length);
-	const activeJobs = $derived(routeJobs.filter((job) => selected.includes(job.id) && eligible(job)));
 	const selectedModalJob = $derived(modal?.kind === 'job'
-		? snapshot?.jobs.find((job) => modal?.kind === 'job' && job.id === modal.job.id) ?? modal.job : undefined);
+		? routeJobs.find((job) => modal?.kind === 'job' && job.id === modal.job.id) ?? modal.job : undefined);
 	const displayedActivity = $derived(snapshot?.audit ?? []);
 	const visibleView = $derived(views.find((item) => item.id === view)?.label ?? 'Delivery queue');
 	const fixtureNext = $derived(snapshot?.fixtureStage === 'original' ? 'Simulate transfer' :
@@ -79,7 +97,13 @@
 	const rowReceipt = (job: OpsJob) => job.resolution?.receiptId ?? (job.result?.status === 'delivered' ? job.result.receiptId : undefined);
 
 	function eligible(job: OpsJob): boolean { return job.status === 'queued' || job.status === 'held'; }
-	function chooseRoute(id: string) { routeId = id; selected = []; }
+	function chooseRoute(id: string) {
+		if (id === route?.id) return;
+		routeId = id;
+		selected = [];
+		search = '';
+		evidenceError = '';
+	}
 	function toggleJob(id: string, checked: boolean) {
 		if (checked && !selected.includes(id) && selected.length < batchLimit) selected = [...selected, id];
 		else if (!checked) selected = selected.filter((entry) => entry !== id);
@@ -92,7 +116,84 @@
 	function replaceSnapshot(value: OpsSnapshot) {
 		override = value;
 		liveRefreshFailed = false;
-		selected = selected.filter((id) => value.jobs.some((job) => job.id === id && eligible(job)));
+	}
+
+	async function responseError(response: Response, fallback: string): Promise<Error> {
+		const result: unknown = await response.json().catch(() => undefined);
+		return new Error(result && typeof result === 'object' && 'error' in result && typeof result.error === 'string' ? result.error : fallback);
+	}
+
+	async function loadJobs(id: string, status: Filter, cursor?: string, quiet = false) {
+		if (quiet && queueRequest) return;
+		queueDirty = false;
+		queueRequest?.abort();
+		const controller = new AbortController();
+		queueRequest = controller;
+		queueBusy = !quiet;
+		if (!quiet) queueError = '';
+		const previous = queue;
+		const params = new URLSearchParams({ routeId: id });
+		if (status !== 'all') params.set('status', status);
+		if (cursor) params.set('cursor', cursor);
+		try {
+			const response = await fetch(`/api/operations/queue?${params}`, {
+				cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)])
+			});
+			if (!response.ok) throw await responseError(response, 'Daleel could not load the queue.');
+			const page: unknown = await response.json();
+			if (!isOpsQueuePage(page)) throw new Error('Daleel returned an invalid queue.');
+			if (controller.signal.aborted || id !== route?.id || status !== filter) return;
+			latestCounts = { routeId: id, counts: page.counts };
+			queueError = '';
+			const noLongerEligible = new Set(page.jobs.filter((job) => !eligible(job)).map((job) => job.id));
+			if (noLongerEligible.size) selected = selected.filter((jobId) => !noLongerEligible.has(jobId));
+			if (quiet && previous?.expanded) {
+				const refreshed = new Map(page.jobs.map((job) => [job.id, job]));
+				queueOverride = { ...previous, jobs: previous.jobs.map((job) => refreshed.get(job.id) ?? job) };
+				return;
+			}
+			const jobs = cursor && previous ? [...new Map([...previous.jobs, ...page.jobs].map((job) => [job.id, job])).values()] : page.jobs;
+			queueOverride = { ...page, jobs, routeId: id, filter: status, expanded: Boolean(cursor) };
+		} catch (failure) {
+			if (!quiet && !controller.signal.aborted && id === route?.id && status === filter) {
+				queueError = failure instanceof Error ? failure.message : 'The console could not load the queue.';
+			}
+		} finally {
+			if (queueRequest === controller) {
+				queueRequest = undefined;
+				queueBusy = false;
+			}
+		}
+	}
+
+	$effect(() => {
+		const id = route?.id;
+		const status = filter;
+		if (id && view === 'queue') untrack(() => {
+			if (!queue || queueDirty) void loadJobs(id, status);
+		});
+	});
+
+	async function downloadEvidence(item: OpsRoute) {
+		if (evidenceBusy) return;
+		evidenceError = '';
+		evidenceBusy = true;
+		try {
+			const response = await fetch(`/api/operations/evidence?${new URLSearchParams({ routeId: item.id })}`, {
+				cache: 'no-store', signal: AbortSignal.timeout(9000)
+			});
+			if (!response.ok) throw await responseError(response, 'Daleel could not export the handover evidence.');
+			const download = document.createElement('a');
+			const url = URL.createObjectURL(await response.blob());
+			download.href = url;
+			download.download = evidenceFilename(item.id);
+			download.click();
+			window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+		} catch (failure) {
+			if (item.id === route?.id) evidenceError = failure instanceof Error ? failure.message : 'Evidence export failed.';
+		} finally {
+			evidenceBusy = false;
+		}
 	}
 
 	async function refreshLiveSnapshot() {
@@ -104,7 +205,11 @@
 			if (!response.ok) throw new Error('Operations refresh failed.');
 			const latest: unknown = await response.json();
 			if (!isOpsSnapshot(latest)) throw new Error('Daleel returned an invalid snapshot.');
-			if (snapshotVersion === expectedVersion && !busy && !modal) replaceSnapshot(latest);
+			if (snapshotVersion === expectedVersion && !busy && !modal) {
+				replaceSnapshot(latest);
+				if (route && view === 'queue') void loadJobs(route.id, filter, undefined, true);
+				else queueDirty = true;
+			}
 		} catch {
 			if (snapshotVersion === expectedVersion && !busy && !modal) liveRefreshFailed = true;
 		} finally { reading = false; }
@@ -116,6 +221,7 @@
 		return () => {
 			window.clearInterval(interval);
 			document.removeEventListener('visibilitychange', refreshLiveSnapshot);
+			queueRequest?.abort();
 		};
 	});
 
@@ -146,6 +252,7 @@
 
 	async function perform(action: OpsAction | 'refresh', fromModal = false): Promise<boolean> {
 		if (busy) return false;
+		const previousRoute = route?.id;
 		snapshotVersion++;
 		const refresh = action === 'refresh';
 		busy = refresh ? 'refresh' : action.type;
@@ -176,6 +283,8 @@
 			} else {
 				throw new Error('Daleel returned an invalid response.');
 			}
+			if (route && route.id === previousRoute && view === 'queue') void loadJobs(route.id, filter);
+			else queueDirty = true;
 			return true;
 		} catch (failure) {
 			const message = failure instanceof Error ? failure.message : 'The console could not reach Daleel.';
@@ -298,6 +407,9 @@
 				</div>
 				<div class="ops-actions">
 					{#if snapshot && view === 'queue' && route}
+						<div class="ops-route-picker"><label for="ops-route-select">Active route</label><select id="ops-route-select" value={route.id} onchange={(event) => chooseRoute(event.currentTarget.value)}>
+							{#each snapshot.routes as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
+						</select></div>
 						<button class="ops-button" type="button" disabled={busy !== null} onclick={() => perform({ type: 'observe', routeId: route.id })}><Icon name="refresh" size={15} /> {busy === 'observe' ? 'Checking…' : 'Check authority'}</button>
 						<button class="ops-button primary" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'enqueue', route })}><Icon name="plus" size={16} /> Queue job</button>
 					{:else if snapshot && (view === 'routes' || (view === 'queue' && !route))}
@@ -329,25 +441,28 @@
 
 					<div class="ops-stats" aria-label="Jobs on the current route">
 						{#each stats as stat (stat.id)}
-							<dl class="ops-stat"><div><dt>{stat.label}</dt><dd>{routeJobs.filter((job) => job.status === stat.id).length}</dd></div>
+							<dl class="ops-stat"><div><dt>{stat.label}</dt><dd>{counts?.[stat.id] ?? '—'}</dd></div>
 								<span class:stat-held={stat.id === 'held'} class:stat-unsettled={stat.id === 'uncertain'}><Icon name={stat.icon} size={15} /></span>
 							</dl>
 						{/each}
 					</div>
 
 					<div class="ops-grid">
-						<section class="ops-panel" aria-labelledby="queued-title">
+						<section class="ops-panel" aria-labelledby="queued-title" aria-busy={queueBusy}>
 							<div class="ops-panel-head">
 								<div><h2 id="queued-title">Jobs on {route.name}</h2><p>{route.policy.action} · Agent {route.policy.tokenId}</p></div>
-								<button class="ops-button" class:primary={activeJobs.length > 0 && !route.paused} type="button" disabled={busy !== null || activeJobs.length === 0 || route.paused} onclick={() => openModal({ kind: 'release', route, jobIds: activeJobs.map((job) => job.id) })}>
-									Release selected{activeJobs.length > 0 ? ` (${activeJobs.length})` : ''} <Icon name="arrow" size={14} />
+								<button class="ops-button" class:primary={selected.length > 0 && !route.paused} type="button" disabled={busy !== null || queueBusy || selected.length === 0 || route.paused} onclick={() => openModal({ kind: 'release', route, jobIds: selected.slice() })}>
+									Release selected{selected.length > 0 ? ` (${selected.length})` : ''} <Icon name="arrow" size={14} />
 								</button>
 							</div>
 							<div class="ops-filters">
 								<div class="ops-filter-tabs" aria-label="Filter jobs by status">
-									{#each filters as item (item.id)}<button type="button" aria-pressed={filter === item.id} onclick={() => { filter = item.id; }}>{item.label}</button>{/each}
+									{#each filters as item (item.id)}
+										{@const count = item.id === 'all' ? total : counts?.[item.id]}
+										<button type="button" aria-pressed={filter === item.id} aria-label={count == null ? item.label : `${item.label}, ${count} jobs`} onclick={() => { filter = item.id; }}>{item.label}{#if count != null}<span class="ops-filter-count">{count}</span>{/if}</button>
+									{/each}
 								</div>
-								<label class="ops-search"><Icon name="search" size={14} /><input type="search" aria-label="Search jobs" placeholder="Search jobs" bind:value={search} /></label>
+								<label class="ops-search"><Icon name="search" size={14} /><input type="search" aria-label="Search loaded jobs" placeholder="Search loaded jobs" bind:value={search} /></label>
 							</div>
 							{#if visibleJobs.length}
 								<div class="ops-scroll">
@@ -360,7 +475,7 @@
 											{#each visibleJobs as job (job.id)}
 												{@const receipt = rowReceipt(job)}
 												<tr data-selected={selected.includes(job.id)}>
-													<td><input type="checkbox" aria-label={'Select ' + job.subject} disabled={!eligible(job) || busy !== null || (activeJobs.length >= batchLimit && !selected.includes(job.id))} checked={selected.includes(job.id)} onchange={(event) => toggleJob(job.id, event.currentTarget.checked)} /></td>
+													<td><input type="checkbox" aria-label={'Select ' + job.subject} disabled={!eligible(job) || busy !== null || (selected.length >= batchLimit && !selected.includes(job.id))} checked={selected.includes(job.id)} onchange={(event) => toggleJob(job.id, event.currentTarget.checked)} /></td>
 													<td><button class="ops-job-title" type="button" onclick={() => openModal({ kind: 'job', job })}>{job.subject}</button><span class="ops-job-sub">{job.requestId}</span></td>
 													<td><span class="ops-chip {job.status}"><i aria-hidden="true"></i>{jobLabels[job.status]}</span></td>
 													<td class="ops-optional-col"><time class="ops-time" datetime={new Date(job.updatedAt).toISOString()}>{timeText(job.updatedAt)}</time></td>
@@ -370,23 +485,28 @@
 										</tbody>
 									</table>
 								</div>
-							{:else}
-								<div class="ops-empty"><span><Icon name="queue" /></span><strong>{routeJobs.length ? 'No matching jobs' : 'Queue is empty'}</strong>
-									<p>{routeJobs.length ? 'Try a different status or search term.' : 'Add a job to this supplier route, then choose when to release it.'}</p>
-									{#if routeJobs.length}<button class="ops-button tiny" type="button" onclick={() => { search = ''; filter = 'all'; }}>Clear filters</button>{/if}
+							{:else if queueBusy}
+								<div class="ops-empty" role="status"><span><Icon name="refresh" /></span><strong>Loading jobs…</strong></div>
+							{:else if !queueError && queue}
+								<div class="ops-empty"><span><Icon name="queue" /></span><strong>{total ? 'No matching jobs' : 'Queue is empty'}</strong>
+									<p>{total ? queue.nextCursor && search.trim() ? 'Try another search term or load more jobs.' : 'Try a different status or search term.' : 'Add a job to this supplier route, then choose when to release it.'}</p>
+									{#if search.trim() || filter !== 'all'}<button class="ops-button tiny" type="button" onclick={() => { search = ''; filter = 'all'; }}>Clear filters</button>{/if}
 								</div>
 							{/if}
-							<div class="ops-panel-foot"><span class="ops-count">{visibleJobs.length} of {routeJobs.length} {routeJobs.length === 1 ? 'job' : 'jobs'}</span>
-								{#if activeJobs.length}<span class="ops-count">{activeJobs.length} selected · Up to {batchLimit} per release</span>{/if}
+							{#if queueError}<p class="ops-queue-error" role="alert">{queueError}</p>{/if}
+							<div class="ops-panel-foot">
+								<div class="ops-queue-summary" aria-live="polite">
+									{#if queue}<span class="ops-count">{visibleJobs.length} of {search.trim() ? `${routeJobs.length} loaded` : matchingTotal ?? routeJobs.length} jobs</span>{/if}
+									{#if selected.length}<span class="ops-count">{selected.length} selected{selected.length > selectedVisible ? ` · ${selected.length - selectedVisible} outside this view` : ''}</span>{/if}
+								</div>
+								{#if queueError}<button class="ops-button tiny" type="button" onclick={() => loadJobs(route.id, filter)}>Refresh jobs <Icon name="refresh" size={13} /></button>
+								{:else if queue?.nextCursor}<button class="ops-button tiny" type="button" disabled={queueBusy || busy !== null} onclick={() => loadJobs(route.id, filter, queue?.nextCursor ?? undefined)}>{queueBusy ? 'Loading…' : 'Load more'} <Icon name="chevron" size={13} /></button>{/if}
 							</div>
 						</section>
 
 						<aside class="ops-side" aria-label="Supplier authority">
 							<section class="ops-panel ops-side-card" aria-labelledby="route-heading">
-								<h2 id="route-heading">Supplier route</h2>
-								<div class="ops-select"><label for="ops-route-select">Active route</label><select id="ops-route-select" value={route.id} onchange={(event) => chooseRoute(event.currentTarget.value)}>
-									{#each snapshot.routes as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
-								</select></div>
+								<h2 id="route-heading">Route authority</h2>
 								<dl>
 									<div class="ops-kv"><dt>Authority</dt><dd><span class="ops-chip {status}"><i aria-hidden="true"></i>{routeLabels[status]}</span></dd></div>
 									<div class="ops-kv"><dt>Agent token</dt><dd><code>{route.policy.tokenId}</code></dd></div>
@@ -403,6 +523,7 @@
 										<div class="ops-kv"><dt>Finalized block</dt><dd><code title={route.review.checkpoint.hash}>#{route.review.checkpoint.height}</code></dd></div>
 									</dl>
 								{:else}<p class="ops-copy">Check authority to read the current owner and runtime key.</p>{/if}
+								{#if route.policy.reviewedApproval}<div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => { view = 'activity'; }}>Handover evidence <Icon name="chevron" size={13} /></button></div>{/if}
 							</section>
 							{#if snapshot.mode === 'fixture' && snapshot.fixtureStage}
 								<section class="ops-panel ops-side-card ops-fixture" aria-labelledby="fixture-heading">
@@ -446,14 +567,14 @@
 			{:else}
 				<div class="ops-activity">
 					<section class="ops-panel" aria-labelledby="audit-heading">
-						<div class="ops-panel-head"><div><h2 id="audit-heading">Audit trail</h2><p>Recorded by the customer’s Daleel instance.</p></div><span class="ops-count">{displayedActivity.length} {displayedActivity.length === 1 ? 'event' : 'events'}</span></div>
+						<div class="ops-panel-head"><div><h2 id="audit-heading">Audit trail</h2><p>Recent activity from the customer’s Daleel instance.</p></div><span class="ops-count">{displayedActivity.length} {displayedActivity.length === 1 ? 'event' : 'events'}</span></div>
 						{#if displayedActivity.length}
 							<ol class="ops-audit-list">
 								{#each displayedActivity as event (event.id)}
 									<li>
 										<span class="ops-audit-icon"><Icon name={event.approval ? 'shield' : event.jobId ? 'queue' : 'trail'} size={13} /></span>
 										<div><strong>{auditTitle(event.type)}</strong>
-											<p>{snapshot.routes.find((entry) => entry.id === event.routeId)?.name ?? event.routeId} · {event.actor}{event.jobId ? ` · ${snapshot.jobs.find((job) => job.id === event.jobId)?.requestId ?? shortened(event.jobId)}` : ''}</p>
+											<p>{snapshot.routes.find((entry) => entry.id === event.routeId)?.name ?? event.routeId} · {event.actor}{event.jobId ? ` · ${lastQueue?.jobs.find((job) => job.id === event.jobId)?.requestId ?? shortened(event.jobId)}` : ''}</p>
 											{#if event.note}<p>{event.note}</p>{/if}
 											{#if event.approval}<p>Approved owner <code title={event.approval.owner}>{shortened(event.approval.owner)}</code></p>{/if}
 											{#if event.evidenceId}<p>Decision <code title={event.evidenceId}>{shortened(event.evidenceId)}</code></p>{/if}
@@ -463,7 +584,22 @@
 							</ol>
 						{:else}<div class="ops-empty"><span><Icon name="log" /></span><strong>No recorded activity</strong><p>Connecting a route or queueing a job creates its first audit event.</p></div>{/if}
 					</section>
-					<aside class="ops-panel ops-side-card"><h2>Delivery evidence</h2><p class="ops-copy">Open any job in the delivery queue for its receipt, decision ID, and finalized block.</p><div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => { view = 'queue'; }}>Open delivery queue <Icon name="chevron" size={13} /></button></div></aside>
+					<aside class="ops-side" aria-label="Evidence">
+						{#if route}
+							<section class="ops-panel ops-side-card" aria-labelledby="evidence-heading">
+								<h2 id="evidence-heading">Handover evidence</h2>
+								<div class="ops-select"><label for="ops-evidence-route">Supplier route</label><select id="ops-evidence-route" value={route.id} onchange={(event) => chooseRoute(event.currentTarget.value)}>
+									{#each snapshot.routes as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
+								</select></div>
+								{#if route.policy.reviewedApproval}
+									<p class="ops-copy">Download the signed record of the latest approved handover for this route.</p>
+									<div class="ops-inline"><button class="ops-button tiny" type="button" disabled={evidenceBusy} onclick={() => downloadEvidence(route)}><Icon name="download" size={14} /> {evidenceBusy ? 'Preparing evidence…' : 'Download signed evidence'}</button></div>
+									{#if evidenceError}<p class="ops-evidence-error" role="alert">{evidenceError}</p>{/if}
+								{:else}<p class="ops-copy">Signed evidence becomes available after the first approved handover.</p>{/if}
+							</section>
+						{/if}
+						<section class="ops-panel ops-side-card"><h2>Delivery receipts</h2><p class="ops-copy">Open a job in the delivery queue for its receipt, decision ID, and finalized block.</p><div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => { view = 'queue'; }}>Open delivery queue <Icon name="chevron" size={13} /></button></div></section>
+					</aside>
 				</div>
 			{/if}
 		</div>
@@ -491,7 +627,7 @@
 						<label class="ops-field">Supplier access token<input type="password" bind:value={formSecret} required minlength="16" maxlength="256" autocomplete="off" spellcheck={false} /><small>This token is stored encrypted and excluded from the console responses.</small></label>
 					{:else if modal.kind === 'enqueue'}
 						<div class="ops-dialog-grid">
-							<label class="ops-field">Job label<input type="text" bind:value={formSubject} required maxlength="160" placeholder="Support case #1042" /><small>Choose a short label for the shared queue.</small></label>
+							<label class="ops-field">Job label<input type="text" bind:value={formSubject} required maxlength="160" placeholder="Support case #1042" /><small>Use a short case label without personal details.</small></label>
 							<label class="ops-field">Request ID<input type="text" bind:value={formRequestId} required maxlength="128" pattern="[A-Za-z0-9._:\-]+" spellcheck={false} /><small>Reuse this ID when creating the same job again.</small></label>
 						</div>
 						<label class="ops-field">Job body JSON<textarea class="code-text" bind:value={formPayload} required maxlength="65536" spellcheck={false} placeholder={'{"caseId":"1042","message":"Customer requested a replacement"}'} ></textarea></label>

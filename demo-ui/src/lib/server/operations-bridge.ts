@@ -1,6 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { isOpsActionResult, isOpsSnapshot, type OpsAction, type OpsActionResult, type OpsSnapshot } from '../operations.js';
+import {
+	isJobStatus, isOpsActionResult, isOpsEvidenceEnvelope, isOpsQueuePage, isOpsSnapshot,
+	type OpsAction, type OpsActionResult, type OpsQueuePage, type OpsQueueQuery, type OpsSnapshot, type SignedHandoverEvidence
+} from '../operations.js';
 
 const loopback = ['localhost', '127.0.0.1', '[::1]'];
 
@@ -15,6 +18,13 @@ export function isLocalOperationsConsole(url: URL, headers: Headers, getClientAd
 	}
 }
 
+export function isOperationsReadAllowed(url: URL, headers: Headers, getClientAddress: () => string): boolean {
+	const origin = headers.get('origin');
+	const site = headers.get('sec-fetch-site');
+	return isLocalOperationsConsole(url, headers, getClientAddress) && (origin === null || origin === url.origin) &&
+		(site === null || site === 'same-origin' || site === 'none');
+}
+
 async function operationsToken(): Promise<string> {
 	const configured = process.env.DALEEL_OPERATIONS_TOKEN?.trim();
 	if (configured) return configured;
@@ -23,21 +33,25 @@ async function operationsToken(): Promise<string> {
 	return 'daleel-operations-local-fixture';
 }
 
-function bridgeUrl(path: 'snapshot' | 'action'): URL {
+type OperationsPath = 'snapshot' | 'action' | 'queue' | 'evidence';
+
+function bridgeUrl(path: OperationsPath, query: URLSearchParams): URL {
 	const url = new URL(process.env.DALEEL_OPERATIONS_URL || 'http://127.0.0.1:4410');
 	if (url.protocol !== 'http:' || !loopback.includes(url.hostname) || url.username || url.password ||
 		url.pathname !== '/' || url.search || url.hash) throw new Error('The operations bridge must use a loopback HTTP origin.');
-	return new URL(`/v1/operations/${path}`, url);
+	const endpoint = new URL(`/v1/operations/${path}`, url);
+	endpoint.search = query.toString();
+	return endpoint;
 }
 
 export class OperationsBridgeError extends Error {
 	constructor(readonly status: number, message: string) { super(message); }
 }
 
-async function request(path: 'snapshot' | 'action', action?: OpsAction): Promise<unknown> {
+async function request(path: OperationsPath, query: URLSearchParams, action?: OpsAction): Promise<unknown> {
 	const token = await operationsToken();
 	if (!/^[A-Za-z0-9._~-]{16,256}$/.test(token)) throw new Error('The operations bridge operator token is invalid.');
-	const response = await globalThis.fetch(bridgeUrl(path), {
+	const response = await globalThis.fetch(bridgeUrl(path, query), {
 		method: action ? 'POST' : 'GET',
 		headers: {
 			authorization: `Bearer ${token}`,
@@ -62,13 +76,58 @@ async function request(path: 'snapshot' | 'action', action?: OpsAction): Promise
 }
 
 export async function readOperations(): Promise<OpsSnapshot> {
-	const snapshot = await request('snapshot');
+	const snapshot = await request('snapshot', new URLSearchParams({ summary: 'compact' }));
 	if (!isOpsSnapshot(snapshot)) throw new Error('The operations bridge returned an invalid snapshot.');
 	return snapshot;
 }
 
 export async function writeOperations(action: OpsAction): Promise<OpsActionResult> {
-	const result = await request('action', action);
+	const result = await request('action', new URLSearchParams({ summary: 'compact' }), action);
 	if (!isOpsActionResult(result)) throw new Error('The operations bridge returned an invalid action result.');
 	return result;
+}
+
+export function readQueueQuery(query: URLSearchParams): OpsQueueQuery {
+	const allowed = ['routeId', 'status', 'limit', 'cursor'];
+	if ([...query.keys()].some((key) => !allowed.includes(key) || query.getAll(key).length !== 1)) {
+		throw new OperationsBridgeError(400, 'Use each queue filter once.');
+	}
+	const routeId = query.get('routeId') ?? undefined;
+	const status = query.get('status') ?? undefined;
+	const limit = query.get('limit') ?? undefined;
+	const cursor = query.get('cursor') ?? undefined;
+	if (routeId !== undefined && !isRouteId(routeId)) throw new OperationsBridgeError(400, 'The supplier route is invalid.');
+	if (status !== undefined && !isJobStatus(status)) throw new OperationsBridgeError(400, 'The job status is invalid.');
+	if (limit !== undefined && !/^(?:[1-9]|[1-9][0-9]|100)$/.test(limit)) throw new OperationsBridgeError(400, 'Use a page size between 1 and 100.');
+	if (cursor !== undefined && !/^[\x21-\x7e]{1,2048}$/.test(cursor)) throw new OperationsBridgeError(400, 'The queue cursor is invalid.');
+	return { routeId, status, limit: limit === undefined ? undefined : Number(limit), cursor };
+}
+
+export function readEvidenceRoute(query: URLSearchParams): string {
+	const routeId = query.get('routeId');
+	if ([...query.keys()].length !== 1 || routeId === null || !isRouteId(routeId)) {
+		throw new OperationsBridgeError(400, 'Select one supplier route.');
+	}
+	return routeId;
+}
+
+function isRouteId(value: string): boolean {
+	return /^[\x21-\x7e]{1,256}$/.test(value);
+}
+
+export async function readOperationsQueue({ routeId, status, limit, cursor }: OpsQueueQuery): Promise<OpsQueuePage> {
+	const query = new URLSearchParams();
+	if (routeId !== undefined) query.set('routeId', routeId);
+	if (status !== undefined) query.set('status', status);
+	if (limit !== undefined) query.set('limit', String(limit));
+	if (cursor !== undefined) query.set('cursor', cursor);
+	const page = await request('queue', query);
+	if (!isOpsQueuePage(page)) throw new Error('The operations bridge returned an invalid queue.');
+	return page;
+}
+
+export async function readOperationsEvidence(routeId: string): Promise<SignedHandoverEvidence> {
+	const envelope = await request('evidence', new URLSearchParams({ routeId }));
+	if (!isOpsEvidenceEnvelope(envelope)) throw new Error('The operations bridge returned an invalid evidence envelope.');
+	return envelope;
 }

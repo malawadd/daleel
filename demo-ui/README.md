@@ -2,6 +2,8 @@
 
 The customer operations console connects supplier routes, queues jobs, reviews custody changes, and releases selected work. It shows supplier receipts and the customer's audit trail. The earlier two-customer walkthrough is available at `/replay`.
 
+Queue counts cover the full selected route. Status filters query the service, and **Load more** retrieves older jobs. Search covers the jobs currently loaded in the workspace. After approving a handover, open **Activity**, select the route and download its signed evidence.
+
 ## Run locally
 
 From the repository root, build Daleel and start the operations service.

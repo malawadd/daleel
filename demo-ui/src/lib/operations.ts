@@ -1,14 +1,43 @@
-import type { OpsAction, OpsActionResult, OpsRoute, OpsSnapshot } from '../../../src/operations/types.js';
+import type { JobStatus, OpsAction, OpsActionResult, OpsJob, OpsQueuePage, OpsRoute, OpsSnapshot } from '../../../src/operations/types.js';
+import type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
 
 export type {
-	FixtureStage, JobResolution, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsJob, OpsReview, OpsRoute, OpsSnapshot
+	FixtureStage, JobResolution, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsJob, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot
 } from '../../../src/operations/types.js';
 export type { RoutePolicy } from '../../../src/policy.js';
+export type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
 
 const actionTypes = ['connect', 'enqueue', 'observe', 'approve', 'release', 'pause', 'resolve', 'fixture-advance'] as const;
+const statuses = ['queued', 'held', 'dispatching', 'delivered', 'uncertain', 'closed'] as const satisfies readonly JobStatus[];
 
 function record(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function isJobStatus(status: unknown): status is JobStatus {
+	return statuses.some((item) => item === status);
+}
+
+function isOpsJob(value: unknown): value is OpsJob {
+	return record(value) && typeof value.id === 'string' && typeof value.routeId === 'string' &&
+		typeof value.subject === 'string' && typeof value.requestId === 'string' && isJobStatus(value.status) &&
+		typeof value.updatedAt === 'number' && Number.isFinite(value.updatedAt);
+}
+
+export function isOpsQueuePage(value: unknown): value is OpsQueuePage {
+	if (!record(value) || !Array.isArray(value.jobs) || !value.jobs.every(isOpsJob) || !record(value.counts)) return false;
+	const counts = value.counts;
+	return (value.nextCursor === null || typeof value.nextCursor === 'string' && value.nextCursor.length > 0) &&
+		statuses.every((key) => typeof counts[key] === 'number' && Number.isSafeInteger(counts[key]) && counts[key] >= 0);
+}
+
+export function isOpsEvidenceEnvelope(value: unknown): value is SignedHandoverEvidence {
+	return record(value) && value.schema === 'daleel-handover-evidence-envelope/v1' &&
+		['publicKey', 'fingerprint', 'body', 'signature'].every((key) => typeof value[key] === 'string' && value[key].length > 0);
+}
+
+export function evidenceFilename(routeId: string): string {
+	return `daleel-handover-${routeId.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64)}.json`;
 }
 
 export function isOpsAction(value: unknown): value is OpsAction {
@@ -19,8 +48,7 @@ export function isOpsSnapshot(value: unknown): value is OpsSnapshot {
 	return record(value) && (value.mode === 'fixture' || value.mode === 'testnet') &&
 		Array.isArray(value.routes) && value.routes.every((item) => record(item) && typeof item.id === 'string' &&
 			typeof item.name === 'string' && typeof item.paused === 'boolean' && record(item.policy) && record(item.policy.enrollment)) &&
-		Array.isArray(value.jobs) && value.jobs.every((item) => record(item) && typeof item.id === 'string' &&
-			typeof item.routeId === 'string' && typeof item.status === 'string' && typeof item.subject === 'string') &&
+		Array.isArray(value.jobs) && value.jobs.every(isOpsJob) &&
 		Array.isArray(value.audit) && value.audit.every((item) => record(item) && typeof item.id === 'number' &&
 			typeof item.type === 'string' && typeof item.routeId === 'string');
 }
