@@ -30,6 +30,12 @@ export type OperationsFleetSummary = {
 	capturedAt: number;
 	routes: { routeId: string; counts: Record<JobStatus, number>; oldestOpenAt: number | null }[];
 };
+export type OperationsLiveWorkspace = {
+	snapshot: OpsSnapshot;
+	operator: OperationsOperatorIdentity | null;
+	queue: OpsQueuePage | null;
+	fleet: OperationsFleetSummary | null;
+};
 
 function record(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -75,6 +81,13 @@ export function isOperationsFleetSummary(value: unknown): value is OperationsFle
 	return record(value) && typeof value.capturedAt === 'number' && Number.isFinite(value.capturedAt) &&
 		Array.isArray(value.routes) && value.routes.every((item) => record(item) && typeof item.routeId === 'string' &&
 			isStatusCounts(item.counts) && (item.oldestOpenAt === null || typeof item.oldestOpenAt === 'number' && Number.isFinite(item.oldestOpenAt)));
+}
+
+export function isOperationsLiveWorkspace(value: unknown): value is OperationsLiveWorkspace {
+	return record(value) && isOpsSnapshot(value.snapshot) &&
+		(value.operator === null || isOperationsOperatorIdentity(value.operator)) &&
+		(value.queue === null || isOpsQueuePage(value.queue)) &&
+		(value.fleet === null || isOperationsFleetSummary(value.fleet));
 }
 
 function isOpsAuditEvent(value: unknown): value is OpsAuditEvent {

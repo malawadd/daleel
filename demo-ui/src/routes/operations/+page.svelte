@@ -12,7 +12,7 @@
 	import './operations.css';
 	import { onMount, tick, untrack } from 'svelte';
 	import {
-		actionPermission, activeOpsSupplierOrigin, defaultOperationsRoute, describeReason, intakePayloadIssue, isCompactSupplierReceipt, isOperationsFleetSummary, isOperationsOperatorIdentity,
+		actionPermission, activeOpsSupplierOrigin, defaultOperationsRoute, describeReason, intakePayloadIssue, isCompactSupplierReceipt, isOperationsFleetSummary, isOperationsLiveWorkspace, isOperationsOperatorIdentity,
 		isOpsActionResult, isOpsAuditPage, isOpsIntakeContract, isOpsQueuePage, isOpsSnapshot, jobLabels, MAX_SIGNED_SUPPLIER_RECEIPT_BYTES, operatorRoleLabels,
 		observedOwnershipTransfer, parseSuccessorOrigin, readWorkspaceScope, routeLabels, routeState, shortened, successorEndpointStatus, timeText, twoPersonReleaseBlock, workspaceHref,
 		type JobResolution, type OperationsFleetSummary, type OperationsOperatorIdentity, type OperationsView,
@@ -116,14 +116,17 @@
 		close: 'Close without sending', job: 'Job details'
 	};
 	let snapshotVersion = 0;
-	let reading = false;
+	let liveRequest: AbortController | undefined;
 	let queueDirty = false;
+	let queueVersion = 0;
 	let queueRequest: AbortController | undefined;
 	let fleetDirty = false;
+	let fleetVersion = 0;
 	let fleetRequest: AbortController | undefined;
 	let activityDirty = false;
 	let activityRequest: AbortController | undefined;
 	let jobHistoryRequest: AbortController | undefined;
+	let operatorVersion = 0;
 	let operatorRequest: AbortController | undefined;
 	let receiptFileVersion = 0;
 	const snapshot = $derived(override ?? data.snapshot);
@@ -331,15 +334,29 @@
 		return new Error(result && typeof result === 'object' && 'error' in result && typeof result.error === 'string' ? result.error : fallback);
 	}
 
-	async function loadJobs(id: string, status: Filter, cursor?: string, quiet = false) {
-		if (quiet && queueRequest) return;
+	function updateQueue(page: OpsQueuePage, id: string, status: Filter, cursor?: string, quiet = false) {
+		const previous = queue;
+		latestCounts = { routeId: id, counts: page.counts };
+		queueError = '';
+		const noLongerEligible = new Set(page.jobs.filter((job) => !eligible(job)).map((job) => job.id));
+		if (noLongerEligible.size) selected = selected.filter((job) => !noLongerEligible.has(job.id));
+		if (quiet && previous?.expanded) {
+			const refreshed = new Map(page.jobs.map((job) => [job.id, job]));
+			queueOverride = { ...previous, jobs: previous.jobs.map((job) => refreshed.get(job.id) ?? job) };
+			return;
+		}
+		const jobs = cursor && previous ? [...new Map([...previous.jobs, ...page.jobs].map((job) => [job.id, job])).values()] : page.jobs;
+		queueOverride = { ...page, jobs, routeId: id, filter: status, expanded: Boolean(cursor) };
+	}
+
+	async function loadJobs(id: string, status: Filter, cursor?: string) {
+		queueVersion++;
 		queueDirty = false;
 		queueRequest?.abort();
 		const controller = new AbortController();
 		queueRequest = controller;
-		queueBusy = !quiet;
-		if (!quiet) queueError = '';
-		const previous = queue;
+		queueBusy = true;
+		queueError = '';
 		const params = new URLSearchParams({ routeId: id });
 		if (status !== 'all') params.set('status', status);
 		if (cursor) params.set('cursor', cursor);
@@ -351,19 +368,9 @@
 			const page: unknown = await response.json();
 			if (!isOpsQueuePage(page)) throw new Error('Daleel returned an invalid queue.');
 			if (controller.signal.aborted || id !== route?.id || status !== filter) return;
-			latestCounts = { routeId: id, counts: page.counts };
-			queueError = '';
-			const noLongerEligible = new Set(page.jobs.filter((job) => !eligible(job)).map((job) => job.id));
-			if (noLongerEligible.size) selected = selected.filter((job) => !noLongerEligible.has(job.id));
-			if (quiet && previous?.expanded) {
-				const refreshed = new Map(page.jobs.map((job) => [job.id, job]));
-				queueOverride = { ...previous, jobs: previous.jobs.map((job) => refreshed.get(job.id) ?? job) };
-				return;
-			}
-			const jobs = cursor && previous ? [...new Map([...previous.jobs, ...page.jobs].map((job) => [job.id, job])).values()] : page.jobs;
-			queueOverride = { ...page, jobs, routeId: id, filter: status, expanded: Boolean(cursor) };
+			updateQueue(page, id, status, cursor);
 		} catch (failure) {
-			if (!quiet && !controller.signal.aborted && id === route?.id && status === filter) {
+			if (!controller.signal.aborted && id === route?.id && status === filter) {
 				queueError = failure instanceof Error ? failure.message : 'The console could not load the queue.';
 			}
 		} finally {
@@ -382,14 +389,14 @@
 		});
 	});
 
-	async function loadFleet(quiet = false) {
-		if (quiet && fleetRequest) return;
+	async function loadFleet() {
+		fleetVersion++;
 		fleetRequest?.abort();
 		const controller = new AbortController();
 		fleetRequest = controller;
 		fleetDirty = false;
-		fleetBusy = !quiet;
-		if (!quiet) fleetError = '';
+		fleetBusy = true;
+		fleetError = '';
 		try {
 			const response = await fetch('/api/operations/fleet', {
 				cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)])
@@ -499,25 +506,50 @@
 	}
 
 	async function refreshLiveSnapshot() {
-		if (snapshot?.mode !== 'testnet' || document.hidden || busy || modal || reading) return;
+		if (snapshot?.mode !== 'testnet' || document.hidden || busy || modal || liveRequest) return;
+		const controller = new AbortController();
+		liveRequest = controller;
 		const expectedVersion = snapshotVersion;
-		reading = true;
+		const expectedQueueVersion = queueVersion;
+		const expectedFleetVersion = fleetVersion;
+		const expectedOperatorVersion = operatorVersion;
+		const requestedView = view;
+		const requestedRoute = requestedView === 'queue' ? route?.id : undefined;
+		const requestedFilter = filter;
+		const params = new URLSearchParams({ view: requestedView });
+		if (requestedRoute) {
+			params.set('routeId', requestedRoute);
+			if (requestedFilter !== 'all') params.set('status', requestedFilter);
+		}
+		const applies = () => !controller.signal.aborted && !document.hidden && snapshotVersion === expectedVersion && !busy && !modal;
 		try {
-			const response = await fetch('/api/operations', { cache: 'no-store', signal: AbortSignal.timeout(9000) });
+			const response = await fetch(`/api/operations/live?${params}`, {
+				cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)])
+			});
 			if (!response.ok) throw new Error('Operations refresh failed.');
 			const latest: unknown = await response.json();
-			if (!isOpsSnapshot(latest)) throw new Error('Daleel returned an invalid snapshot.');
-			if (snapshotVersion === expectedVersion && !busy && !modal) {
-				replaceSnapshot(latest);
-				if (route && view === 'queue') void loadJobs(route.id, filter, undefined, true);
-				else queueDirty = true;
-				if (view === 'overview') void loadFleet(true);
-				else fleetDirty = true;
-				void refreshOperator();
+			if (!isOperationsLiveWorkspace(latest)) throw new Error('Daleel returned an invalid workspace refresh.');
+			if (!applies()) return;
+			replaceSnapshot(latest.snapshot);
+			if (operatorVersion === expectedOperatorVersion && !operatorRequest) updateOperator(latest.operator);
+			if (view !== 'queue') queueDirty = true;
+			else if (requestedRoute && route?.id === requestedRoute && filter === requestedFilter && queueVersion === expectedQueueVersion && !queueRequest) {
+				queueDirty = false;
+				if (latest.queue) updateQueue(latest.queue, requestedRoute, requestedFilter, undefined, true);
+			}
+			if (view !== 'overview') fleetDirty = true;
+			else if (requestedView === 'overview' && fleetVersion === expectedFleetVersion && !fleetRequest) {
+				fleetDirty = false;
+				if (latest.fleet) {
+					fleetOverride = latest.fleet;
+					fleetError = '';
+				} else fleetError = 'Daleel could not load supplier counts.';
 			}
 		} catch {
-			if (snapshotVersion === expectedVersion && !busy && !modal) liveRefreshFailed = true;
-		} finally { reading = false; }
+			if (applies()) liveRefreshFailed = true;
+		} finally {
+			if (liveRequest === controller) liveRequest = undefined;
+		}
 	}
 
 	function updateOperator(identity: OperationsOperatorIdentity | null) {
@@ -527,6 +559,7 @@
 
 	async function refreshOperator() {
 		if (operatorRequest) return;
+		operatorVersion++;
 		const controller = new AbortController();
 		operatorRequest = controller;
 		operatorBusy = true;
@@ -551,7 +584,11 @@
 	onMount(() => {
 		const interval = window.setInterval(() => { reviewClock = Date.now(); void refreshLiveSnapshot(); }, 12_000);
 		const workspaceVisible = () => {
-			if (document.hidden) return;
+			if (document.hidden) {
+				liveRequest?.abort();
+				liveRequest = undefined;
+				return;
+			}
 			reviewClock = Date.now();
 			if (snapshot?.mode === 'testnet') void refreshLiveSnapshot();
 			else if (snapshot) void refreshOperator();
@@ -560,6 +597,7 @@
 		return () => {
 			window.clearInterval(interval);
 			document.removeEventListener('visibilitychange', workspaceVisible);
+			liveRequest?.abort();
 			queueRequest?.abort();
 			fleetRequest?.abort();
 			activityRequest?.abort();

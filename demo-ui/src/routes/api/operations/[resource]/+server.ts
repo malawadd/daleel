@@ -1,8 +1,8 @@
 import { json } from '@sveltejs/kit';
-import { evidenceFilename } from '../../../../lib/operations.js';
+import { evidenceFilename, type OperationsLiveWorkspace } from '../../../../lib/operations.js';
 import {
-	isOperationsReadAllowed, OperationsBridgeError, readAuditQuery, readEvidenceQuery, readOperationsAudit,
-	readOperationsEvidence, readOperationsFleet, readOperationsOperator, readOperationsQueue, readQueueQuery
+	isOperationsReadAllowed, OperationsBridgeError, readAuditQuery, readEvidenceQuery, readLiveWorkspaceQuery,
+	readOperations, readOperationsAudit, readOperationsEvidence, readOperationsFleet, readOperationsOperator, readOperationsQueue, readQueueQuery
 } from '../../../../lib/server/operations-bridge.js';
 import type { RequestHandler } from './$types';
 
@@ -16,6 +16,16 @@ export const GET: RequestHandler = async ({ params, url, request, getClientAddre
 	if (!locals.operationsProxy && !isOperationsReadAllowed(url, request.headers, getClientAddress)) return failure(403, 'Open the Daleel operations console on this computer.');
 	const bearer = locals.operationsProxy?.bearer;
 	try {
+		if (params.resource === 'live') {
+			const scope = readLiveWorkspaceQuery(url.searchParams);
+			const [snapshot, operator, queue, fleet] = await Promise.all([
+				readOperations(bearer),
+				locals.operationsProxy?.identity ?? readOperationsOperator().catch(() => null),
+				scope.view === 'queue' && scope.queue ? readOperationsQueue(scope.queue, bearer).catch(() => null) : null,
+				scope.view === 'overview' ? readOperationsFleet(bearer).catch(() => null) : null
+			]);
+			return json({ snapshot, operator, queue, fleet } satisfies OperationsLiveWorkspace, { headers: noCache });
+		}
 		if (params.resource === 'queue') {
 			return json(await readOperationsQueue(readQueueQuery(url.searchParams), bearer), { headers: noCache });
 		}

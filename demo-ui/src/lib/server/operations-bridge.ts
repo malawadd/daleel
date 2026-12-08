@@ -134,6 +134,27 @@ export function readAuditQuery(query: URLSearchParams): OpsAuditQuery {
 
 type EvidenceQuery = { routeId: string; approvalEventId?: number };
 
+type LiveWorkspaceQuery = { view: 'overview' | 'activity' | 'routes' } |
+	{ view: 'queue'; queue?: { routeId: string; status?: OpsQueueQuery['status'] } };
+
+export function readLiveWorkspaceQuery(query: URLSearchParams): LiveWorkspaceQuery {
+	const view = query.get('view');
+	if (view !== 'queue' && view !== 'overview' && view !== 'activity' && view !== 'routes') {
+		throw new OperationsBridgeError(400, 'Select a workspace view.');
+	}
+	const allowed = view === 'queue' ? ['view', 'routeId', 'status'] : ['view'];
+	if ([...query.keys()].some((name) => !allowed.includes(name) || query.getAll(name).length !== 1)) {
+		throw new OperationsBridgeError(400, 'Use only the filters for this workspace view.');
+	}
+	if (view !== 'queue') return { view };
+	const routeId = query.get('routeId');
+	const status = query.get('status');
+	if (routeId === null && status === null) return { view };
+	if (routeId === null || !isContextId(routeId)) throw new OperationsBridgeError(400, 'Select one supplier route.');
+	if (status !== null && !isJobStatus(status)) throw new OperationsBridgeError(400, 'The job status is invalid.');
+	return { view, queue: { routeId, status: status ?? undefined } };
+}
+
 export function readEvidenceQuery(query: URLSearchParams): EvidenceQuery {
 	const allowed = ['routeId', 'approvalEventId'];
 	if ([...query.keys()].some((name) => !allowed.includes(name) || query.getAll(name).length !== 1)) {
