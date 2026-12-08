@@ -12,7 +12,7 @@ import type { SignedHandoverEvidence } from './evidence.js';
 import { describeIntakeContract } from './intake-contract.js';
 import { SupplierRuntimeProbeError, verifySupplierRuntime } from './probe.js';
 import type { OperationsStore } from './store.js';
-import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsFleetSummary, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot } from './types.js';
+import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsFleetSummary, OpsIntakeJobStatus, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot } from './types.js';
 
 export class OperationsError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
@@ -90,6 +90,11 @@ export class DaleelOperations {
 
   fleet(): OpsFleetSummary {
     return this.options.store.fleet();
+  }
+
+  /** Use the route ID obtained from the authenticated intake binding. */
+  intakeStatus(routeId: string, jobId: string): OpsIntakeJobStatus | undefined {
+    return this.options.store.intakeStatus(routeId, jobId);
   }
 
   handoverEvidence(routeId: string): SignedHandoverEvidence {

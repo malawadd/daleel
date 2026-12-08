@@ -13,6 +13,7 @@ import { jobStatuses } from './types.js';
 import type { JobStatus, OpsAction, OpsAuditQuery, OpsQueueQuery } from './types.js';
 
 const base = '/v1/operations';
+const jobUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 interface IntakeBinding { token: string; routeId: string }
 
@@ -46,6 +47,14 @@ function invalidQuery(): never {
 function validateParameters(query: URLSearchParams, allowed: readonly string[]): void {
   const names = [...query.keys()];
   if (names.length !== new Set(names).size || names.some((name) => !allowed.includes(name))) invalidQuery();
+}
+
+function parseIntakeJobId(query: URLSearchParams): string {
+  const jobId = query.get('jobId');
+  if (query.size !== 1 || jobId === null || !jobUuid.test(jobId)) {
+    throw new OperationsError(400, 'INVALID_QUERY', 'Provide one jobId parameter containing a UUID.');
+  }
+  return jobId;
 }
 
 function pageLimit(query: URLSearchParams): number | undefined {
@@ -231,6 +240,14 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
         validatePayload(body.payload);
         const result = service.enqueue({ routeId: binding.routeId, requestId: body.requestId, subject: body.subject, payload: body.payload }, `integration:${binding.routeId}`);
         return sendJson(response, result.duplicate ? 200 : 201, { id: result.job.id, status: result.job.status, duplicate: result.duplicate });
+      }
+      if (path === `${base}/intake/status`) {
+        const { routeId } = accessIntake(request, intake);
+        if (request.method !== 'GET') return rejectReadOnlyMethod(response);
+        const jobId = parseIntakeJobId(new URLSearchParams(queryStart === -1 ? '' : target.slice(queryStart + 1)));
+        const status = service.intakeStatus(routeId, jobId);
+        if (!status) throw new OperationsError(404, 'JOB_NOT_FOUND', 'No job matches that ID for this intake credential.');
+        return sendJson(response, 200, status);
       }
       if (path !== `${base}/snapshot` && path !== `${base}/action` && path !== `${base}/queue` &&
           path !== `${base}/evidence` && path !== `${base}/audit` && path !== `${base}/operator` &&

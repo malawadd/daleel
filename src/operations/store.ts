@@ -7,7 +7,7 @@ import { createHandoverEvidenceSigner } from './evidence.js';
 import type { HandoverEvidenceJob, HandoverEvidenceSigner, SignedHandoverEvidence } from './evidence.js';
 import { describeIntakeContract, matchesIntakeContract } from './intake-contract.js';
 import { jobStatuses } from './types.js';
-import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle } from './types.js';
+import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle } from './types.js';
 
 const CLAIM_LIFETIME_MS = 180_000;
 const MAX_SUBJECT_BYTES = 512;
@@ -141,6 +141,7 @@ const schema = `
   ) STRICT;
   CREATE INDEX IF NOT EXISTS ops_jobs_by_creation ON ops_jobs(created_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS ops_jobs_by_route_creation ON ops_jobs(route_id, created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS ops_jobs_by_route_id ON ops_jobs(route_id, id);
   CREATE INDEX IF NOT EXISTS ops_jobs_by_route_status_creation ON ops_jobs(route_id, status, created_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS ops_jobs_by_status_creation ON ops_jobs(status, created_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS ops_jobs_by_claim ON ops_jobs(claim_expires_at) WHERE status = 'dispatching';
@@ -454,6 +455,15 @@ export class OperationsStore {
   getJob(id: string): OpsJob | undefined {
     const row = this.database.prepare(`SELECT ${jobColumns} FROM ops_jobs WHERE id = ?`).get(id);
     return row && this.normalizeJob(row);
+  }
+
+  intakeStatus(routeId: string, jobId: string): OpsIntakeJobStatus | undefined {
+    const row = this.database.prepare(`
+      SELECT id, status, updated_at
+      FROM ops_jobs INDEXED BY ops_jobs_by_route_id
+      WHERE route_id = ? AND id = ?
+    `).get(routeId, jobId.toLowerCase());
+    return row && { id: String(row.id), status: row.status as JobStatus, updatedAt: Number(row.updated_at) };
   }
 
   listJobs(limit = SUMMARY_LIMIT): OpsJob[] {

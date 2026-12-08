@@ -63,6 +63,12 @@ export interface OpsJob {
   resolution?: { outcome: JobResolution; note: string; receiptId?: string; resolvedAt: number };
 }
 
+export interface OpsIntakeJobStatus {
+  id: string;
+  status: JobStatus;
+  updatedAt: number;
+}
+
 export interface OpsQueueQuery {
   routeId?: string;
   status?: JobStatus;

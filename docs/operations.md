@@ -95,6 +95,8 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4410/v1/operations/intake `
 
 Reuse the same stable `requestId` for a retry of the same payload, such as the source system's ticket ID. Use a distinct request ID for distinct work. Intake queues work for operator release. The intake credential cannot observe or approve a handover, release jobs, or read the operator snapshot.
 
+Keep the job UUID from the intake acknowledgement. The same route-bound credential can [check that job’s status](operations-intake-status.md) without operator access.
+
 The operator API can page through the whole queue using `GET /v1/operations/queue`. Use `routeId` to select a supplier and `status` to filter jobs. Each page returns route-wide counts by status and a `nextCursor` to use with the same filters. Pages contain 30 jobs by default and accept `limit` from 1 to 100. New jobs above the current page are visible on refresh. The console uses the compact snapshot for route state and recent activity.
 
 To leave a supplier, [drain and retire its route](operations-lifecycle.md). Draining stops new intake while operators finish existing work. Retirement clears the locally stored supplier credential and keeps receipts and history accessible.
