@@ -5,6 +5,7 @@ import { MAX_JOB_BYTES } from '../protocol.js';
 import type { DispatchResult } from '../types.js';
 import { createHandoverEvidenceSigner } from './evidence.js';
 import type { HandoverEvidenceJob, HandoverEvidenceSigner, SignedHandoverEvidence } from './evidence.js';
+import { describeIntakeContract, matchesIntakeContract } from './intake-contract.js';
 import { jobStatuses } from './types.js';
 import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle } from './types.js';
 
@@ -127,7 +128,7 @@ const schema = `
   CREATE TABLE IF NOT EXISTS ops_routes (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, policy TEXT NOT NULL, supplier_token BLOB NOT NULL,
     review TEXT, paused INTEGER NOT NULL CHECK (paused IN (0, 1)), version INTEGER NOT NULL,
-    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ${lifecycleColumn}
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ${lifecycleColumn}, intake_contract TEXT
   ) STRICT;
   CREATE TABLE IF NOT EXISTS ops_jobs (
     id TEXT PRIMARY KEY, route_id TEXT NOT NULL REFERENCES ops_routes(id), request_id TEXT NOT NULL,
@@ -154,9 +155,9 @@ const schema = `
 `;
 
 type Row = Record<string, SQLOutputValue>;
-type AuditDetails = Pick<OpsAuditEvent, 'note' | 'evidenceId' | 'approval' | 'observation'>;
+type AuditDetails = Pick<OpsAuditEvent, 'note' | 'evidenceId' | 'approval' | 'observation' | 'intakeContractDigest'>;
 
-const routeColumns = 'id, name, policy, review, paused, version, created_at, lifecycle';
+const routeColumns = 'id, name, policy, review, paused, version, created_at, lifecycle, intake_contract';
 const jobColumns = 'id, route_id, request_id, subject, status, created_at, updated_at, attempts, evidence, resolution';
 
 function emptyJobCounts(): Record<JobStatus, number> {
@@ -176,12 +177,22 @@ function parseJson<T>(value: string): T {
   }
 }
 
+function storedIntakeContract(value: SQLOutputValue | undefined): ReturnType<typeof describeIntakeContract> | undefined {
+  if (value === null) return undefined;
+  try {
+    return describeIntakeContract(parseJson<unknown>(String(value)));
+  } catch {
+    throw new OperationsStoreError('STORE_RECORD_UNREADABLE');
+  }
+}
+
 function normalizeRoute(row: Row): OpsRoute {
   return {
     id: String(row.id), name: String(row.name), policy: parseJson<RoutePolicy>(String(row.policy)),
     lifecycle: row.lifecycle as OpsRouteLifecycle, paused: row.paused === 1,
     version: Number(row.version), createdAt: Number(row.created_at),
     ...(row.review === null ? {} : { review: parseJson<OpsReview>(String(row.review)) }),
+    ...storedIntakeContract(row.intake_contract),
   };
 }
 
@@ -227,9 +238,16 @@ export class OperationsStore {
           } else {
             this.database.prepare('INSERT INTO ops_meta VALUES (1, ?, ?)').run(salt, expected);
           }
-          if (!this.database.prepare('PRAGMA table_info(ops_routes)').all().some(({ name }) => name === 'lifecycle')) {
+          const routeFields = new Set(this.database.prepare('PRAGMA table_info(ops_routes)').all().map(({ name }) => name));
+          if (!routeFields.has('lifecycle')) {
             this.database.exec(`ALTER TABLE ops_routes ADD COLUMN ${lifecycleColumn}`);
           }
+          if (!routeFields.has('intake_contract')) this.database.exec('ALTER TABLE ops_routes ADD COLUMN intake_contract TEXT');
+          this.database.exec(`
+            CREATE TRIGGER IF NOT EXISTS ops_routes_immutable_intake_contract
+            BEFORE UPDATE OF intake_contract ON ops_routes WHEN OLD.intake_contract IS NOT NEW.intake_contract
+            BEGIN SELECT RAISE(ABORT, 'Use a new route ID to change the intake contract.'); END
+          `);
           return { crypto, salt };
         } catch (error) {
           crypto.close();
@@ -264,18 +282,24 @@ export class OperationsStore {
     this.database.prepare('UPDATE ops_audit SET details = ? WHERE id = ?').run(sealed, row.lastInsertRowid);
   }
 
-  createRoute({ name, policy, supplierToken }: ConnectRoute, actor: string): OpsRoute {
+  createRoute({ name, policy, supplierToken, intakeContract }: ConnectRoute, actor: string): OpsRoute {
     const { routeId } = policy;
+    let scope: ReturnType<typeof describeIntakeContract> | undefined;
+    if (intakeContract !== undefined) {
+      try { scope = describeIntakeContract(intakeContract); }
+      catch { throw new OperationsStoreError('INVALID_INTAKE_CONTRACT'); }
+    }
     return this.transaction(() => {
       const timestamp = this.now();
       const sealed = this.crypto.seal(supplierToken, aad('token', routeId));
       const result = this.database.prepare(`
-        INSERT INTO ops_routes (id, name, policy, supplier_token, paused, version, created_at, updated_at)
-        VALUES (?, ?, ?, ?, 0, 1, ?, ?) ON CONFLICT (id) DO NOTHING
-      `).run(routeId, name, JSON.stringify(policy), sealed, timestamp, timestamp);
+        INSERT INTO ops_routes (id, name, policy, supplier_token, paused, version, created_at, updated_at, intake_contract)
+        VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?) ON CONFLICT (id) DO NOTHING
+      `).run(routeId, name, JSON.stringify(policy), sealed, timestamp, timestamp,
+        scope ? JSON.stringify(scope.intakeContract) : null);
       if (Number(result.changes) !== 1) throw new OperationsStoreError('ROUTE_EXISTS');
-      this.audit('route_connected', actor, routeId);
-      return { id: routeId, name, policy: structuredClone(policy), lifecycle: 'active', paused: false, version: 1, createdAt: timestamp };
+      this.audit('route_connected', actor, routeId, undefined, { intakeContractDigest: scope?.intakeContractDigest });
+      return { id: routeId, name, policy: structuredClone(policy), lifecycle: 'active', paused: false, version: 1, createdAt: timestamp, ...scope };
     });
   }
 
@@ -298,7 +322,8 @@ export class OperationsStore {
   saveReview(routeId: string, review: OpsReview, expectedVersion: number, actor = 'system'): boolean {
     return this.transaction(() => {
       const route = this.getRoute(routeId);
-      if (!route || route.lifecycle === 'retired' || route.version !== expectedVersion) return false;
+      if (!route || route.lifecycle === 'retired' || route.version !== expectedVersion ||
+          review.intakeContractDigest !== route.intakeContractDigest) return false;
       const previous = route.review;
       if (previous && (BigInt(review.checkpoint.height) < BigInt(previous.checkpoint.height) ||
           (review.checkpoint.height === previous.checkpoint.height &&
@@ -319,11 +344,14 @@ export class OperationsStore {
   approve(routeId: string, expectedVersion: number, approval: ReviewedApproval, actor: string, note: string): boolean {
     return this.transaction(() => {
       const route = this.getRoute(routeId);
-      if (!route || route.lifecycle === 'retired' || route.version !== expectedVersion || !approvalMatches(approval, route.review)) return false;
+      if (!route || route.lifecycle === 'retired' || route.version !== expectedVersion ||
+          route.review?.intakeContractDigest !== route.intakeContractDigest || !approvalMatches(approval, route.review)) return false;
       const policy = { ...route.policy, reviewedApproval: approval };
       this.database.prepare('UPDATE ops_routes SET policy = ?, version = version + 1, updated_at = ? WHERE id = ?')
         .run(JSON.stringify(policy), this.now(), routeId);
-      this.audit('successor_approved', actor, routeId, undefined, { note, approval, evidenceId: route.review?.id });
+      this.audit('successor_approved', actor, routeId, undefined, {
+        note, approval, evidenceId: route.review?.id, intakeContractDigest: route.intakeContractDigest,
+      });
       return true;
     });
   }
@@ -388,10 +416,14 @@ export class OperationsStore {
         if (stored.length !== fingerprint.length || !timingSafeEqual(stored, fingerprint)) throw new OperationsStoreError('REQUEST_CONFLICT');
         return { job: this.normalizeJob(previous), duplicate: true };
       }
-      const route = this.database.prepare('SELECT lifecycle FROM ops_routes WHERE id = ?').get(routeId);
+      const route = this.database.prepare('SELECT lifecycle, intake_contract FROM ops_routes WHERE id = ?').get(routeId);
       if (!route) throw new OperationsStoreError('ROUTE_NOT_FOUND');
       if (route.lifecycle !== 'active') {
         throw new OperationsStoreError(route.lifecycle === 'draining' ? 'ROUTE_DRAINING' : 'ROUTE_RETIRED');
+      }
+      const scope = storedIntakeContract(route.intake_contract);
+      if (scope && !matchesIntakeContract(scope.intakeContract, parseJson<unknown>(raw))) {
+        throw new OperationsStoreError('INTAKE_CONTRACT_MISMATCH');
       }
       const id = randomUUID();
       const timestamp = this.now();

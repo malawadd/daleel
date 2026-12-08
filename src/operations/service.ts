@@ -9,6 +9,7 @@ import { dispatchStorageKey } from '../store.js';
 import type { SqliteGateStore } from '../store.js';
 import type { ChainReader, DispatchResult, SupplierTransport } from '../types.js';
 import type { SignedHandoverEvidence } from './evidence.js';
+import { describeIntakeContract } from './intake-contract.js';
 import { SupplierRuntimeProbeError, verifySupplierRuntime } from './probe.js';
 import type { OperationsStore } from './store.js';
 import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsFleetSummary, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot } from './types.js';
@@ -54,10 +55,13 @@ function requireLiveSupplier(route: OpsRoute): void {
 
 function reviewPoint(route: OpsRoute, authority: AuthorityInspection): OpsReview {
   const { routeId: _id, ...point } = authority;
-  const id = createHash('sha256').update(JSON.stringify([
+  const { intakeContractDigest } = route;
+  const review = [
     route.id, route.version, point.owner, point.keyHex, point.custodyEpoch, point.bindingRevision,
-  ])).digest('hex');
-  return { ...point, id, observedAt: Date.now() };
+    ...(intakeContractDigest ? [intakeContractDigest] : []),
+  ];
+  const id = createHash('sha256').update(JSON.stringify(review)).digest('hex');
+  return { ...point, id, observedAt: Date.now(), ...(intakeContractDigest && { intakeContractDigest }) };
 }
 
 export class DaleelOperations {
@@ -166,7 +170,14 @@ export class DaleelOperations {
     }
     const id = input.policy.routeId;
     if (store.getRoute(id)) throw new OperationsError(409, 'ROUTE_EXISTS', 'A route already uses that ID.');
-    const draft: OpsRoute = { id, name, policy: input.policy, lifecycle: 'active', version: 1, paused: false, createdAt: Date.now() };
+    let scope: ReturnType<typeof describeIntakeContract> | undefined;
+    if (input.intakeContract !== undefined) {
+      try { scope = describeIntakeContract(input.intakeContract); }
+      catch {
+        throw new OperationsError(400, 'INVALID_INTAKE_CONTRACT', 'Use a valid version 1 intake contract with supported fields and string limits.');
+      }
+    }
+    const draft: OpsRoute = { id, name, policy: input.policy, lifecycle: 'active', version: 1, paused: false, createdAt: Date.now(), ...scope };
     const transport = this.transport(draft, input.supplierToken);
     let gate;
     try { gate = this.gate(draft, transport); }
@@ -178,7 +189,7 @@ export class DaleelOperations {
       }
       return point;
     });
-    const route = store.createRoute({ ...input, name }, actor);
+    const route = store.createRoute({ name, policy: draft.policy, supplierToken: input.supplierToken, intakeContract: scope?.intakeContract }, actor);
     store.saveReview(route.id, reviewPoint(route, confirmed), route.version, actor);
     return `Connected ${route.name} after verifying its authority and supplier proof.`;
   }

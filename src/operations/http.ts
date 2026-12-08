@@ -84,7 +84,7 @@ function parseAction(body: unknown): OpsAction {
   const text = (...names: string[]) => { if (names.some((name) => typeof body[name] !== 'string')) invalidAction(); };
   switch (body.type) {
     case 'connect':
-      check(['name', 'policy', 'supplierToken']);
+      check(['name', 'policy', 'supplierToken', ...(Object.hasOwn(body, 'intakeContract') ? ['intakeContract'] : [])]);
       text('name', 'supplierToken');
       if (!isRecord(body.policy) || !isRecord(body.policy.enrollment)) invalidAction();
       break;
@@ -163,6 +163,8 @@ function sendError(response: ServerResponse, error: unknown): void {
       INVALID_ROUTE_LIFECYCLE: [400, 'Choose draining or retired for the route.'],
       JOB_NOT_FOUND: [404, 'That job does not exist in the selected route.'],
       INVALID_PAYLOAD: [400, 'The job payload must be valid JSON within the size limit.'],
+      INVALID_INTAKE_CONTRACT: [400, 'Use a valid version 1 intake contract with supported fields and string limits.'],
+      INTAKE_CONTRACT_MISMATCH: [422, 'The job payload does not match the route intake contract.'],
       INVALID_SUBJECT: [400, 'The job subject is invalid or too large.'],
       INVALID_LIMIT: [400, 'The page size must be from 1 to 100.'],
       INVALID_QUEUE_STATUS: [400, 'Choose a supported queue status.'],

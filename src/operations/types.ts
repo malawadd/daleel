@@ -1,5 +1,6 @@
 import type { ReviewedApproval, RoutePolicy } from '../policy.js';
 import type { Checkpoint, DispatchResult } from '../types.js';
+import type { OpsIntakeContract } from './intake-contract.js';
 
 export type OpsMode = 'fixture' | 'testnet';
 export type FixtureStage = 'original' | 'transferred' | 'rebound';
@@ -18,6 +19,7 @@ export interface OpsReview {
   keyHex: string | null;
   custodyEpoch: string;
   bindingRevision: string;
+  intakeContractDigest?: string;
   history?: { checkpoint: Checkpoint; target: Checkpoint };
 }
 
@@ -30,12 +32,15 @@ export interface OpsRoute {
   version: number;
   createdAt: number;
   review?: OpsReview;
+  intakeContract?: OpsIntakeContract;
+  intakeContractDigest?: string;
 }
 
 export interface ConnectRoute {
   name: string;
   policy: RoutePolicy;
   supplierToken: string;
+  intakeContract?: OpsIntakeContract;
 }
 
 export interface EnqueueJob {
@@ -91,6 +96,7 @@ export interface OpsAuditEvent {
   jobId?: string;
   note?: string;
   evidenceId?: string;
+  intakeContractDigest?: string;
   approval?: ReviewedApproval;
   observation?: Pick<OpsReview, 'owner' | 'keyHex' | 'custodyEpoch' | 'bindingRevision' | 'checkpoint'>;
 }

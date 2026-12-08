@@ -171,7 +171,7 @@ test('Zendesk webhook rejects tampering, stale timestamps, wrong accounts, unsup
 });
 
 test('Zendesk webhook distinguishes outage retries from conflicting events and a closed route', async () => {
-  const statuses = [503, 409, 410];
+  const statuses = [503, 409, 410, 422];
   const server = await webhook({ fetch: async () => new Response(null, { status: statuses.shift() }) });
   try {
     const unavailable = await send(server);
@@ -186,6 +186,10 @@ test('Zendesk webhook distinguishes outage retries from conflicting events and a
     assert.equal(closed.status, 410);
     assert(!closed.headers.has('retry-after'));
     assert.deepEqual(await closed.json(), { error: 'ROUTE_CLOSED' });
+    const scope = await send(server);
+    assert.equal(scope.status, 422);
+    assert(!scope.headers.has('retry-after'));
+    assert.deepEqual(await scope.json(), { error: 'TICKET_OUTSIDE_DATA_SCOPE' });
   } finally { await close(server); }
 });
 

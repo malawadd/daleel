@@ -85,6 +85,8 @@ Enable a route-bound intake token and use `POST /v1/operations/intake` with `Aut
 
 Zendesk administrators can connect the [signed ticket intake adapter](zendesk.md) to queue minimal ticket metadata without an API token. Use the generic intake API below for other source systems.
 
+When connecting a supplier, the buyer can set an [intake contract](operations-intake-contracts.md) declaring exactly which metadata fields this route may receive. The queue validates that contract before storing new work, and the review can identify the immutable contract alongside the successor binding.
+
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4410/v1/operations/intake `
   -Headers @{ Authorization = 'Bearer daleel-operations-fixture-intake' } `

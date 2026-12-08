@@ -67,6 +67,7 @@ The connector verifies HMAC-SHA256 over the original timestamp and raw HTTP body
 | `200` | Operations already has the same event metadata. |
 | `400`, `403`, `413`, `415` | Invalid event, failed verification, oversized body, or unsupported encoding. |
 | `422` | The same event key was already used for different projected metadata. Check the webhook activity and the Operations queue. |
+| `422` with `TICKET_OUTSIDE_DATA_SCOPE` | The projected metadata did not meet the buyer's route contract. Compare it with the [Zendesk contract example](operations-intake-contracts.md). |
 | `410` | The Daleel supplier route is draining or retired. Change the upstream rule before sending new events to a replacement route. |
 | `503` with `Retry-After: 5` | The Operations intake did not acknowledge the job. Zendesk can retry this response. |
 

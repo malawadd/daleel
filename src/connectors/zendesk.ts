@@ -167,6 +167,7 @@ function makeHandler({
         return sendJson(response, status === 201 ? 202 : 200, { accepted: true, duplicate: status === 200 });
       }
       if (status === 409) throw new HttpInputError(422, 'EVENT_CONFLICT');
+      if (status === 422) throw new HttpInputError(422, 'TICKET_OUTSIDE_DATA_SCOPE');
       if (status === 410) throw new HttpInputError(410, 'ROUTE_CLOSED');
       response.setHeader('retry-after', '5');
       throw new HttpInputError(503, 'OPERATIONS_UNAVAILABLE');
