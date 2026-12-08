@@ -8,6 +8,7 @@
 	import Icon from './Icon.svelte';
 	import IntakeContractEditor from './IntakeContractEditor.svelte';
 	import IntakeContractFields from './IntakeContractFields.svelte';
+	import RequestIdLookup from './RequestIdLookup.svelte';
 	import SuccessorCanaryCard from './SuccessorCanaryCard.svelte';
 	import SuccessorEndpointReview from './SuccessorEndpointReview.svelte';
 	import './operations.css';
@@ -344,6 +345,12 @@
 	function openRouteQueue(item: OpsRoute, status: Filter = 'all') {
 		search = '';
 		void moveWorkspace({ view: 'queue', routeId: item.id, filter: status }, true);
+	}
+
+	function openJobFromLookup(job: OpsJob, trigger: HTMLButtonElement): boolean {
+		if (view !== 'queue' || route?.id !== job.routeId || busy || modal) return false;
+		void openModal({ kind: 'job', job }, trigger);
+		return true;
 	}
 
 	function routeChoice(item: OpsRoute): string {
@@ -1149,7 +1156,10 @@
 										<button type="button" aria-pressed={filter === item.id} aria-label={count == null ? item.label : `${item.label}, ${count} ${count === 1 ? 'job' : 'jobs'}`} onclick={() => chooseFilter(item.id)}>{item.label}{#if count != null}<span class="ops-filter-count">{count}</span>{/if}</button>
 									{/each}
 								</div>
-								<label class="ops-search"><Icon name="search" size={14} /><input type="search" aria-label="Search loaded jobs" placeholder="Search loaded jobs" bind:value={search} /></label>
+								<div class="ops-queue-searches">
+									<label class="ops-search"><Icon name="search" size={14} /><input type="search" aria-label="Search loaded jobs" placeholder="Search loaded jobs" bind:value={search} /></label>
+									{#key `${route.id}:${filter}`}<RequestIdLookup routeId={route.id} openJob={openJobFromLookup} />{/key}
+								</div>
 							</div>
 							{#if showSelection && (visibleCandidates.length || selected.length)}
 								<div class="ops-selection-bar" role="group" aria-label="Release selection">

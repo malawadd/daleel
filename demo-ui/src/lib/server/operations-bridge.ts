@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
-	isJobStatus, isOperationsFleetSummary, isOperationsOperatorIdentity, isOpsActionResult, isOpsAuditPage, isOpsEvidenceEnvelope, isOpsJob, isOpsQueuePage, isOpsSnapshot,
+	isJobStatus, isOperationsFleetSummary, isOperationsOperatorIdentity, isOperationsRequestId, isOpsActionResult, isOpsAuditPage, isOpsEvidenceEnvelope, isOpsJob, isOpsQueuePage, isOpsSnapshot,
 	type OperationsFleetSummary, type OperationsOperatorIdentity, type OpsAction, type OpsActionResult, type OpsAuditPage, type OpsAuditQuery, type OpsJob,
 	type OpsQueuePage, type OpsQueueQuery, type OpsSnapshot, type SignedHandoverEvidence
 } from '../operations.js';
@@ -177,20 +177,28 @@ function isContextId(value: string): boolean {
 	return /^[\x21-\x7e]{1,256}$/.test(value);
 }
 
-type JobQuery = { routeId: string; jobId: string };
+type JobQuery = { routeId: string } & ({ jobId: string; requestId?: never } | { requestId: string; jobId?: never });
 
 export function readJobQuery(query: URLSearchParams): JobQuery {
 	const routeId = query.get('routeId');
 	const jobId = query.get('jobId');
-	if ([...query.keys()].length !== 2 || routeId === null || jobId === null || !isContextId(routeId) || !isContextId(jobId)) {
-		throw new OperationsBridgeError(400, 'Select one job and its supplier route.');
+	const requestId = query.get('requestId');
+	if ([...query.keys()].length === 2 && routeId !== null && isContextId(routeId)) {
+		if (jobId !== null && isContextId(jobId)) return { routeId, jobId };
+		if (isOperationsRequestId(requestId)) return { routeId, requestId };
 	}
-	return { routeId, jobId };
+	throw new OperationsBridgeError(400, 'Use one job or request ID and its supplier route.');
 }
 
 export async function readOperationsJob(query: JobQuery, bearer?: string): Promise<OpsJob> {
-	const job = await request('job', new URLSearchParams(query), bearer);
-	if (!isOpsJob(job) || job.id !== query.jobId || job.routeId !== query.routeId) throw new Error('The operations bridge returned an invalid job.');
+	const params = new URLSearchParams({ routeId: query.routeId });
+	if (query.jobId !== undefined) params.set('jobId', query.jobId);
+	else params.set('requestId', query.requestId);
+	const job = await request('job', params, bearer);
+	if (!isOpsJob(job) || job.routeId !== query.routeId ||
+		(query.jobId !== undefined ? job.id !== query.jobId : job.requestId !== query.requestId)) {
+		throw new Error('The operations bridge returned an invalid job.');
+	}
 	return job;
 }
 

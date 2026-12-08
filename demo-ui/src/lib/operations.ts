@@ -12,6 +12,7 @@ export type { RoutePolicy } from '../../../src/policy.js';
 export type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
 export type { OpsIntakeContract, OpsIntakeField, OpsIntakeFieldType } from '../../../src/operations/intake-contract.js';
 export type { OperationsOperatorIdentity, OperationsPermission } from '../../../src/operations/operators.js';
+export { isOperationsRequestId } from '../../../src/operations/types.js';
 export { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES };
 
 const actionTypes = ['connect', 'enqueue', 'observe', 'stage-successor-endpoint', 'cancel-successor-endpoint', 'approve',

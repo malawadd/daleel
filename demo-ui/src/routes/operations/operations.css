@@ -104,6 +104,11 @@
 .ops-filter-tabs button:hover { color: var(--ops-ink); background: #eef3e9; }
 .ops-filter-tabs button[aria-pressed='true'] { color: #24523d; background: #e7efdf; }
 .ops-filter-count { margin-inline-start: .27rem; color: #586b5c; font: 400 .6rem/1.2 var(--mono); }
+.ops-queue-searches { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; min-width: 0; max-width: 100%; }
+.ops-request-lookup { min-width: 0; }
+.ops-request-lookup.expanded { flex: 1 1 100%; }
+.ops-request-form:not([hidden]) { display: grid; gap: .23rem; max-width: 22rem; margin-top: .35rem; padding: .44rem .52rem; border: 1px solid var(--ops-border); border-radius: .42rem; background: #fafbf4; }
+.ops-request-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .35rem; }
 .ops-search { display: flex; align-items: center; gap: .38rem; color: #627266; border: 1px solid var(--ops-border); border-radius: .39rem; padding: .27rem .48rem; min-width: 0; background: #fffefa; }
 .ops-search:focus-within { border-color: #669475; }
 .ops-search input { min-width: 3.75rem; max-width: 9.3rem; padding: 0; border: none; outline: 0; color: var(--ops-ink); background: transparent; font-family: inherit; font-size: .74rem; font-weight: 650; line-height: 1.42; }
