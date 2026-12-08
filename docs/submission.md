@@ -4,9 +4,9 @@
 
 **Code** [malawadd/daleel](https://github.com/malawadd/daleel)
 
-**Video** [Daleel buyer handover walkthrough](https://github.com/malawadd/daleel/releases/download/v0.4.0/Daleel-Buyer-Handover.mp4) · [Captions](https://github.com/malawadd/daleel/releases/download/v0.4.0/Daleel-Buyer-Handover.vtt) · [Original Testnet replay](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
+**Video** [Daleel buyer handover walkthrough](https://github.com/malawadd/daleel/releases/download/v0.4.1/Daleel-Buyer-Handover.mp4) · [Captions](https://github.com/malawadd/daleel/releases/download/v0.4.1/Daleel-Buyer-Handover.vtt) · [Original Testnet replay](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
 
-Concordium lists the submission deadline as December 9, 2026 at 23:59 UTC, or December 10 at 02:59 in Riyadh, and a maximum video length of three minutes. The narrated walkthrough runs for 2 minutes and 48 seconds. [Sponsor announcement](https://www.concordium.com/article/concordium-trusted-agents-hackathon-encode-club)
+Concordium lists the submission deadline as December 9, 2026 at 23:59 UTC, or December 10 at 02:59 in Riyadh, and a maximum video length of three minutes. The narrated walkthrough runs for 2 minutes and 52 seconds. [Sponsor announcement](https://www.concordium.com/article/concordium-trusted-agents-hackathon-encode-club)
 
 **One-line description** Daleel gives buyers control over queued work when an external AI agent changes operators.
 
@@ -16,7 +16,7 @@ When an external support agent changes operators, pending customer work needs a 
 
 On Testnet agent **2045**, two independent local HTTPS listeners handled the outgoing and successor operators. The buyer held two jobs through restart, removed the old endpoint, and proved the replacement before approving it. A separate named dispatcher released one job and received its signed receipt. The other job stayed held. Daleel also recovered the original supplier’s lost reply from its archived signature without another execution. [Two-endpoint Testnet record](operations-endpoint-handover-evidence.json)
 
-Buyers can connect signed Zendesk, Intercom, or Dixa events, use the route-bound HTTP client, or call the same intake tools from an MCP host. The supplier can wrap an existing service and sign a receipt after that service confirms completion. A separate Testnet rehearsal ran the standalone HTTPS supplier and a Python worker, inspected one committed result, and verified the receipt with the finalized runtime key. [Buyer integrations](../README.md#integrate) · [Standalone supplier rehearsal](operations-provider-worker-evidence.json)
+Buyers can connect signed Zendesk, Intercom, or Dixa events, use the route-bound HTTP client, or call the same intake tools from an MCP host. The supplier can wrap an existing service and sign a receipt after that service confirms completion. A separate rehearsal used a signed synthetic Dixa event and the Testnet-backed HTTPS supplier. After the Python worker committed, the rehearsal dropped its acknowledgement. Daleel recovered with one read-only lookup and verified the receipt with the finalized Testnet runtime key. [Buyer integrations](../README.md#integrate) · [Dixa-to-Testnet rehearsal](operations-dixa-worker-evidence.json)
 
 An evidence recipient can verify a redacted export locally and independently corroborate its recorded owner and runtime key at finalized Testnet checkpoints. [Evidence verification](verify-handover.md)
 
@@ -24,9 +24,11 @@ An evidence recipient can verify a redacted export locally and independently cor
 
 Daleel uses the CIS-8004 Agent Registry for transferable agent identity and CIS-8 for the attached runtime key. Its reader checks the agent, reverse reference and external key owner at one finalized block. Committed transfer and binding events distinguish a handover from a stale credential and prevent an A → B → A round trip from reviving an old approval. [Testnet transactions and reproduction](testnet.md)
 
+The dispatch proof binds the recipient to the finalized owner and attached Ed25519 runtime key. Named buyer reviewers and dispatchers authenticate through the buyer’s private console. The submission demonstrates the Agent Registry and runtime-key attachment components on Testnet. The organizer’s published minimum is meaningful use of at least one Concordium component. [Buyer operator setup](operations-oidc.md) · [Sponsor announcement](https://www.concordium.com/article/concordium-trusted-agents-hackathon-encode-club)
+
 **CCDExplorer submission link** [Daleel agent 2045 ownership transfer](https://ccdexplorer.io/testnet/transaction/c1c0a0a398b764567dbdd3b39b0d95d87f756f5eb245599849120a9dbb7e9b65) · [Successor key attachment](https://ccdexplorer.io/testnet/transaction/afe9017293c6c7d304b49f9b0268899246e21c7e8a1cf3a0e4bf4688c2b4611d) · [Public verifier](operations-successor-endpoint.md#testnet-rehearsal)
 
-## 90-second demo
+## 90-second local practice demo
 
 | Time | Show |
 | --- | --- |

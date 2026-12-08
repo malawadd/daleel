@@ -47,7 +47,7 @@ Download a versioned tarball and `SHA256SUMS` from GitHub Releases. Verify the c
 
 ```sh
 npm pkg set 'overrides.@concordium/web-sdk.uuid=11.1.1'
-npm install ./malawadd-daleel-0.4.0.tgz
+npm install ./malawadd-daleel-0.4.1.tgz
 ```
 
 The root override keeps the Concordium SDK on a patched transitive UUID release. npm takes overrides from the consuming app's `package.json`. [npm overrides](https://docs.npmjs.com/cli/v11/configuring-npm/package-json#overrides) · [UUID advisory](https://github.com/advisories/GHSA-w5hq-g745-h8pq)

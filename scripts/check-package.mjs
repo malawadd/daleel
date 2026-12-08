@@ -46,13 +46,13 @@ try {
   await run(process.execPath, ['--input-type=module', '--eval', `
     import assert from 'node:assert/strict';
     import {
-      createLoopbackSupplierWorker, createOperationsIntakeClient, DaleelOperations, listenDixaWebhook,
+      attachRequestDrain, createLoopbackSupplierWorker, createOperationsIntakeClient, DaleelOperations, listenDixaWebhook,
       listenIntercomWebhook, listenZendeskWebhook, preflightConcordiumSupplier,
       verifyHandoverEvidence, verifyHandoverEvidenceOnTestnet, verifySupplierReceipt,
     } from '@malawadd/daleel';
     import { verifyHandoverEvidenceWeb } from '@malawadd/daleel/evidence-web';
     for (const api of [
-      createLoopbackSupplierWorker, createOperationsIntakeClient, DaleelOperations, listenDixaWebhook,
+      attachRequestDrain, createLoopbackSupplierWorker, createOperationsIntakeClient, DaleelOperations, listenDixaWebhook,
       listenIntercomWebhook, listenZendeskWebhook, preflightConcordiumSupplier,
       verifyHandoverEvidence, verifyHandoverEvidenceOnTestnet, verifyHandoverEvidenceWeb, verifySupplierReceipt,
     ]) {
