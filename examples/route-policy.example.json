@@ -1,0 +1,17 @@
+{
+  "routeId": "support-triage",
+  "action": "classify-ticket",
+  "origin": "https://supplier.example.com",
+  "chainId": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+  "tokenId": "1997",
+  "enrollment": {
+    "checkpoint": {
+      "height": "51821515",
+      "hash": "4a97f218dd4d0c4ee8333fa04a269c1d93d6ac63cd25121210d0cd1ec41f0f9c",
+      "timeMs": 1796702203033
+    },
+    "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+    "keyHex": "79a5d9cc9fadd8b14862a8064569fc1df20ad7c120d992a95bed0a20b6e49035"
+  },
+  "expiresAt": 1796788603033
+}
