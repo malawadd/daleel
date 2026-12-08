@@ -195,6 +195,14 @@ button.ops-job-title:hover { color: var(--ops-brand); text-decoration: underline
 .ops-compare h3 { font-size: .75rem; font-weight: 820; }
 .ops-compare .ops-kv { grid-template-columns: 1fr; align-items: start; gap: .13rem; padding: .31rem 0; margin-top: .22rem; }
 .ops-compare .ops-kv dd { text-align: start; }
+.ops-endpoint-review, .ops-endpoint-side { display: grid; min-width: 0; gap: .35rem; padding: .53rem .62rem; border: 1px solid var(--ops-border); border-radius: .45rem; background: #f6f8f0; }
+.ops-endpoint-review h3, .ops-endpoint-side h3 { color: var(--ops-ink); font-size: .75rem; font-weight: 820; }
+.ops-endpoint-review dl { margin: 0; }
+.ops-endpoint-review .ops-kv { grid-template-columns: minmax(5.8rem, .45fr) minmax(0, 1fr); }
+.ops-endpoint-review .ops-kv dd { text-align: start; }
+.ops-side-card .ops-endpoint-side .ops-inline { margin-top: 0; }
+.ops-endpoint-side code, .ops-endpoint-side p { overflow-wrap: anywhere; }
+.ops-endpoint-caution { padding: .38rem .5rem; border-radius: .32rem; background: #fff1d6; color: #734b1d; font-size: .72rem; line-height: 1.4; }
 .ops-confirm { display: flex; align-items: start; gap: .43rem; color: #345442; font-size: .73rem; line-height: 1.42; font-weight: 720; }
 .ops-confirm input { margin: .14rem 0 0; accent-color: #326148; }
 .ops-reconciliation { display: grid; min-width: 0; gap: .6rem; margin: 0; padding: .5rem .65rem .65rem; border: 1px solid var(--ops-border); border-radius: .48rem; }

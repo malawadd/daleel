@@ -11,9 +11,13 @@
 			<span class="ops-audit-icon"><Icon name={event.approval ? 'shield' : event.jobId ? 'queue' : 'trail'} size={13} /></span>
 			<div>
 				<strong>{auditTitle(event.type)}</strong>
-			<p>{routeNames ? `${routeNames.get(event.routeId) ?? event.routeId} · ` : ''}{event.actor}{#if routeNames && event.jobId}{' · Job '}<code title={event.jobId}>{shortened(event.jobId)}</code>{/if}</p>
+				<p>{routeNames ? `${routeNames.get(event.routeId) ?? event.routeId} · ` : ''}{event.actor}{#if routeNames && event.jobId}{' · Job '}<code title={event.jobId}>{shortened(event.jobId)}</code>{/if}</p>
 				{#if event.note}<p>{event.note}</p>{/if}
 				{#if event.approval}<p>Approved owner <code title={event.approval.owner}>{shortened(event.approval.owner)}</code></p>{/if}
+				{#if event.supplierEndpoint}
+					<p>{event.type === 'successor_approved' ? 'Previous endpoint' : 'Active endpoint'} <code>{event.supplierEndpoint.fromOrigin}</code></p>
+					<p>{event.type === 'successor_approved' ? 'Approved endpoint' : event.type === 'successor_endpoint_canceled' ? 'Discarded proposal' : 'Proposed endpoint'} <code>{event.supplierEndpoint.toOrigin}</code></p>
+				{/if}
 				{#if event.intakeContractDigest}<p>Intake contract <code title={event.intakeContractDigest}>{shortened(event.intakeContractDigest, 15, 8)}</code></p>{/if}
 				{#if event.evidenceId}<p>Decision <code title={event.evidenceId}>{shortened(event.evidenceId)}</code></p>{/if}
 			</div>

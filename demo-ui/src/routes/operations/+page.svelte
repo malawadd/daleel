@@ -7,12 +7,13 @@
 	import Icon from './Icon.svelte';
 	import IntakeContractEditor from './IntakeContractEditor.svelte';
 	import IntakeContractFields from './IntakeContractFields.svelte';
+	import SuccessorEndpointReview from './SuccessorEndpointReview.svelte';
 	import './operations.css';
 	import { onMount, tick, untrack } from 'svelte';
 	import {
-		actionPermission, defaultOperationsRoute, describeReason, evidenceFilename, intakePayloadIssue, isCompactSupplierReceipt, isOperationsFleetSummary, isOperationsOperatorIdentity,
+		actionPermission, activeOpsSupplierOrigin, defaultOperationsRoute, describeReason, evidenceFilename, intakePayloadIssue, isCompactSupplierReceipt, isOperationsFleetSummary, isOperationsOperatorIdentity,
 		isOpsActionResult, isOpsAuditPage, isOpsIntakeContract, isOpsQueuePage, isOpsSnapshot, jobLabels, MAX_SIGNED_SUPPLIER_RECEIPT_BYTES, operatorRoleLabels,
-		readWorkspaceScope, routeLabels, routeState, shortened, timeText, twoPersonReleaseBlock, workspaceHref,
+		observedOwnershipTransfer, parseSuccessorOrigin, readWorkspaceScope, routeLabels, routeState, shortened, successorEndpointStatus, timeText, twoPersonReleaseBlock, workspaceHref,
 		type JobResolution, type OperationsFleetSummary, type OperationsOperatorIdentity, type OperationsView,
 		type OpsAction, type OpsAuditPage, type OpsAuditQuery,
 		type OpsIntakeContract, type OpsJob, type OpsQueuePage, type OpsRoute, type OpsSnapshot, type QueueFilter, type RoutePolicy, type WorkspaceScope
@@ -26,7 +27,7 @@
 	type ReconciliationMethod = 'signed' | 'manual';
 	type DialogView =
 		| { kind: 'connect' }
-		| { kind: 'enqueue' | 'pause' | 'approve' | 'drain-route' | 'retire-route' | 'intake-contract'; route: OpsRoute }
+		| { kind: 'enqueue' | 'pause' | 'approve' | 'drain-route' | 'retire-route' | 'intake-contract' | 'stage-successor-endpoint' | 'cancel-successor-endpoint'; route: OpsRoute }
 		| { kind: 'release'; route: OpsRoute; jobs: ReleaseItem[] }
 		| { kind: 'job' | 'close'; job: OpsJob };
 
@@ -74,6 +75,7 @@
 	let formName = $state('');
 	let formPolicy = $state('');
 	let formSecret = $state('');
+	let formEndpointOrigin = $state('');
 	let formContract = $state<OpsIntakeContract | null>(null);
 	let formRequestId = $state('');
 	let formSubject = $state('');
@@ -88,6 +90,7 @@
 	let receiptFileError = $state('');
 	let receiptReading = $state(false);
 	let closeReason = $state<HTMLTextAreaElement>();
+	let reviewClock = $state(Date.now());
 
 	const views: { id: View; label: string; icon: 'overview' | 'queue' | 'routes' | 'log' }[] = [
 		{ id: 'overview', label: 'Overview', icon: 'overview' },
@@ -107,6 +110,12 @@
 		{ id: 'uncertain', label: 'Needs reconciliation', icon: 'review' }
 	] as const;
 	const batchLimit = 12;
+	const dialogTitles: Record<DialogView['kind'], string> = {
+		connect: 'Connect supplier', enqueue: 'Queue job', approve: 'Review handover', 'intake-contract': 'Buyer intake contract',
+		release: 'Release selected jobs', pause: 'Pause route', 'drain-route': 'Drain supplier route', 'retire-route': 'Retire supplier route',
+		'stage-successor-endpoint': 'Stage successor endpoint', 'cancel-successor-endpoint': 'Discard staged endpoint',
+		close: 'Close without sending', job: 'Job details'
+	};
 	let snapshotVersion = 0;
 	let reading = false;
 	let queueDirty = false;
@@ -144,6 +153,9 @@
 	const routeDraining = $derived(route?.lifecycle === 'draining');
 	const releaseBlock = $derived(twoPersonReleaseBlock(route, operator?.id));
 	const releaseModalBlock = $derived(modal?.kind === 'release' ? twoPersonReleaseBlock(route, operator?.id) : null);
+	const endpointReleaseHold = $derived(Boolean(route?.pendingSuccessorEndpoint && route.review?.status === 'held'));
+	const activeApprovalStatus = $derived(modal?.kind === 'approve' ? successorEndpointStatus(modal.route, reviewClock) : null);
+	const approvalExpired = $derived(modal?.kind === 'approve' && !mayReview(modal.route));
 	const visibleJobs = $derived(routeJobs.filter((job) => {
 		const match = search.trim().toLowerCase();
 		return !match || `${job.subject} ${job.requestId} ${job.resolution?.receiptId ??
@@ -250,7 +262,7 @@
 		(selectionSummary ?? queueHeading)?.focus({ preventScroll: true });
 	}
 	function reviewRelease(item: OpsRoute, trigger: HTMLElement) {
-		if (twoPersonReleaseBlock(item, operator?.id)) return;
+		if (twoPersonReleaseBlock(item, operator?.id) || (item.pendingSuccessorEndpoint && item.review?.status === 'held')) return;
 		releaseTrigger = trigger;
 		void openModal({ kind: 'release', route: item, jobs: selected.map((job) => ({ ...job, outsideView: !visibleIds.has(job.id) })) });
 	}
@@ -562,9 +574,10 @@
 	}
 
 	onMount(() => {
-		const interval = window.setInterval(refreshLiveSnapshot, 12_000);
+		const interval = window.setInterval(() => { reviewClock = Date.now(); void refreshLiveSnapshot(); }, 12_000);
 		const workspaceVisible = () => {
 			if (document.hidden) return;
+			reviewClock = Date.now();
 			if (snapshot?.mode === 'testnet') void refreshLiveSnapshot();
 			else if (snapshot) void refreshOperator();
 		};
@@ -582,10 +595,13 @@
 
 	async function openModal(kind: DialogView) {
 		if (busy || !permitsDialog(kind)) return;
+		const alreadyOpen = dialog?.open;
+		reviewClock = Date.now();
 		modalError = '';
 		formName = '';
 		formPolicy = '';
 		formSecret = '';
+		formEndpointOrigin = '';
 		formContract = null;
 		formRequestId = kind.kind === 'enqueue' ? `job-${globalThis.crypto.randomUUID().slice(0, 12)}` : '';
 		formSubject = '';
@@ -599,8 +615,9 @@
 		formConfirm = false;
 		modal = kind;
 		await tick();
-		dialog?.showModal();
-		if (kind.kind === 'release' || kind.kind === 'drain-route' || kind.kind === 'retire-route') {
+		if (!alreadyOpen) dialog?.showModal();
+		if (alreadyOpen || kind.kind === 'release' || kind.kind === 'drain-route' || kind.kind === 'retire-route' ||
+			kind.kind === 'stage-successor-endpoint' || kind.kind === 'cancel-successor-endpoint') {
 			dialogHeading?.focus({ preventScroll: true });
 			dialog?.scrollTo({ top: 0 });
 		}
@@ -612,6 +629,7 @@
 		lifecycleTrigger = null;
 		modal = null;
 		formSecret = '';
+		formEndpointOrigin = '';
 		formPolicy = '';
 		formPayload = '';
 		formPayloadError = '';
@@ -650,9 +668,11 @@
 		if (action !== 'refresh' && action.type === 'release') {
 			const destination = snapshot?.routes.find((item) => item.id === action.routeId);
 			const blocked = twoPersonReleaseBlock(destination, operator?.id);
-			if (blocked) {
-				if (fromModal) modalError = releaseBlockText(blocked);
-				else error = releaseBlockText(blocked);
+			const waitingForEndpoint = destination?.pendingSuccessorEndpoint && destination.review?.status === 'held';
+			if (blocked || waitingForEndpoint) {
+				const message = blocked ? releaseBlockText(blocked) : 'Review and approve the successor endpoint before releasing jobs.';
+				if (fromModal) modalError = message;
+				else error = message;
 				return false;
 			}
 		}
@@ -753,10 +773,41 @@
 					action = { type: 'enqueue', routeId: modal.route.id, requestId: formRequestId.trim(), subject: formSubject.trim(), payload };
 					break;
 				}
-				case 'approve':
-					if (!modal.route.review?.id || !formConfirm) throw new Error('Confirm the operator and runtime key before approving.');
-					action = { type: 'approve', routeId: modal.route.id, reviewId: modal.route.review.id, note: formNote.trim() };
+				case 'stage-successor-endpoint': {
+					const reviewed = modal.route;
+					const supplierToken = formSecret.trim();
+					formSecret = '';
+					const current = snapshot?.routes.find((item) => item.id === reviewed.id);
+					if (!current?.review || current.review.id !== reviewed.review?.id || !mayStageEndpoint(current, Date.now())) {
+						throw new Error('Check authority and open a fresh review before staging an endpoint.');
+					}
+					const origin = parseSuccessorOrigin(formEndpointOrigin, snapshot?.mode === 'fixture');
+					if (origin === activeOpsSupplierOrigin(current)) throw new Error('This supplier origin is already active.');
+					action = { type: 'stage-successor-endpoint', routeId: current.id, reviewId: current.review.id,
+						origin, supplierToken, note: formNote.trim() };
 					break;
+				}
+				case 'cancel-successor-endpoint': {
+					const reviewed = modal.route;
+					const id = reviewed.pendingSuccessorEndpoint?.id;
+					const current = snapshot?.routes.find((item) => item.id === reviewed.id);
+					if (!id || current?.pendingSuccessorEndpoint?.id !== id) throw new Error('The staged endpoint changed. Refresh the route before discarding it.');
+					action = { type: 'cancel-successor-endpoint', routeId: modal.route.id, successorEndpointId: id, note: formNote.trim() };
+					break;
+				}
+				case 'approve': {
+					const reviewed = modal.route;
+					if (!reviewed.review?.id || !formConfirm) throw new Error('Confirm the supplier binding before approving.');
+					const latest = snapshot?.routes.find((item) => item.id === reviewed.id);
+					const candidateId = reviewed.pendingSuccessorEndpoint?.id;
+					if (!latest || latest.review?.id !== reviewed.review.id || latest.pendingSuccessorEndpoint?.id !== candidateId || !mayReview(latest, Date.now())) {
+						throw new Error('The review changed or expired. Check authority and open it again.');
+					}
+					if (candidateId && successorEndpointStatus(latest, Date.now()) !== 'ready') throw new Error('Ask an administrator to discard the expired or stale staged endpoint before approving.');
+					action = { type: 'approve', routeId: reviewed.id, reviewId: reviewed.review.id, note: formNote.trim(),
+						...(candidateId ? { successorEndpointId: candidateId } : {}) };
+					break;
+				}
 				case 'pause':
 					action = { type: 'pause', routeId: modal.route.id, paused: !modal.route.paused, note: formNote.trim() };
 					break;
@@ -792,7 +843,16 @@
 			modalError = failure instanceof Error ? failure.message : 'Check the form before continuing.';
 			return;
 		}
-		if (await perform(action, true)) dialog?.close();
+		if (await perform(action, true)) {
+			if (action.type === 'stage-successor-endpoint' || action.type === 'cancel-successor-endpoint') {
+				const updated = snapshot?.routes.find((item) => item.id === action.routeId);
+				if (updated && allowedActions.has('approve') && mayReview(updated, Date.now())) {
+					await openModal({ kind: 'approve', route: updated });
+					return;
+				}
+			}
+			dialog?.close();
+		}
 	}
 
 	function previousOperator(item: OpsRoute) {
@@ -805,10 +865,14 @@
 			: 'You approved this binding. A different named operator must release work under this approval.';
 	}
 
-	function mayReview(item: OpsRoute): boolean {
+	function mayReview(item: OpsRoute, now = reviewClock): boolean {
 		const invalid = ['CHAIN_STATE_UNAVAILABLE', 'CHAIN_HISTORY_UNVERIFIED', 'CHAIN_HISTORY_CATCHING_UP', 'ROUTE_UNAVAILABLE', 'CHAIN_STATE_STALE', 'ENROLLMENT_UNVERIFIED'];
 		return Boolean(item.lifecycle !== 'retired' && !liveRefreshFailed && item.review?.keyHex && item.review.status === 'held' &&
-			Date.now() - item.review.observedAt < 10 * 60 * 1000 && !invalid.includes(item.review.reason ?? ''));
+			now - item.review.observedAt < 10 * 60 * 1000 && !invalid.includes(item.review.reason ?? ''));
+	}
+
+	function mayStageEndpoint(item: OpsRoute, now = reviewClock): boolean {
+		return mayReview(item, now) && observedOwnershipTransfer(item) && !item.pendingSuccessorEndpoint;
 	}
 
 	function alertLine(item: OpsRoute): string {
@@ -930,7 +994,8 @@
 								{/if}
 							</div>
 						</div>
-						{#if allowedActions.has('approve') && mayReview(route)}<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'approve', route })}>Review handover <Icon name="arrow" size={14} /></button>{/if}
+						{#if allowedActions.has('approve') && mayReview(route)}<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'approve', route })}>Review handover <Icon name="arrow" size={14} /></button>
+						{:else if allowedActions.has('stage-successor-endpoint') && mayStageEndpoint(route)}<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'stage-successor-endpoint', route })}>Stage successor endpoint</button>{/if}
 					</div>
 					{/if}
 
@@ -946,14 +1011,17 @@
 						<section class="ops-panel" aria-labelledby="queued-title" aria-busy={queueBusy}>
 							<div class="ops-panel-head">
 								<div><h2 id="queued-title" bind:this={queueHeading} tabindex="-1">Jobs on {route.name}</h2><p>{route.policy.action} · Agent {route.policy.tokenId}</p></div>
-								{#if canRelease}<button class="ops-button" class:primary={selected.length > 0 && !route.paused && !routeRetired && !releaseBlock} type="button"
-									disabled={busy !== null || queueBusy || selected.length === 0 || route.paused || routeRetired || Boolean(releaseBlock)}
-									aria-describedby={releaseBlock && !routeRetired ? 'ops-two-person-hold' : undefined} onclick={(event) => reviewRelease(route, event.currentTarget)}>
+								{#if canRelease}<button class="ops-button" class:primary={selected.length > 0 && !route.paused && !routeRetired && !releaseBlock && !endpointReleaseHold} type="button"
+									disabled={busy !== null || queueBusy || selected.length === 0 || route.paused || routeRetired || Boolean(releaseBlock) || endpointReleaseHold}
+									aria-describedby={releaseBlock && !routeRetired ? 'ops-two-person-hold' : endpointReleaseHold && !routeRetired ? 'ops-endpoint-release-hold' : undefined} onclick={(event) => reviewRelease(route, event.currentTarget)}>
 									Release selected{selected.length > 0 ? ` (${selected.length})` : ''} <Icon name="arrow" size={14} />
 								</button>{/if}
 							</div>
 							{#if releaseBlock === 'different-operator' && !routeRetired}
 								<p id="ops-two-person-hold" class="ops-release-restriction" role="status">{releaseBlockText(releaseBlock)}</p>
+							{/if}
+							{#if endpointReleaseHold && !releaseBlock && !routeRetired}
+								<p id="ops-endpoint-release-hold" class="ops-release-restriction" role="status">Jobs stay queued while the proposed supplier endpoint awaits handover approval.</p>
 							{/if}
 							<div class="ops-filters">
 								<div class="ops-filter-tabs" aria-label="Filter jobs by status">
@@ -1023,6 +1091,7 @@
 								<h2 id="route-heading">Route authority</h2>
 								<dl>
 									<div class="ops-kv"><dt>Authority</dt><dd><span class="ops-chip {status}"><i aria-hidden="true"></i>{routeLabels[status]}</span></dd></div>
+									<div class="ops-kv"><dt>Active endpoint</dt><dd><code>{activeOpsSupplierOrigin(route)}</code></dd></div>
 									<div class="ops-kv"><dt>Agent token</dt><dd><code>{route.policy.tokenId}</code></dd></div>
 									<div class="ops-kv"><dt>Last checked</dt><dd>{timeText(route.review?.observedAt)}</dd></div>
 									{#if route.twoPersonRelease && route.policy.reviewedApproval}
@@ -1030,6 +1099,14 @@
 									{/if}
 								</dl>
 								{#if !routeRetired && route.twoPersonRelease?.approverId}<p class="ops-copy">A different named operator releases every job under this approval.</p>{/if}
+								{#if route.pendingSuccessorEndpoint}
+									<div class="ops-endpoint-side">
+										<h3>Proposed endpoint</h3>
+										<code>{route.pendingSuccessorEndpoint.origin}</code>
+										<p class="ops-copy">{successorEndpointStatus(route, reviewClock) === 'expired' ? 'Candidate expired' : successorEndpointStatus(route, reviewClock) === 'stale' ? 'Candidate needs a fresh review' : 'Staged for handover approval'}</p>
+										{#if !routeRetired && allowedActions.has('cancel-successor-endpoint')}<div class="ops-inline"><button class="ops-button tiny" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'cancel-successor-endpoint', route })}>Discard staged endpoint</button></div>{/if}
+									</div>
+								{/if}
 								<div class="ops-inline">
 									{#if route.intakeContract}<button class="ops-button tiny" type="button" onclick={() => openModal({ kind: 'intake-contract', route })}>View intake contract</button>{/if}
 									<button class="ops-button tiny" type="button" onclick={() => openView('routes')}>Manage routes <Icon name="chevron" size={13} /></button>
@@ -1071,7 +1148,8 @@
 									</div>
 								</div>
 								<dl class="ops-route-detail">
-									<div class="ops-kv"><dt>Supplier origin</dt><dd><code>{item.policy.origin}</code></dd></div>
+									<div class="ops-kv"><dt>Active endpoint</dt><dd><code>{activeOpsSupplierOrigin(item)}</code></dd></div>
+									{#if item.pendingSuccessorEndpoint}<div class="ops-kv"><dt>Proposed endpoint</dt><dd><code>{item.pendingSuccessorEndpoint.origin}</code></dd></div>{/if}
 									<div class="ops-kv"><dt>Approved owner</dt><dd><code title={previousOperator(item).owner}>{shortened(previousOperator(item).owner)}</code></dd></div>
 									<div class="ops-kv"><dt>Observed owner</dt><dd><code title={item.review?.owner}>{shortened(item.review?.owner)}</code></dd></div>
 									{#if item.twoPersonRelease && item.policy.reviewedApproval}<div class="ops-kv"><dt>Approving operator</dt><dd>{item.twoPersonRelease.approverId ?? 'Named review required'}</dd></div>{/if}
@@ -1089,6 +1167,7 @@
 										{:else}
 										{#if allowedActions.has('observe')}<button class="ops-button tiny" type="button" disabled={busy !== null} onclick={() => perform({ type: 'observe', routeId: item.id })}>Check authority</button>{/if}
 										{#if allowedActions.has('approve') && mayReview(item)}<button class="ops-button tiny o-warning" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'approve', route: item })}>Review handover</button>{/if}
+										{#if allowedActions.has('cancel-successor-endpoint') && item.pendingSuccessorEndpoint}<button class="ops-button tiny" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'cancel-successor-endpoint', route: item })}>Discard staged endpoint</button>{/if}
 										{#if allowedActions.has(item.paused ? 'resume' : 'pause')}<button class="ops-button tiny" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'pause', route: item })}>{item.paused ? 'Resume route' : 'Pause route'}</button>{/if}
 										{#if item.lifecycle !== 'draining' && allowedActions.has('drain-route')}<button class="ops-button tiny o-warning" type="button" disabled={busy !== null} onclick={(event) => reviewLifecycle('drain-route', item, event.currentTarget)}>Drain route</button>{/if}
 										{/if}
@@ -1161,12 +1240,14 @@
 			<form onsubmit={submitModal}>
 				<header class="ops-dialog-head">
 					<div>
-					<h2 id="ops-dialog-heading" bind:this={dialogHeading} tabindex="-1">{modal.kind === 'connect' ? 'Connect supplier' : modal.kind === 'enqueue' ? 'Queue job' : modal.kind === 'approve' ? 'Review handover' : modal.kind === 'intake-contract' ? 'Buyer intake contract' : modal.kind === 'release' ? 'Release selected jobs' : modal.kind === 'drain-route' ? 'Drain supplier route' : modal.kind === 'retire-route' ? 'Retire supplier route' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close without sending' : 'Job details'}</h2>
+					<h2 id="ops-dialog-heading" bind:this={dialogHeading} tabindex="-1">{modal.kind === 'pause' && modal.route.paused ? 'Resume route' : dialogTitles[modal.kind]}</h2>
 						{#if modal.kind === 'connect'}<p>Use the connection policy and token shared by the supplier.</p>
 						{:else if modal.kind === 'enqueue'}<p>Queue a job for {modal.route.name}. The body is encrypted in local storage.</p>
 						{:else if modal.kind === 'intake-contract'}<p>{modal.route.name}. The contract is fixed to this route ID.</p>
 						{:else if modal.kind === 'close'}<p>Daleel removes the stored job body and records the closure reason in the customer audit trail.</p>
 						{:else if modal.kind === 'approve'}<p>Compare the approved and observed operator before changing this route.</p>
+						{:else if modal.kind === 'stage-successor-endpoint'}<p>Job payloads stay in the customer queue until release. Approval verifies that the proposed endpoint controls the attached runtime key.</p>
+						{:else if modal.kind === 'cancel-successor-endpoint'}<p>Discard the proposed endpoint for {modal.route.name} and record your reason.</p>
 						{:else if modal.kind === 'release'}<p>Daleel rechecks authority before sending each selected job.</p>
 						{:else if modal.kind === 'drain-route'}<p>{modal.route.name} will permanently stop accepting new jobs from the console and integrations. Existing jobs can still be released, closed, or reconciled.</p>
 						{:else if modal.kind === 'retire-route'}<p>Daleel will remove the stored token for {modal.route.name}. Receipts, audit history, and any signed handover evidence remain available.</p>
@@ -1199,6 +1280,22 @@
 						</div>
 					{:else if modal.kind === 'intake-contract' && modal.route.intakeContract}
 						<IntakeContractFields contract={modal.route.intakeContract} digest={modal.route.intakeContractDigest} />
+					{:else if modal.kind === 'stage-successor-endpoint' && modal.route.review}
+						<div class="ops-item"><dl>
+							<div class="ops-kv"><dt>Active endpoint</dt><dd><code>{activeOpsSupplierOrigin(modal.route)}</code></dd></div>
+							<div class="ops-kv"><dt>Finalized owner</dt><dd><code>{modal.route.review.owner}</code></dd></div>
+							<div class="ops-kv"><dt>Attached runtime key</dt><dd><code>{modal.route.review.keyHex}</code></dd></div>
+						</dl></div>
+						<div class="ops-field"><label for="ops-successor-origin">Successor HTTPS origin</label><input id="ops-successor-origin" type="url" bind:value={formEndpointOrigin} required maxlength="2048" autocomplete="off" spellcheck={false} placeholder="https://supplier.example.com" aria-describedby="ops-successor-origin-help" /><small id="ops-successor-origin-help">Use an origin on this deployment’s supplier allowlist.{snapshot?.mode === 'fixture' ? ' This fixture also accepts loopback HTTP.' : ''}</small></div>
+						<div class="ops-field"><label for="ops-successor-token">Successor access token</label><input id="ops-successor-token" type="password" bind:value={formSecret} required minlength="16" maxlength="256" autocomplete="off" spellcheck={false} aria-describedby="ops-successor-token-help" /><small id="ops-successor-token-help">The console clears this field when you submit.</small></div>
+						<label class="ops-field">Reason<textarea bind:value={formNote} required maxlength="280" placeholder="Why should this supplier endpoint change?" ></textarea></label>
+						{#if !mayStageEndpoint(modal.route)}<p class="ops-endpoint-caution" role="status">Check authority and open a fresh review before staging.</p>{/if}
+					{:else if modal.kind === 'cancel-successor-endpoint' && modal.route.pendingSuccessorEndpoint}
+						<div class="ops-item"><dl>
+							<div class="ops-kv"><dt>Proposed endpoint</dt><dd><code>{modal.route.pendingSuccessorEndpoint.origin}</code></dd></div>
+							<div class="ops-kv"><dt>Active endpoint</dt><dd><code>{activeOpsSupplierOrigin(modal.route)}</code></dd></div>
+						</dl></div>
+						<label class="ops-field">Reason<textarea bind:value={formNote} required maxlength="280" placeholder="Why should this staged endpoint be discarded?" ></textarea></label>
 					{:else if modal.kind === 'approve' && modal.route.review}
 						{@const review = modal.route.review}
 						{@const old = previousOperator(modal.route)}
@@ -1206,6 +1303,12 @@
 							<div><h3>Previously approved</h3><dl><div class="ops-kv"><dt>Owner</dt><dd><code>{old.owner}</code></dd></div><div class="ops-kv"><dt>Runtime key</dt><dd><code>{old.keyHex}</code></dd></div></dl></div>
 							<div><h3>Observed on finalized chain</h3><dl><div class="ops-kv"><dt>Owner</dt><dd><code>{review.owner}</code></dd></div><div class="ops-kv"><dt>Runtime key</dt><dd><code>{review.keyHex ?? 'Detached'}</code></dd></div></dl></div>
 						</div>
+						<SuccessorEndpointReview route={modal.route} now={reviewClock}
+							stageAvailable={allowedActions.has('stage-successor-endpoint') && mayStageEndpoint(modal.route)}
+							cancelAvailable={allowedActions.has('cancel-successor-endpoint')} busy={busy !== null}
+							stage={() => { if (modal?.kind === 'approve') void openModal({ kind: 'stage-successor-endpoint', route: modal.route }); }}
+							cancel={() => { if (modal?.kind === 'approve') void openModal({ kind: 'cancel-successor-endpoint', route: modal.route }); }} />
+						{#if approvalExpired && (activeApprovalStatus === null || activeApprovalStatus === 'ready')}<p class="ops-endpoint-caution" role="status">Check authority and open a fresh review before approving.</p>{/if}
 						<div class="ops-item"><dl><div class="ops-kv"><dt>Allowed action</dt><dd><code>{modal.route.policy.action}</code></dd></div><div class="ops-kv"><dt>Finalized checkpoint</dt><dd><code title={review.checkpoint.hash}>#{review.checkpoint.height} · {shortened(review.checkpoint.hash)}</code></dd></div></dl></div>
 						{#if modal.route.twoPersonRelease}
 							<section class="ops-item ops-two-person-review" aria-labelledby="ops-two-person-review-title">
@@ -1220,7 +1323,9 @@
 							{:else}<p class="ops-copy">This route accepts any JSON payload.</p>{/if}
 						</section>
 						<label class="ops-field">Approval note<textarea bind:value={formNote} required maxlength="280" placeholder="Record how you verified the successor." ></textarea></label>
-						<label class="ops-confirm"><input type="checkbox" bind:checked={formConfirm} required /> I verified this operator and runtime key. Approve this binding for the specified action.</label>
+						<label class="ops-confirm"><input type="checkbox" bind:checked={formConfirm} required />
+							{modal.route.pendingSuccessorEndpoint ? 'I verified this operator, runtime key, and proposed endpoint. Approve this exact supplier binding.' : 'I verified this operator and runtime key. Approve this binding for the specified action.'}
+						</label>
 					{:else if modal.kind === 'pause'}
 						<label class="ops-field">Reason<textarea bind:value={formNote} required maxlength="280" placeholder={modal.route.paused ? 'Why should the queue resume?' : 'Why should this route pause?'} ></textarea></label>
 					{:else if modal.kind === 'drain-route' || modal.kind === 'retire-route'}
@@ -1229,7 +1334,7 @@
 					{:else if modal.kind === 'release'}
 						<div class="ops-item"><dl>
 							<div class="ops-kv"><dt>Supplier</dt><dd>{modal.route.name}</dd></div>
-							<div class="ops-kv"><dt>Supplier origin</dt><dd><code>{modal.route.policy.origin}</code></dd></div>
+							<div class="ops-kv"><dt>Active endpoint</dt><dd><code>{activeOpsSupplierOrigin(modal.route)}</code></dd></div>
 							<div class="ops-kv"><dt>Selected jobs</dt><dd>{modal.jobs.length}</dd></div>
 							{#if modal.route.twoPersonRelease?.approverId}<div class="ops-kv"><dt>Approving operator</dt><dd>{modal.route.twoPersonRelease.approverId}</dd></div>{/if}
 						</dl></div>
@@ -1310,10 +1415,12 @@
 					{#if modal.kind === 'job' && canResolve && !routeRetired && selectedModalJob && eligible(selectedModalJob)}
 						<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => confirmCloseJob(selectedModalJob)}>Close without sending</button>
 					{:else if showSubmit}
-						<button class="ops-button" class:primary={modal.kind !== 'close' && modal.kind !== 'retire-route'} class:o-warning={modal.kind === 'close' || modal.kind === 'retire-route'} type="submit"
+						<button class="ops-button" class:primary={modal.kind !== 'close' && modal.kind !== 'retire-route' && modal.kind !== 'cancel-successor-endpoint'} class:o-warning={modal.kind === 'close' || modal.kind === 'retire-route' || modal.kind === 'cancel-successor-endpoint'} type="submit"
 							disabled={busy !== null || ((modal.kind === 'approve' || modal.kind === 'close' || modal.kind === 'retire-route' || (modal.kind === 'job' && !signedReconciliation)) && !formConfirm) ||
-								((modal.kind === 'close' || modal.kind === 'drain-route' || modal.kind === 'retire-route') && !formNote.trim()) || (signedReconciliation && (!signedReceipt || receiptReading)) || Boolean(releaseModalBlock)}>
-							{busy === 'reconcile' ? 'Verifying receipt…' : busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? `Release ${modal.jobs.length} ${modal.jobs.length === 1 ? 'job' : 'jobs'}` : modal.kind === 'drain-route' ? 'Start draining' : modal.kind === 'retire-route' ? 'Retire this route' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close job' : signedReconciliation ? 'Verify signed receipt' : 'Record resolution'}
+								((modal.kind === 'close' || modal.kind === 'drain-route' || modal.kind === 'retire-route') && !formNote.trim()) || (signedReconciliation && (!signedReceipt || receiptReading)) || Boolean(releaseModalBlock) ||
+								(modal.kind === 'approve' && (approvalExpired || activeApprovalStatus === 'expired' || activeApprovalStatus === 'stale')) ||
+								(modal.kind === 'stage-successor-endpoint' && !mayStageEndpoint(modal.route)) || (modal.kind === 'release' && endpointReleaseHold)}>
+						{busy === 'reconcile' ? 'Verifying receipt…' : busy === 'approve' ? 'Verifying supplier…' : busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? `Release ${modal.jobs.length} ${modal.jobs.length === 1 ? 'job' : 'jobs'}` : modal.kind === 'stage-successor-endpoint' ? 'Stage endpoint' : modal.kind === 'cancel-successor-endpoint' ? 'Discard endpoint' : modal.kind === 'drain-route' ? 'Start draining' : modal.kind === 'retire-route' ? 'Retire this route' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close job' : signedReconciliation ? 'Verify signed receipt' : 'Record resolution'}
 						</button>
 					{/if}
 				</footer>

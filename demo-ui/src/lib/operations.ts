@@ -1,4 +1,4 @@
-import type { JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsJob, OpsQueuePage, OpsRoute, OpsSnapshot } from '../../../src/operations/types.js';
+import type { JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsJob, OpsQueuePage, OpsRoute, OpsSnapshot, OpsSuccessorEndpoint } from '../../../src/operations/types.js';
 import type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
 import type { OpsIntakeContract, OpsIntakeField } from '../../../src/operations/intake-contract.js';
 import type { OperationsOperatorIdentity, OperationsPermission } from '../../../src/operations/operators.js';
@@ -6,7 +6,7 @@ import { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES } from '../../../src/types.js';
 
 export type {
 	FixtureStage, JobResolution, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsAuditQuery,
-	OpsJob, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSnapshot
+	OpsJob, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSnapshot, OpsSuccessorEndpoint
 } from '../../../src/operations/types.js';
 export type { RoutePolicy } from '../../../src/policy.js';
 export type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
@@ -14,7 +14,8 @@ export type { OpsIntakeContract, OpsIntakeField, OpsIntakeFieldType } from '../.
 export type { OperationsOperatorIdentity, OperationsPermission } from '../../../src/operations/operators.js';
 export { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES };
 
-const actionTypes = ['connect', 'enqueue', 'observe', 'approve', 'release', 'pause', 'drain-route', 'retire-route', 'resolve', 'reconcile', 'fixture-advance'] as const;
+const actionTypes = ['connect', 'enqueue', 'observe', 'stage-successor-endpoint', 'cancel-successor-endpoint', 'approve',
+	'release', 'pause', 'drain-route', 'retire-route', 'resolve', 'reconcile', 'fixture-advance'] as const;
 const permissions = [...actionTypes, 'resume'] as const satisfies readonly OperationsPermission[];
 const namedOperatorId = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const statuses = ['queued', 'held', 'dispatching', 'delivered', 'uncertain', 'closed'] as const satisfies readonly JobStatus[];
@@ -145,6 +146,12 @@ function isTwoPersonRelease(value: unknown): boolean {
 	return record(value) && Object.keys(value).length === 1 && (value.approverId === null || typeof value.approverId === 'string' && namedOperatorId.test(value.approverId));
 }
 
+function isSuccessorEndpoint(value: unknown): value is OpsSuccessorEndpoint {
+	return record(value) && Object.keys(value).length === 8 && typeof value.id === 'string' && typeof value.origin === 'string' &&
+		typeof value.stagedAt === 'number' && Number.isFinite(value.stagedAt) && typeof value.expiresAt === 'number' && Number.isFinite(value.expiresAt) &&
+		typeof value.owner === 'string' && typeof value.keyHex === 'string' && typeof value.custodyEpoch === 'string' && typeof value.bindingRevision === 'string';
+}
+
 export function actionPermission(action: OpsAction): OperationsPermission {
 	return action.type === 'pause' && action.paused === false ? 'resume' : action.type;
 }
@@ -162,6 +169,7 @@ export function isOpsSnapshot(value: unknown): value is OpsSnapshot {
 			typeof item.name === 'string' && typeof item.paused === 'boolean' && record(item.policy) && record(item.policy.enrollment) &&
 			(item.lifecycle === undefined || item.lifecycle === 'active' || item.lifecycle === 'draining' || item.lifecycle === 'retired') &&
 			(item.twoPersonRelease === undefined || isTwoPersonRelease(item.twoPersonRelease)) &&
+			(item.pendingSuccessorEndpoint === undefined || isSuccessorEndpoint(item.pendingSuccessorEndpoint)) &&
 			(item.intakeContract === undefined ? item.intakeContractDigest === undefined : isOpsIntakeContract(item.intakeContract) && isIntakeContractDigest(item.intakeContractDigest))) &&
 		Array.isArray(value.jobs) && value.jobs.every(isOpsJob) &&
 		Array.isArray(value.audit) && value.audit.every(isOpsAuditEvent);
@@ -173,6 +181,39 @@ export function isOpsActionResult(value: unknown): value is OpsActionResult {
 
 export function defaultOperationsRoute(routes: readonly OpsRoute[]): OpsRoute | undefined {
 	return routes.find((route) => (route.lifecycle ?? 'active') === 'active') ?? routes.find((route) => route.lifecycle === 'draining') ?? routes[0];
+}
+
+export function activeOpsSupplierOrigin(route: OpsRoute): string {
+	return route.policy.reviewedApproval?.origin ?? route.policy.origin;
+}
+
+export function observedOwnershipTransfer(route: OpsRoute): boolean {
+	const review = route.review;
+	const previous = route.policy.reviewedApproval;
+	const previousOwner = previous?.owner ?? route.policy.enrollment.owner;
+	const previousEpoch = previous?.custodyEpoch ?? `enrollment:${route.policy.enrollment.checkpoint.hash}`;
+	return Boolean(review?.keyHex && review.owner !== previousOwner && review.custodyEpoch !== previousEpoch);
+}
+
+export function successorEndpointStatus(route: OpsRoute, now: number): 'ready' | 'expired' | 'stale' | null {
+	const { pendingSuccessorEndpoint: endpoint, review } = route;
+	if (!endpoint) return null;
+	if (endpoint.expiresAt <= now) return 'expired';
+	if (!review || endpoint.owner !== review.owner || endpoint.keyHex !== review.keyHex ||
+		endpoint.custodyEpoch !== review.custodyEpoch || endpoint.bindingRevision !== review.bindingRevision ||
+		!observedOwnershipTransfer(route)) return 'stale';
+	return 'ready';
+}
+
+export function parseSuccessorOrigin(value: string, allowLoopbackHttp: boolean): string {
+	let origin: URL;
+	try { origin = new URL(value.trim()); }
+	catch { throw new Error('Enter the successor’s HTTPS origin.'); }
+	const local = allowLoopbackHttp && origin.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname);
+	if ((!local && origin.protocol !== 'https:') || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) {
+		throw new Error('Enter the supplier origin only, such as https://supplier.example.com.');
+	}
+	return origin.origin;
 }
 
 export function twoPersonReleaseBlock(route: OpsRoute | undefined, operatorId: string | undefined): 'named-review' | 'different-operator' | null {
