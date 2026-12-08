@@ -58,6 +58,13 @@ export class SqliteGateStore {
       .run(request, evidenceId);
   }
 
+  recordSendAttempt(request: string, evidenceId: string, checkpoint: Checkpoint): boolean {
+    return Number(this.database.prepare(`
+      UPDATE daleel_delivery SET checkpoint = ?
+      WHERE request = ? AND evidence_id = ? AND status = 'pending'
+    `).run(JSON.stringify(checkpoint), request, evidenceId).changes) === 1;
+  }
+
   recordDelivery(request: string, evidenceId: string, receiptId: string): boolean {
     return Number(this.database.prepare(`
       UPDATE daleel_delivery SET status = 'delivered', receipt_id = ?

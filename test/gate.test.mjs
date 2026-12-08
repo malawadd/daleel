@@ -26,12 +26,13 @@ const turns = [
   { checkpoint: checkpoint(12), owner: newOwner, active: true, keyHex: newHex, events: [rebind] },
 ];
 
-function harness({ steps = turns, store = new SqliteGateStore(':memory:'), policyChanges = {}, deliver } = {}) {
+function harness({ steps = turns, store = new SqliteGateStore(':memory:'), policyChanges = {}, deliver, chainId } = {}) {
   let position = 0;
   let out = false;
   const receipts = [];
   const proofs = new Map();
   const chain = {
+    chainId,
     async read(tokenId, after, until) {
       assert.equal(tokenId, '99');
       if (out && !until) throw new Error('Chain unavailable');
@@ -69,6 +70,15 @@ function harness({ steps = turns, store = new SqliteGateStore(':memory:'), polic
 }
 
 const request = (requestId) => ({ routeId: 'support', action: 'triage', requestId });
+
+test('a route configured for a different blockchain than its reader is rejected', () => {
+  const h = harness({ chainId: 'ccd:other-chain' });
+  try {
+    assert.throws(() => h.makeGate('customer-a', true), /same network/);
+  } finally {
+    h.store.close();
+  }
+});
 
 test('two customer policies differ after finalized transfer and reattachment', async () => {
   const h = harness();
@@ -150,21 +160,59 @@ test('a finalized transfer while the app is materializing a body prevents the ne
   h.store.close();
 });
 
+test('idle synchronization persists held checkpoints without asking the supplier to handle jobs', async () => {
+  const h = harness();
+  const gate = h.makeGate('background-sync', true);
+  assert.equal((await gate.synchronize())[0].status, 'ready');
+  h.move(1);
+  const [held] = await gate.synchronize();
+  assert.equal(held.reason, 'REBIND_REQUIRED');
+  assert.equal(held.checkpoint.hash, turns[1].checkpoint.hash);
+  assert.equal(h.receipts.length, 0);
+  h.move(2);
+  assert.equal((await gate.synchronize())[0].status, 'ready');
+  assert.equal(h.receipts.length, 0);
+  h.store.close();
+});
+
+test('a cached receipt preserves the final checkpoint used for its initial send', async () => {
+  const h = harness({ steps: [initial, { ...initial, checkpoint: checkpoint(11) }] });
+  try {
+    const gate = h.makeGate('customer-a', true);
+    const first = await gate.dispatch(request('one-send'), () => {
+      h.move(1);
+      return { synthetic: true };
+    });
+    assert.equal(first.status, 'delivered');
+    assert.deepEqual(first.checkpoint, checkpoint(11));
+    assert.deepEqual(await gate.dispatch(request('one-send'), () => assert.fail('Already delivered')), first);
+    assert.equal(h.receipts.length, 1);
+  } finally {
+    h.store.close();
+  }
+});
+
 test('a delivery timeout becomes a durable uncertain result across restart', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'daleel-gate-test-'));
   const path = join(folder, 'gate.sqlite');
   let activeStore = new SqliteGateStore(path);
   try {
     let calls = 0;
-    const h = harness({ store: activeStore, deliver() { calls++; throw new Error('Connection ended'); } });
-    const first = await h.makeGate('customer-a', true).dispatch(request('lost'), () => ({ demo: true }));
+    const h = harness({ steps: [initial, { ...initial, checkpoint: checkpoint(11) }], store: activeStore,
+      deliver() { calls++; throw new Error('Connection ended'); } });
+    const first = await h.makeGate('customer-a', true).dispatch(request('lost'), () => {
+      h.move(1);
+      return { demo: true };
+    });
     assert.equal(first.status, 'uncertain');
+    assert.deepEqual(first.checkpoint, checkpoint(11));
     activeStore.close();
     activeStore = new SqliteGateStore(path);
     const recovered = harness({ store: activeStore });
     const second = await recovered.makeGate('customer-a', true).dispatch(request('lost'), () => assert.fail());
     assert.equal(second.status, 'uncertain');
     assert.equal(second.evidenceId, first.evidenceId);
+    assert.deepEqual(second, first);
     assert.equal(calls, 1);
   } finally {
     activeStore.close();

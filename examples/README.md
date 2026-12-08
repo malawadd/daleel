@@ -31,6 +31,8 @@ npm run build
 node --env-file=.env scripts/buyer.mjs
 ```
 
+The running buyer refreshes finalized authority on startup and every 20 seconds by default, including when no jobs arrive. Set `DALEEL_SYNC_INTERVAL_MS` to an integer between 1,000 and 120,000 for your environment. The Testnet reader still checks the chain again before sending each job. If you supply another Concordium Testnet TLS gRPC endpoint, use `DALEEL_GRPC_HOST` and `DALEEL_GRPC_PORT`. After a shutdown longer than the reader’s supported replay window, verify the current supplier and review a new enrollment.
+
 In the Python process, export the buyer-local token as `DALEEL_BUYER_TOKEN`. Pass the internal endpoint as `--url` or `DALEEL_BUYER_URL`. The example defaults to the buyer port `7357` on loopback. `--route` and `--action` select the matching permitted operation.
 
 ```sh
@@ -63,3 +65,9 @@ const policy = {
 ```
 
 A reviewed preapproval can add `successor: { owner, keyHex, expiresAt }` for a specific incoming operator and runtime key. Save the policy after reviewing the supplier, route and any successor approval. A buyer that keeps the same policy sees an unapproved transfer held for review.
+
+## Supplier integration
+
+The supplier runs the proof and delivery handler at the approved HTTPS origin. Both buyers and supplier use the same finalized enrollment checkpoint for that route. Each buyer makes its own decision about the successor. The supplier keeps its account signing credentials separate from the registered runtime key used by the handler.
+
+`node --env-file=.env examples/provider/serve.mjs` starts the sample HTTPS listener. Set the supplier variables in [`.env.example`](../.env.example) and use a certificate for the policy's origin. The sample independently checks the current key, owner, and authority revision before issuing a proof and again before accepting a job. Replace its fictional ticket handler with the supplier's idempotent action. [Wire protocol](../docs/protocol.md)

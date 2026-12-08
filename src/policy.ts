@@ -29,6 +29,7 @@ export interface AuthorityState {
   owner: string;
   active: boolean;
   referenceKeyHex: string | null;
+  verifiedKeyHex: string | null;
   custodyEpoch: string;
   bindingRevision: string;
   grant: 'original' | 'waiting' | 'successor' | 'invalid';
@@ -65,6 +66,7 @@ export function enrolledState(policy: RoutePolicy, chain: ChainSnapshot): Author
     owner: chain.owner,
     active: true,
     referenceKeyHex: chain.keyHex,
+    verifiedKeyHex: chain.keyHex,
     custodyEpoch: `enrollment:${checkpoint.hash}`,
     bindingRevision: `enrollment:${checkpoint.hash}`,
     grant: 'original',
@@ -125,6 +127,7 @@ function applyEvent(state: AuthorityState, event: AuthorityEvent, policy: RouteP
       break;
     case 'status':
       state.active = event.active;
+      state.bindingRevision = event.id;
       invalidate(state, 'AGENT_STATUS_CHANGED');
       break;
     default:
@@ -152,6 +155,7 @@ export function advanceAuthority(previous: AuthorityState, chain: ChainSnapshot,
     throw new Error('Finalized history and current registry state disagree');
   }
   if (state.referenceKeyHex !== null && chain.keyHex === null) invalidate(state, 'BINDING_UNVERIFIED');
+  state.verifiedKeyHex = chain.keyHex;
   return state;
 }
 
@@ -159,6 +163,7 @@ export function holdReason(state: AuthorityState, now: number, policy: RoutePoli
   if (policy.expiresAt <= now) return 'POLICY_EXPIRED';
   if (!state.active) return 'AGENT_INACTIVE';
   if (state.grant === 'invalid' || state.grant === 'waiting') return state.reason ?? 'REAUTHORIZATION_REQUIRED';
+  if (state.grant === 'successor' && policy.successor && policy.successor.expiresAt <= now) return 'SUCCESSOR_APPROVAL_EXPIRED';
   if (state.referenceKeyHex === null) return 'REBIND_REQUIRED';
   return undefined;
 }

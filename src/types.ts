@@ -19,6 +19,7 @@ export interface ChainSnapshot {
 }
 
 export interface ChainReader {
+  readonly chainId?: string;
   /** Includes ordered finalized events strictly after `after`, up to the returned snapshot. */
   read(tokenId: string, after?: Checkpoint, until?: Checkpoint): Promise<ChainSnapshot>;
 }
