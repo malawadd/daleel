@@ -64,7 +64,7 @@ const result = await gate.dispatch(
 - [Node and Python quickstarts](examples/README.md) show direct SDK use and the authenticated local HTTP sidecar.
 - [Typed intake client](docs/operations-intake-client.md) lets an upstream application queue jobs and check their status using its route credential.
 - [Zendesk intake](docs/zendesk.md) accepts signed Ticket Created events and scoped triggers. [Intercom intake](docs/intercom.md) accepts signed events for a dedicated ticket type.
-- [MCP example](examples/customer-mcp/README.md) puts Daleel inside a customer MCP tool and controls whether a supplier MCP tool executes.
+- [MCP integrations](examples/customer-mcp/README.md) include a route-bound stdio adapter for buyer hosts and a direct gate for existing supplier tools.
 - [One-route pilot](docs/pilot.md) covers buyer-owned routing, separate operator roles, rollout acceptance, and fallback. [Market research](docs/market-research.md) compares alternative controls. [Adoption research](docs/adoption-research.md) maps specific buyer and integrator prospects across regions.
 - [Private team console](docs/operations-oidc.md) maps authenticated identities to distinct Operations roles. [Two-person handover](docs/operations-two-person.md) can require a different operator for release.
 - [Evidence verification](docs/verify-handover.md) checks the signature locally and can corroborate the binding at the recorded Concordium Testnet checkpoints.
