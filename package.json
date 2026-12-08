@@ -1,6 +1,6 @@
 {
   "name": "@malawadd/daleel",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Customer-owned authorization for third-party agent handovers",
   "type": "module",
   "license": "Apache-2.0",

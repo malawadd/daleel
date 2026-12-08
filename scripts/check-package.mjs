@@ -38,9 +38,15 @@ try {
   await run(process.execPath, [npm, 'install', '--ignore-scripts', '--no-fund', '--no-audit', join(consumer, artifact.filename)], { cwd: consumer, timeout: 120_000 });
   await run(process.execPath, ['--input-type=module', '--eval', `
     import assert from 'node:assert/strict';
-    import { DaleelOperations, listenZendeskWebhook, preflightConcordiumSupplier, verifyHandoverEvidence } from '@malawadd/daleel';
+    import {
+      createOperationsIntakeClient, DaleelOperations, listenIntercomWebhook, listenZendeskWebhook,
+      preflightConcordiumSupplier, verifyHandoverEvidence, verifyHandoverEvidenceOnTestnet,
+    } from '@malawadd/daleel';
     import { verifyHandoverEvidenceWeb } from '@malawadd/daleel/evidence-web';
-    for (const api of [DaleelOperations, listenZendeskWebhook, preflightConcordiumSupplier, verifyHandoverEvidence, verifyHandoverEvidenceWeb]) {
+    for (const api of [
+      createOperationsIntakeClient, DaleelOperations, listenIntercomWebhook, listenZendeskWebhook,
+      preflightConcordiumSupplier, verifyHandoverEvidence, verifyHandoverEvidenceOnTestnet, verifyHandoverEvidenceWeb,
+    ]) {
       assert.equal(typeof api, 'function');
     }
   `], { cwd: consumer, timeout: 30_000 });

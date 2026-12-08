@@ -6,7 +6,7 @@ On Concordium Testnet agent **2006**, two jobs remained held after transfer and 
 
 On agent **2045**, the buyer switched to a different HTTPS listener, verified the old receipt offline, and released only one job through a separate named dispatcher. [Endpoint handover evidence](docs/operations-endpoint-handover-evidence.json) · [Rehearsal steps](docs/operations-successor-endpoint.md#testnet-rehearsal)
 
-[Watch the Operations walkthrough](https://github.com/malawadd/daleel/releases/download/v0.2.0/Daleel-Operations-Walkthrough.mp4) · [Original Testnet walkthrough](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
+[Watch the buyer handover walkthrough](https://github.com/malawadd/daleel/releases/download/v0.3.0/Daleel-Buyer-Handover.mp4) · [Original Testnet walkthrough](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
 
 ## Run Daleel Operations
 
@@ -47,7 +47,7 @@ Download a versioned tarball and `SHA256SUMS` from GitHub Releases. Verify the c
 
 ```sh
 npm pkg set 'overrides.@concordium/web-sdk.uuid=11.1.1'
-npm install ./malawadd-daleel-0.2.0.tgz
+npm install ./malawadd-daleel-0.3.0.tgz
 ```
 
 The root override keeps the Concordium SDK on a patched transitive UUID release. npm takes overrides from the consuming app's `package.json`. [npm overrides](https://docs.npmjs.com/cli/v11/configuring-npm/package-json#overrides) · [UUID advisory](https://github.com/advisories/GHSA-w5hq-g745-h8pq)
