@@ -1,6 +1,6 @@
 # Integrate Daleel with an MCP host
 
-## Queue work in Operations from an MCP host
+## Queue work from a local MCP host
 
 Install the example dependencies after building Daleel. Configure your MCP host to start `node` with the absolute path to `examples/customer-mcp/intake-server.mjs` as its sole argument. Set `DALEEL_OPERATIONS_URL` to the trusted private intake origin. Supply `DALEEL_INTAKE_TOKEN` from the host’s secret configuration. Each process uses one route-bound credential. [Run an MCP child process over stdio](https://ts.sdk.modelcontextprotocol.io/v2/serving/stdio)
 
@@ -23,6 +23,26 @@ For example, the host can call `daleel_enqueue` with these arguments after check
 The host and any model it calls can see supplied tool arguments. Pass only the metadata the buyer has approved for that host and route. Keep review and release in the authenticated operator console. The MCP adapter uses the same route-bound interface as the [Operations intake client](../../docs/operations-intake-client.md).
 
 `npm --prefix examples/customer-mcp run test:intake` launches the adapter as a real stdio child process and drives a separate synthetic Operations fixture. It checks acceptance, idempotency, the hold on transfer, and status after an explicit operator release. A local fixture is created and stopped by the test.
+
+## Queue work from a hosted MCP client
+
+The HTTP adapter serves the same tools from `POST /mcp`. Run it on the same buyer-controlled host as Operations and place a buyer-managed HTTPS reverse proxy in front. Set the following values in private process configuration and keep the Operations listener on loopback.
+
+| Setting | Value |
+| --- | --- |
+| `DALEEL_OPERATIONS_URL` | Private Operations origin, such as `http://127.0.0.1:4410`. |
+| `DALEEL_INTAKE_TOKEN` | Route-bound source credential known to the adapter only. |
+| `DALEEL_MCP_GATEWAY_KEY` | A separate random API key for the MCP client, at least 32 URL-safe characters. |
+| `DALEEL_MCP_PUBLIC_ORIGIN` | The exact HTTPS origin presented by the proxy. Omit it for loopback client development. |
+| `DALEEL_MCP_PORT` | Local listener port, default `4415`. |
+
+```sh
+node --env-file=.daleel-private/mcp.env examples/customer-mcp/intake-http.mjs
+```
+
+Forward `/mcp` to `http://127.0.0.1:4415/mcp` without changing the public `Host` header. Forward `X-Daleel-MCP-Key` on each request. Keep it out of proxy logs. Configure the client with the HTTPS `/mcp` URL, this header name, and the gateway key. Give each client its own adapter and route credential where separate scopes are needed. The adapter rejects mismatched host or origin headers, missing keys, and oversized requests. It serves stateless MCP from the 2025 and 2026 protocol revisions. [MCP Streamable HTTP](https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/serving/http.md)
+
+For an Ada sandbox, choose **API key** authentication and enter `X-Daleel-MCP-Key` as the header name. Start with the contract and status tools. Enable queue submission only after reviewing what the host may send. Local SDK clients have exercised tool discovery and intake through a reverse proxy. A live Ada connection requires a buyer’s instance and configuration. [Ada hosted MCP connections](https://docs.ada.cx/docs/automation/tools/mcp-tools/connect-a-server)
 
 ## Protect a direct supplier MCP tool call
 

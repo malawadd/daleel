@@ -3,15 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node run.mjs",
-    "test": "node run.mjs && node --test intake.test.mjs",
-    "test:intake": "node --test intake.test.mjs"
+    "test": "node run.mjs && node --test intake.test.mjs intake-http.test.mjs",
+    "test:intake": "node --test intake.test.mjs intake-http.test.mjs"
   },
   "dependencies": {
     "@malawadd/daleel": "file:../..",
     "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",
     "zod": "4.6.7"
   }
