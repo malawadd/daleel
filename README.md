@@ -66,6 +66,7 @@ const result = await gate.dispatch(
 - [Node and Python quickstarts](examples/README.md) show direct SDK use and the authenticated local HTTP sidecar.
 - [Typed intake client](docs/operations-intake-client.md) lets an upstream application queue jobs and check their status using its route credential.
 - Signed helpdesk intake supports [Zendesk tickets and triggers](docs/zendesk.md), [Intercom ticket types](docs/intercom.md), [Dixa conversation tags](docs/dixa.md), and [Jira Service Management issue creation](docs/jira.md).
+- [Standard Webhooks](docs/standard-webhooks.md) accepts buyer-owned producers and Hookdeck relay deliveries, plus narrowly scoped Dodo and Replicate events.
 - [MCP integrations](examples/customer-mcp/README.md) include route-bound adapters over stdio and authenticated HTTP, plus a direct gate for existing supplier tools.
 - [One-route pilot](docs/pilot.md) covers buyer-owned routing, separate operator roles, rollout acceptance, and fallback. [Market research](docs/market-research.md) compares alternative controls. [Adoption research](docs/adoption-research.md) maps specific buyer and integrator prospects across regions.
 - [Private team console](docs/operations-oidc.md) maps authenticated identities to distinct Operations roles. [Two-person handover](docs/operations-two-person.md) can require a different operator for release.

@@ -51,6 +51,8 @@ export { DIXA_TAG_ADDED_PATH, listenDixaWebhook } from './connectors/dixa.js';
 export type { DixaWebhookOptions } from './connectors/dixa.js';
 export { JIRA_ISSUE_CREATED_PATH, listenJiraWebhook } from './connectors/jira.js';
 export type { JiraWebhookOptions } from './connectors/jira.js';
+export { STANDARD_WEBHOOKS_PATH, listenStandardWebhooks } from './connectors/standard-webhooks.js';
+export type { StandardWebhooksOptions, StandardWebhooksSource } from './connectors/standard-webhooks.js';
 export { verifyHandoverEvidence } from './operations/evidence.js';
 export type { HandoverEvidenceDocument, SignedHandoverEvidence } from './operations/evidence.js';
 export { HandoverAuthorityError, verifyHandoverEvidenceOnTestnet } from './operations/evidence-authority.js';

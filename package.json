@@ -45,6 +45,7 @@
     "operations:intercom": "node scripts/intercom-webhook.mjs",
     "operations:dixa": "node scripts/dixa-webhook.mjs",
     "operations:jira": "node scripts/jira-webhook.mjs",
+    "operations:standard-webhooks": "node scripts/standard-webhooks.mjs",
     "testnet:read": "node scripts/testnet-smoke.mjs",
     "testnet:full": "node scripts/testnet-full-flow.mjs",
     "prepack": "npm run build"
