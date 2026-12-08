@@ -74,6 +74,8 @@ An Operations offer enrolls the original binding. The customer grants successor 
 
 If the same registered agent moves to a new HTTPS origin, [stage and approve the successor endpoint](operations-successor-endpoint.md) on the existing route to keep the buyer's held queue and intake binding.
 
+Set `DALEEL_OPERATIONS_REQUIRE_VERIFIED_CANARY=1` to [require one signed canary receipt](operations-canary.md) before sending a batch under a reviewed successor approval.
+
 Use the [supplier runtime probe](operations-probe.md) to verify an offer before enrollment. Approval also verifies that the supplier endpoint controls the reviewed runtime key and checks the finalized binding again before recording the decision. This proof uses metadata and keeps queued job bodies inside the buyer's queue.
 
 ```powershell

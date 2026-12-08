@@ -25,9 +25,21 @@ export class SqliteGateStore {
       ) STRICT;
       CREATE TABLE IF NOT EXISTS daleel_send_attempt (
         request TEXT PRIMARY KEY REFERENCES daleel_delivery(request) ON DELETE CASCADE,
-        challenge TEXT NOT NULL, key_hex TEXT NOT NULL, envelope_sha256 TEXT NOT NULL, verified_receipt TEXT
+        challenge TEXT NOT NULL, key_hex TEXT NOT NULL, envelope_sha256 TEXT NOT NULL, verified_receipt TEXT,
+        canary_approval_event_id INTEGER CHECK (canary_approval_event_id > 0)
       ) STRICT;
     `);
+    try {
+      this.write(() => {
+        const columns = this.database.prepare('PRAGMA table_info(daleel_send_attempt)').all();
+        if (!columns.some(({ name }) => name === 'canary_approval_event_id')) {
+          this.database.exec('ALTER TABLE daleel_send_attempt ADD COLUMN canary_approval_event_id INTEGER CHECK (canary_approval_event_id > 0)');
+        }
+      });
+    } catch (error) {
+      this.database.close();
+      throw error;
+    }
   }
 
   private write<T>(operation: () => T): T {
@@ -75,13 +87,14 @@ export class SqliteGateStore {
 
   getSendAttempt(request: string): (SupplierSendAttempt & { evidenceId: string }) | undefined {
     const row = this.database.prepare(`
-      SELECT delivery.evidence_id, attempt.challenge, attempt.key_hex, attempt.envelope_sha256
+      SELECT delivery.evidence_id, attempt.challenge, attempt.key_hex, attempt.envelope_sha256, attempt.canary_approval_event_id
       FROM daleel_send_attempt AS attempt JOIN daleel_delivery AS delivery ON delivery.request = attempt.request
       WHERE attempt.request = ?
     `).get(request);
     return row && {
       evidenceId: String(row.evidence_id), challenge: JSON.parse(String(row.challenge)) as ProofChallenge,
       keyHex: String(row.key_hex), envelopeSha256: String(row.envelope_sha256),
+      ...(typeof row.canary_approval_event_id === 'number' && { canaryApprovalEventId: row.canary_approval_event_id }),
     };
   }
 
@@ -106,8 +119,8 @@ export class SqliteGateStore {
       if (Number(updated.changes) !== 1) return false;
       if (attempt) {
         this.database.prepare(`
-          INSERT INTO daleel_send_attempt (request, challenge, key_hex, envelope_sha256) VALUES (?, ?, ?, ?)
-        `).run(request, JSON.stringify(attempt.challenge), attempt.keyHex, attempt.envelopeSha256);
+          INSERT INTO daleel_send_attempt (request, challenge, key_hex, envelope_sha256, canary_approval_event_id) VALUES (?, ?, ?, ?, ?)
+        `).run(request, JSON.stringify(attempt.challenge), attempt.keyHex, attempt.envelopeSha256, attempt.canaryApprovalEventId ?? null);
       }
       return true;
     });

@@ -37,6 +37,13 @@ export interface OpsRoute {
   pendingSuccessorEndpoint?: OpsSuccessorEndpoint;
   /** Present on snapshots when reviewed releases require a different named operator. */
   twoPersonRelease?: { approverId: string | null };
+  successorCanary?: OpsSuccessorCanary;
+}
+
+export interface OpsSuccessorCanary {
+  approvalEventId: number;
+  phase: 'awaiting_selection' | 'dispatching' | 'retry_pre_send' | 'awaiting_receipt' | 'verified' | 'blocked';
+  jobId?: string;
 }
 
 export interface OpsSuccessorEndpoint {

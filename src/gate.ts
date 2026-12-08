@@ -143,13 +143,18 @@ export class DaleelGate {
     return results;
   }
 
-  async dispatch(request: DispatchRequest, loadJob: () => unknown | Promise<unknown>): Promise<DispatchResult> {
+  async dispatch(request: DispatchRequest, loadJob: () => unknown | Promise<unknown>,
+    { canaryApprovalEventId }: { canaryApprovalEventId?: number } = {}): Promise<DispatchResult> {
     const evidenceId = randomUUID();
     const route = this.routes.get(request.routeId);
     if (!route || request.action !== route.policy.action || typeof request.requestId !== 'string' || !identifier.test(request.requestId)) {
       return { evidenceId, status: 'denied', reason: 'UNAPPROVED_REQUEST' };
     }
     const { policy, transport, stateKey } = route;
+    if (canaryApprovalEventId !== undefined && (!policy.reviewedApproval ||
+        !Number.isSafeInteger(canaryApprovalEventId) || canaryApprovalEventId < 1)) {
+      return { evidenceId, status: 'denied', reason: 'UNAPPROVED_REQUEST' };
+    }
     const { store, tenantId } = this.options;
     const requestKey = dispatchStorageKey(tenantId, request);
     let checkpoint: Checkpoint | undefined;
@@ -199,13 +204,16 @@ export class DaleelGate {
         throw new Held('AUTHORITY_OR_PROOF_CHANGED', checkpoint);
       }
       const envelopeSha256 = deliveryEnvelopeSha256(envelope);
-      if (!store.recordSendAttempt(requestKey, evidenceId, checkpoint, { challenge, keyHex, envelopeSha256 })) {
+      if (!store.recordSendAttempt(requestKey, evidenceId, checkpoint, { challenge, keyHex, envelopeSha256, canaryApprovalEventId })) {
         throw new Error('Could not persist the final dispatch checkpoint');
       }
       if (Date.now() >= challenge.expiresAt) throw new Held('AUTHORITY_OR_PROOF_CHANGED', checkpoint);
       if (this.options.canRelease && !this.options.canRelease(request)) throw new Held('LOCAL_RELEASE_PAUSED', checkpoint);
       sendAttempted = true;
       const { receiptId, signedReceipt } = await transport.deliver(challenge, envelope, { signedReceipt: true });
+      if (canaryApprovalEventId !== undefined && signedReceipt === undefined) {
+        return { evidenceId, checkpoint, status: 'uncertain', reason: 'CANARY_SIGNED_RECEIPT_REQUIRED' };
+      }
       if (signedReceipt !== undefined) {
         const verified = await verifySupplierReceipt(signedReceipt, challenge, envelopeSha256, keyHex);
         if (verified.receiptId !== receiptId) throw new Error('Supplier receipt IDs do not match');

@@ -126,6 +126,8 @@ export async function startDaleelOperations({ profile, directory, port, supplier
   if (!/^[A-Za-z0-9._:-]{1,128}$/.test(tenantId ?? '')) throw new Error('Set DALEEL_OPERATIONS_TENANT_ID to the agreed supplier tenant identifier.');
   const twoPerson = env.DALEEL_OPERATIONS_REQUIRE_DISTINCT_RELEASER ?? '0';
   if (twoPerson !== '0' && twoPerson !== '1') throw new Error('DALEEL_OPERATIONS_REQUIRE_DISTINCT_RELEASER must be 0 or 1.');
+  const verifiedCanary = env.DALEEL_OPERATIONS_REQUIRE_VERIFIED_CANARY ?? '0';
+  if (verifiedCanary !== '0' && verifiedCanary !== '1') throw new Error('DALEEL_OPERATIONS_REQUIRE_VERIFIED_CANARY must be 0 or 1.');
   const requireDistinctSuccessorReleaser = twoPerson === '1';
   const operatorAuth = await operatorCredentials(env, local, requireDistinctSuccessorReleaser);
   const operatorTokens = operatorAuth.operators?.map(({ token }) => token) ?? [operatorAuth.operatorToken];
@@ -184,6 +186,7 @@ export async function startDaleelOperations({ profile, directory, port, supplier
     });
     const service = new DaleelOperations({
       mode: profile, tenantId, chain, store, gateStore, requireDistinctSuccessorReleaser,
+      requireVerifiedSuccessorCanary: verifiedCanary === '1',
       allowedSupplierOrigins: fixture ? [fixture.origin] : permittedOrigins,
       ...(fixture && { fixture: { stage: fixture.stage, advance: fixture.advance }, maxCheckpointAgeMs: Number.MAX_SAFE_INTEGER }),
     });

@@ -13,7 +13,7 @@ import type { SignedHandoverEvidence } from './evidence.js';
 import { describeIntakeContract } from './intake-contract.js';
 import { SupplierRuntimeProbeError, verifySupplierRuntime } from './probe.js';
 import type { OperationsStore } from './store.js';
-import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsFleetSummary, OpsIntakeJobStatus, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot, OpsSuccessorEndpoint } from './types.js';
+import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsFleetSummary, OpsIntakeJobStatus, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot, OpsSuccessorCanary, OpsSuccessorEndpoint } from './types.js';
 
 export class OperationsError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
@@ -28,6 +28,7 @@ export interface DaleelOperationsOptions {
   allowedSupplierOrigins: readonly string[];
   maxCheckpointAgeMs?: number;
   requireDistinctSuccessorReleaser?: boolean;
+  requireVerifiedSuccessorCanary?: boolean;
   fixture?: { stage(): FixtureStage; advance(): Promise<void> };
 }
 
@@ -106,16 +107,20 @@ export class DaleelOperations {
   }
 
   snapshot(compact = false): OpsSnapshot {
-    const { mode, fixture, store } = this.options;
+    const { mode, fixture, store, requireVerifiedSuccessorCanary } = this.options;
     const routes = store.listRoutes();
     return {
       mode, fixtureStage: fixture?.stage(),
-      routes: this.requiresDistinctSuccessorReleaser ? routes.map((route) => ({
-        ...route,
-        twoPersonRelease: {
-          approverId: route.policy.reviewedApproval ? store.getNamedHandoverApprover(route.id, route.version) ?? null : null,
-        },
-      })) : routes,
+      routes: this.requiresDistinctSuccessorReleaser || requireVerifiedSuccessorCanary ? routes.map((route) => {
+        const canary = this.successorCanary(route);
+        return {
+          ...route,
+          ...(this.requiresDistinctSuccessorReleaser && { twoPersonRelease: {
+            approverId: route.policy.reviewedApproval ? store.getNamedHandoverApprover(route.id, route.version) ?? null : null,
+          } }),
+          ...(canary && { successorCanary: canary }),
+        };
+      }) : routes,
       jobs: compact ? [] : store.listJobs(200), audit: store.listAudit(compact ? 25 : 120),
     };
   }
@@ -154,6 +159,25 @@ export class DaleelOperations {
     const route = this.options.store.getRoute(id);
     if (!route) throw new OperationsError(404, 'ROUTE_NOT_FOUND', 'That supplier route does not exist.');
     return route;
+  }
+
+  private successorCanary(route: OpsRoute): OpsSuccessorCanary | undefined {
+    const { requireVerifiedSuccessorCanary, store, gateStore, tenantId } = this.options;
+    if (!requireVerifiedSuccessorCanary || !route.policy.reviewedApproval || route.lifecycle === 'retired') return;
+    const selection = store.getCanarySelection(route.id);
+    if (!selection) return;
+    const { approvalEventId, job } = selection;
+    if (!job) return { approvalEventId, phase: 'awaiting_selection' };
+    const canary = { approvalEventId, jobId: job.id };
+    if (job.status === 'dispatching') return { ...canary, phase: 'dispatching' };
+    if (job.status === 'uncertain' && !job.hasManualResolution) return { ...canary, phase: 'awaiting_receipt' };
+    if (job.status === 'closed' || job.hasManualResolution) return { ...canary, phase: 'blocked' };
+    const requestKey = dispatchStorageKey(tenantId, { routeId: route.id, requestId: job.requestId, action: route.policy.action });
+    const delivery = gateStore.getDelivery(requestKey);
+    if (job.status === 'held' && !delivery) return { ...canary, phase: 'retry_pre_send' };
+    if (job.status === 'delivered' && delivery?.status === 'delivered' && delivery.receiptSource === 'supplier_signature' &&
+        gateStore.getSendAttempt(requestKey)?.canaryApprovalEventId === approvalEventId) return { ...canary, phase: 'verified' };
+    return { ...canary, phase: 'blocked' };
   }
 
   private transport(route: OpsRoute, token?: string, origin = supplierOrigin(route.policy)): SupplierTransport {
@@ -418,6 +442,28 @@ export class DaleelOperations {
       this.holdQueue(route.id, actor, 'LOCAL_RELEASE_PAUSED', route.review);
       return 'This route is paused. The selected jobs stay on hold.';
     }
+    const canary = this.successorCanary(route);
+    if (this.options.requireVerifiedSuccessorCanary && route.policy.reviewedApproval && !canary) {
+      throw new OperationsError(409, 'CANARY_APPROVAL_NOT_RECORDED', 'Record a current supplier approval before selecting a canary job.');
+    }
+    const canaryPending = canary && canary.phase !== 'verified' ? canary : undefined;
+    if (canaryPending) {
+      if (canaryPending.phase === 'awaiting_receipt' || canaryPending.phase === 'blocked') {
+        throw new OperationsError(409, 'CANARY_RECEIPT_REQUIRED', 'A verified signed receipt for the canary is required before releasing other work.');
+      }
+      if (canaryPending.phase === 'dispatching') {
+        throw new OperationsError(409, 'CANARY_IN_PROGRESS', 'The selected canary is already being dispatched.');
+      }
+      const [job] = jobs;
+      if (jobs.length !== 1 || !job || (canaryPending.jobId && canaryPending.jobId !== job.id)) {
+        throw new OperationsError(409, 'CANARY_SELECTION_REQUIRED', 'Select one job as the canary and keep other work on hold.');
+      }
+      if ((job.status !== 'queued' && job.status !== 'held') || this.options.gateStore.getDelivery(
+        dispatchStorageKey(this.options.tenantId, { routeId: route.id, requestId: job.requestId, action: route.policy.action }),
+      )) {
+        throw new OperationsError(409, 'CANARY_JOB_UNAVAILABLE', 'That job already has an attempted or final delivery state.');
+      }
+    }
     const review = await this.observe(route, actor);
     if (review.status === 'held') return 'The route needs an authority review. The selected jobs stay on hold.';
     const gate = this.gate(route, this.transport(route), true);
@@ -425,10 +471,14 @@ export class DaleelOperations {
     for (let from = 0; from < jobs.length; from += 3) {
       await Promise.all(jobs.slice(from, from + 3).map(async (job) => {
         if (!job) return;
-        const claim = store.claim(job.id, actor);
-        if (!claim) return;
+        const claim = canaryPending ? store.claimCanary(route.id, route.version, canaryPending.approvalEventId, job.id, actor)
+          : store.claim(job.id, actor);
+        if (!claim) {
+          if (canaryPending) throw new OperationsError(409, 'CANARY_CLAIM_UNAVAILABLE', 'The route or canary changed. Refresh the current selection.');
+          return;
+        }
         const result = await gate.dispatch({ routeId: route.id, action: route.policy.action, requestId: job.requestId },
-          () => store.loadClaimPayload(job.id, claim.claimId));
+          () => store.loadClaimPayload(job.id, claim.claimId), canaryPending && { canaryApprovalEventId: canaryPending.approvalEventId });
         store.settle(job.id, claim.claimId, result, actor);
         outcomes.push(result);
       }));

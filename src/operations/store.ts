@@ -160,10 +160,18 @@ const schema = `
   CREATE INDEX IF NOT EXISTS ops_audit_by_route_kind ON ops_audit(route_id, kind, id);
   CREATE INDEX IF NOT EXISTS ops_audit_by_route ON ops_audit(route_id, id);
   CREATE INDEX IF NOT EXISTS ops_audit_by_job ON ops_audit(job_id, id) WHERE job_id IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS ops_handover_canary (
+    approval_event_id INTEGER PRIMARY KEY REFERENCES ops_audit(id), job_id TEXT NOT NULL REFERENCES ops_jobs(id)
+  ) STRICT;
 `;
 
 type Row = Record<string, SQLOutputValue>;
 type AuditDetails = Pick<OpsAuditEvent, 'note' | 'evidenceId' | 'approval' | 'observation' | 'intakeContractDigest' | 'supplierEndpoint'>;
+
+interface CanarySelection {
+  approvalEventId: number;
+  job?: { id: string; requestId: string; status: JobStatus; hasManualResolution: boolean };
+}
 
 const routeColumns = 'id, name, policy, review, paused, version, created_at, lifecycle, intake_contract, pending_endpoint';
 const jobColumns = 'id, route_id, request_id, subject, status, created_at, updated_at, attempts, evidence, resolution';
@@ -638,21 +646,63 @@ export class OperationsStore {
     });
   }
 
-  claim(id: string, actor: string): { id: string; claimId: string } | undefined {
+  getCanarySelection(routeId: string): CanarySelection | undefined {
+    const row = this.database.prepare(`
+      SELECT approval.id AS approval_event_id, job.id AS job_id, job.request_id, job.status,
+        job.resolution IS NOT NULL AS has_manual_resolution
+      FROM ops_audit AS approval LEFT JOIN ops_handover_canary AS canary ON canary.approval_event_id = approval.id
+      LEFT JOIN ops_jobs AS job ON job.id = canary.job_id AND job.route_id = approval.route_id
+      WHERE approval.route_id = ? AND approval.kind = 'successor_approved' ORDER BY approval.id DESC LIMIT 1
+    `).get(routeId);
+    if (!row) return;
+    return {
+      approvalEventId: Number(row.approval_event_id),
+      ...(typeof row.job_id === 'string' && { job: {
+        id: row.job_id, requestId: String(row.request_id), status: row.status as JobStatus,
+        hasManualResolution: row.has_manual_resolution === 1,
+      } }),
+    };
+  }
+
+  private claimJob(id: string, actor: string): { id: string; claimId: string } | undefined {
+    const claimId = randomUUID();
+    const timestamp = this.now();
+    const row = this.database.prepare(`
+      UPDATE ops_jobs SET status = 'dispatching', attempts = attempts + 1, updated_at = ?, claim_id = ?, claim_expires_at = ?
+      WHERE id = ? AND status IN ('queued', 'held') AND EXISTS (
+        SELECT 1 FROM ops_routes AS route WHERE route.id = ops_jobs.route_id AND route.paused = 0 AND route.lifecycle != 'retired'
+      )
+      RETURNING route_id
+    `).get(timestamp, claimId, timestamp + CLAIM_LIFETIME_MS, id);
+    if (!row) return undefined;
+    this.audit('release_started', actor, String(row.route_id), id);
+    return { id, claimId };
+  }
+
+  claimCanary(routeId: string, expectedVersion: number, approvalEventId: number, id: string, actor: string): { id: string; claimId: string } | undefined {
     return this.transaction(() => {
-      const claimId = randomUUID();
-      const timestamp = this.now();
-      const row = this.database.prepare(`
-        UPDATE ops_jobs SET status = 'dispatching', attempts = attempts + 1, updated_at = ?, claim_id = ?, claim_expires_at = ?
-        WHERE id = ? AND status IN ('queued', 'held') AND EXISTS (
-          SELECT 1 FROM ops_routes AS route WHERE route.id = ops_jobs.route_id AND route.paused = 0 AND route.lifecycle != 'retired'
-        )
-        RETURNING route_id
-      `).get(timestamp, claimId, timestamp + CLAIM_LIFETIME_MS, id);
-      if (!row) return undefined;
-      this.audit('release_started', actor, String(row.route_id), id);
-      return { id, claimId };
+      const available = this.database.prepare(`
+        SELECT 1 FROM ops_jobs AS job JOIN ops_routes AS route ON route.id = job.route_id
+        WHERE job.id = ? AND route.id = ? AND route.version = ?
+          AND NOT EXISTS (
+            SELECT 1 FROM ops_handover_canary AS canary JOIN ops_jobs AS active ON active.id = canary.job_id
+            WHERE active.route_id = route.id AND active.status = 'dispatching'
+          )
+      `).get(id, routeId, expectedVersion);
+      if (!available) return;
+      const selection = this.getCanarySelection(routeId);
+      if (!selection || selection.approvalEventId !== approvalEventId || (selection.job &&
+          (selection.job.id !== id || selection.job.status !== 'held'))) return;
+      const claim = this.claimJob(id, actor);
+      if (claim && !selection.job) {
+        this.database.prepare('INSERT INTO ops_handover_canary (approval_event_id, job_id) VALUES (?, ?)').run(approvalEventId, id);
+      }
+      return claim;
     });
+  }
+
+  claim(id: string, actor: string): { id: string; claimId: string } | undefined {
+    return this.transaction(() => this.claimJob(id, actor));
   }
 
   loadClaimPayload(id: string, claimId: string): unknown {

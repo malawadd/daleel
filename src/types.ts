@@ -60,6 +60,8 @@ export interface SupplierSendAttempt {
   challenge: ProofChallenge;
   keyHex: string;
   envelopeSha256: string;
+  /** Buyer-local approval fence. Excluded from supplier messages and receipt signatures. */
+  canaryApprovalEventId?: number;
 }
 
 export interface SupplierTransport {
