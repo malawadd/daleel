@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { ConcordiumTestnetReader, TESTNET_CHAIN_ID } from '../dist/concordium.js';
 
 const evidencePath = process.argv[2] ?? new URL('../docs/testnet-evidence.json', import.meta.url);
-const source = JSON.parse(await readFile(evidencePath, 'utf8'));
+const captured = JSON.parse(await readFile(evidencePath, 'utf8'));
+const source = captured.testnet ?? captured;
 assert.equal(source.chainId, TESTNET_CHAIN_ID);
 const reader = new ConcordiumTestnetReader();
 

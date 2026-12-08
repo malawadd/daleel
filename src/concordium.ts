@@ -1,13 +1,15 @@
+import { isIP } from 'node:net';
 import {
   AccountAddress, BlockHash, ContractName, Energy, EntrypointName, ModuleReference, ReceiveName, TransactionHash,
 } from '@concordium/web-sdk';
-import type { BlockInfo, ContractAddress } from '@concordium/web-sdk';
+import type { BlockInfo, ConsensusStatus, ContractAddress } from '@concordium/web-sdk';
 import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodejs';
 import { deserializeReceiveReturnValue, serializeUpdateContractParameters } from '@concordium/web-sdk/schema';
 import {
   KEY_NAMESPACE, KEY_TYPE, TESTNET_CHAIN_ID, TESTNET_GENESIS, TESTNET_KEYS, TESTNET_KEYS_MODULE, TESTNET_REGISTRY,
   TESTNET_REGISTRY_MODULE, accountAliasEqual, authorityEvent, committedLogs, tokenToHex,
 } from './concordium/abi.js';
+import { FinalizedCache, NodeRequestBudget, nodeBudget } from './concordium/requests.js';
 import type { AuthorityEvent, ChainReader, ChainSnapshot, Checkpoint } from './types.js';
 
 export { TESTNET_CHAIN_ID, accountAliasEqual };
@@ -20,6 +22,65 @@ interface Registry {
 
 const registry: Registry = { address: TESTNET_REGISTRY, name: 'CIS-8004', module: TESTNET_REGISTRY_MODULE };
 const keys: Registry = { address: TESTNET_KEYS, name: 'CIS-8', module: TESTNET_KEYS_MODULE };
+
+interface Endpoint {
+  host: string;
+  port: number;
+}
+
+const official = { host: 'grpc.testnet.concordium.com', port: 20_000 };
+
+class FinalizedNode {
+  readonly client: ConcordiumGRPCNodeClient;
+  readonly blocksByHash = new FinalizedCache<string, BlockInfo>(2048);
+  readonly blocksByHeight = new FinalizedCache<bigint, BlockInfo>(2048);
+  readonly modulePins = new FinalizedCache<string, ArrayBuffer>(1024);
+  readonly schemas = new FinalizedCache<string, ArrayBuffer>(4);
+  readonly accountsByAliasBase = new FinalizedCache<string, string>(512);
+  readonly snapshots = new FinalizedCache<string, Omit<ChainSnapshot, 'checkpoint' | 'events'>>(256);
+  readonly traces = new FinalizedCache<string, Array<{ hash: string; logs: ReturnType<typeof committedLogs> }>>(1024);
+  #pendingHead: Promise<ConsensusStatus> | undefined;
+
+  constructor({ host, port }: Endpoint, readonly budget: NodeRequestBudget) {
+    this.client = new ConcordiumGRPCNodeClient(host, port, credentials.createSsl(), { timeout: 12_000 });
+  }
+
+  consensusHead(): Promise<ConsensusStatus> {
+    this.#pendingHead ??= this.budget.run(() => this.client.getConsensusStatus()).finally(() => { this.#pendingHead = undefined; });
+    return this.#pendingHead;
+  }
+}
+
+const officialNode = new FinalizedNode(official, nodeBudget);
+const configuredNodes = new Map<string, FinalizedNode>();
+
+function configuredNode(endpoint: Endpoint): FinalizedNode {
+  if (!endpoint || typeof endpoint.host !== 'string' || !Number.isInteger(endpoint.port) || endpoint.port < 1 || endpoint.port > 65_535) {
+    throw new Error('A Concordium gRPC endpoint requires a host and port from 1 to 65535');
+  }
+  const supplied = endpoint.host.toLowerCase();
+  const address = supplied.startsWith('[') && supplied.endsWith(']') ? supplied.slice(1, -1) : supplied;
+  let host: string;
+  if (isIP(address) === 6 && !address.includes('%')) {
+    host = new URL(`https://[${address}]`).hostname;
+  } else {
+    const name = supplied.replace(/\.$/, '');
+    if (!name || name.length > 253 || (name.includes('.') && /^[\d.]+$/.test(name) && isIP(name) !== 4)
+      || !name.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+      throw new Error('Invalid Concordium gRPC endpoint host');
+    }
+    host = name;
+  }
+  const port = endpoint.port;
+  if (host === official.host && port === official.port) return officialNode;
+  const key = `${host}:${port}`;
+  let node = configuredNodes.get(key);
+  if (!node) {
+    node = new FinalizedNode({ host, port }, new NodeRequestBudget());
+    configuredNodes.set(key, node);
+  }
+  return node;
+}
 
 function asRecord(value: unknown, context: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid ${context}`);
@@ -78,29 +139,31 @@ function checkpoint(block: BlockInfo): Checkpoint {
 export interface ConcordiumTestnetOptions {
   /** Maximum gap the reader will reconcile in a single call. No history is skipped. */
   maxHistoryBlocks?: number;
+  /** Customer-operated Concordium Testnet gRPC endpoint. TLS and all chain pins are still required. */
+  endpoint?: { host: string; port: number };
 }
 
 export class ConcordiumTestnetReader implements ChainReader {
-  readonly #client = new ConcordiumGRPCNodeClient('grpc.testnet.concordium.com', 20000, credentials.createSsl(), { timeout: 12_000 });
-  readonly #schemas = new Map<string, Promise<ArrayBuffer>>();
+  readonly chainId = TESTNET_CHAIN_ID;
   readonly #maxHistory: bigint;
+  readonly #node: FinalizedNode;
 
-  constructor({ maxHistoryBlocks = 512 }: ConcordiumTestnetOptions = {}) {
+  constructor({ maxHistoryBlocks = 512, endpoint = official }: ConcordiumTestnetOptions = {}) {
     if (!Number.isSafeInteger(maxHistoryBlocks) || maxHistoryBlocks < 1 || maxHistoryBlocks > 10_000) {
       throw new Error('maxHistoryBlocks must be an integer from 1 to 10000');
     }
     this.#maxHistory = BigInt(maxHistoryBlocks);
+    this.#node = configuredNode(endpoint);
   }
 
   async read(tokenId: string, after?: Checkpoint, until?: Checkpoint): Promise<ChainSnapshot> {
     const tokenHex = tokenToHex(tokenId);
-    const consensus = await this.#client.getConsensusStatus();
+    const consensus = await this.#node.consensusHead();
     if (BlockHash.toHexString(consensus.genesisBlock) !== TESTNET_GENESIS) throw new Error('Unexpected Concordium network');
-    const end = until ? await this.#verifiedBlock(until) : await this.#client.getBlockInfo(consensus.lastFinalizedBlock);
-    if (!end.finalized) throw new Error('Concordium block is not finalized');
+    const end = until ? await this.#verifiedBlock(until) : await this.#block(consensus.lastFinalizedBlock);
 
     const [state, history] = await Promise.all([
-      this.#snapshot(tokenHex, end),
+      this.#node.snapshots.load(`${tokenHex}:${BlockHash.toHexString(end.blockHash)}`, () => this.#snapshot(tokenHex, end)),
       after ? this.#history(tokenHex, await this.#verifiedBlock(after), end) : Promise.resolve([]),
     ]);
     return { checkpoint: checkpoint(end), ...state, events: history };
@@ -110,7 +173,7 @@ export class ConcordiumTestnetReader implements ChainReader {
     if (!/^[\da-f]{64}$/.test(expected.hash) || !/^(0|[1-9]\d*)$/.test(expected.height) || !Number.isSafeInteger(expected.timeMs)) {
       throw new Error('Invalid finalized checkpoint');
     }
-    const block = await this.#client.getBlockInfo(BlockHash.fromHexString(expected.hash));
+    const block = await this.#block(BlockHash.fromHexString(expected.hash));
     const actual = checkpoint(block);
     if (!block.finalized || actual.hash !== expected.hash || actual.height !== expected.height || actual.timeMs !== expected.timeMs) {
       throw new Error('Finalized checkpoint differs from the node');
@@ -119,27 +182,27 @@ export class ConcordiumTestnetReader implements ChainReader {
   }
 
   async #module(spec: Registry, block: BlockHash.Type): Promise<ArrayBuffer> {
-    const info = await this.#client.getInstanceInfo(spec.address, block);
-    if (ModuleReference.toHexString(info.sourceModule) !== spec.module) throw new Error(`Unsupported ${spec.name} module`);
-    const known = this.#schemas.get(spec.module);
-    if (known) return known;
-    const loading = this.#client.getEmbeddedSchema(info.sourceModule, block).then((schema) => {
-      if (!schema) throw new Error(`Missing ${spec.name} schema`);
-      return schema.buffer;
-    }).catch((error: unknown) => {
-      this.#schemas.delete(spec.module);
-      throw error;
+    const { client, budget, modulePins, schemas } = this.#node;
+    return modulePins.load(`${spec.module}:${BlockHash.toHexString(block)}`, async () => {
+      const info = await budget.run(() => client.getInstanceInfo(spec.address, block));
+      if (ModuleReference.toHexString(info.sourceModule) !== spec.module) throw new Error(`Unsupported ${spec.name} module`);
+      return schemas.load(spec.module, async () => {
+        const schema = await budget.run(() => client.getEmbeddedSchema(info.sourceModule, block));
+        if (!schema) throw new Error(`Missing ${spec.name} schema`);
+        return schema.buffer;
+      });
     });
-    this.#schemas.set(spec.module, loading);
-    return loading;
   }
 
   async #query(spec: Registry, method: string, input: unknown, block: BlockHash.Type, schema: ArrayBuffer): Promise<unknown> {
+    const { client, budget } = this.#node;
     const contractName = ContractName.fromString(spec.name);
     const functionName = EntrypointName.fromString(method);
     const parameter = serializeUpdateContractParameters(contractName, functionName, input, schema);
-    const result = await this.#client.invokeContract({ contract: spec.address, method: ReceiveName.fromString(`${spec.name}.${method}`),
-      parameter, energy: Energy.create(20_000n) }, block);
+    const result = await budget.run(() => client.invokeContract({
+      contract: spec.address, method: ReceiveName.fromString(`${spec.name}.${method}`),
+      parameter, energy: Energy.create(20_000n),
+    }, block));
     if (result.tag !== 'success' || !result.returnValue) throw new Error(`Unable to read ${spec.name}.${method}`);
     return deserializeReceiveReturnValue(Uint8Array.from(result.returnValue.buffer).buffer, schema, contractName, functionName);
   }
@@ -176,17 +239,48 @@ export class ConcordiumTestnetReader implements ChainReader {
   }
 
   async #canonicalAccount(address: string, block: BlockHash.Type): Promise<string> {
+    const { client, budget, accountsByAliasBase } = this.#node;
     const supplied = AccountAddress.fromBase58(address);
-    const info = await this.#client.getAccountInfo(supplied, block);
-    if (!AccountAddress.isAlias(supplied, info.accountAddress)) throw new Error('Node returned a different account');
-    return AccountAddress.toBase58(info.accountAddress);
+    return accountsByAliasBase.load(Buffer.from(supplied.decodedAddress.subarray(0, 29)).toString('hex'), async () => {
+      const info = await budget.run(() => client.getAccountInfo(supplied, block));
+      if (!AccountAddress.isAlias(supplied, info.accountAddress)) throw new Error('Node returned a different account');
+      return AccountAddress.toBase58(info.accountAddress);
+    });
+  }
+
+  async #block(hash: BlockHash.Type): Promise<BlockInfo> {
+    const { client, budget, blocksByHash, blocksByHeight } = this.#node;
+    const id = BlockHash.toHexString(hash);
+    return blocksByHash.load(id, async () => {
+      const block = await budget.run(() => client.getBlockInfo(hash));
+      if (!block.finalized || BlockHash.toHexString(block.blockHash) !== id) throw new Error('Concordium block is not finalized');
+      blocksByHeight.set(block.blockHeight, block);
+      return block;
+    });
   }
 
   async #blockAtHeight(height: bigint): Promise<BlockInfo> {
-    const hashes = await this.#client.getBlocksAtHeight(height);
-    const finalized = (await Promise.all(hashes.map((hash) => this.#client.getBlockInfo(hash)))).filter((block) => block.finalized);
-    if (finalized.length !== 1 || finalized[0]?.blockHeight !== height) throw new Error('Incomplete finalized block history');
-    return finalized[0];
+    const { client, budget, blocksByHeight, blocksByHash } = this.#node;
+    return blocksByHeight.load(height, async () => {
+      const hashes = await budget.run(() => client.getBlocksAtHeight(height));
+      const finalized = (await Promise.all(hashes.map((hash) => budget.run(() => client.getBlockInfo(hash))))).filter((block) => block.finalized);
+      if (finalized.length !== 1 || finalized[0]?.blockHeight !== height) throw new Error('Incomplete finalized block history');
+      const block = finalized[0];
+      blocksByHash.set(BlockHash.toHexString(block.blockHash), block);
+      return block;
+    });
+  }
+
+  async #backwardPart(firstExclusive: bigint, end: BlockInfo): Promise<BlockInfo[]> {
+    const descending = [end];
+    let current = end;
+    while (current.blockHeight > firstExclusive + 1n) {
+      const parent = await this.#block(current.blockParent);
+      if (parent.blockHeight + 1n !== current.blockHeight) throw new Error('Incomplete finalized block history');
+      descending.push(parent);
+      current = parent;
+    }
+    return descending.reverse();
   }
 
   async #history(tokenHex: string, start: BlockInfo, end: BlockInfo): Promise<AuthorityEvent[]> {
@@ -195,12 +289,16 @@ export class ConcordiumTestnetReader implements ChainReader {
     await Promise.all([this.#module(registry, start.blockHash), this.#module(keys, start.blockHash)]);
     let parent = start.blockHash;
     const events: AuthorityEvent[] = [];
-    for (let height = start.blockHeight + 1n; height <= end.blockHeight;) {
-      const pending: Array<Promise<BlockInfo>> = [];
-      for (; height <= end.blockHeight && pending.length < 12; height++) {
-        pending.push(height === end.blockHeight ? Promise.resolve(end) : this.#blockAtHeight(height));
+    for (let height = start.blockHeight; height < end.blockHeight;) {
+      // Sparse height anchors let us walk parents in parallel with about one RPC per block.
+      const pending: Array<Promise<BlockInfo[]>> = [];
+      for (; height < end.blockHeight && pending.length < 4;) {
+        const first = height;
+        height = end.blockHeight - first <= 8n ? end.blockHeight : first + 8n;
+        const anchor = height === end.blockHeight ? Promise.resolve(end) : this.#blockAtHeight(height);
+        pending.push(anchor.then((final) => this.#backwardPart(first, final)));
       }
-      const blocks = await Promise.all(pending);
+      const blocks = (await Promise.all(pending)).flat();
       for (const block of blocks) {
         if (BlockHash.toHexString(block.blockParent) !== BlockHash.toHexString(parent)) throw new Error('Finalized history is not contiguous');
         parent = block.blockHash;
@@ -212,17 +310,25 @@ export class ConcordiumTestnetReader implements ChainReader {
   }
 
   async #events(tokenHex: string, block: BlockInfo): Promise<AuthorityEvent[]> {
+    const { client, budget, traces } = this.#node;
     if (!block.transactionCount) return [];
     const events: AuthorityEvent[] = [];
     const blockHex = BlockHash.toHexString(block.blockHash);
-    let expected = 0n;
-    for await (const tx of this.#client.getBlockTransactionEvents(block.blockHash, AbortSignal.timeout(12_000))) {
-      if (!tx || ('index' in tx && tx.index !== expected)) throw new Error('Incomplete or unordered transaction history');
-      expected++;
-      if (tx.type !== 'accountTransaction' || tx.transactionType !== 'update') continue;
-      const txHex = TransactionHash.toHexString(tx.hash);
-      for (const log of committedLogs(tx.events)) {
-        const event = authorityEvent(log, tokenHex, `${blockHex}:${txHex}:${log.position}`);
+    const transactions = await traces.load(blockHex, () => budget.run(async () => {
+      const collected: Array<{ hash: string; logs: ReturnType<typeof committedLogs> }> = [];
+      let expected = 0n;
+      for await (const tx of client.getBlockTransactionEvents(block.blockHash, AbortSignal.timeout(12_000))) {
+        if (!tx || ('index' in tx && tx.index !== expected)) throw new Error('Incomplete or unordered transaction history');
+        expected++;
+        if (tx.type !== 'accountTransaction' || tx.transactionType !== 'update') continue;
+        collected.push({ hash: TransactionHash.toHexString(tx.hash), logs: committedLogs(tx.events) });
+      }
+      if (expected !== block.transactionCount) throw new Error('Incomplete block transaction stream');
+      return collected;
+    }));
+    for (const tx of transactions) {
+      for (const log of tx.logs) {
+        const event = authorityEvent(log, tokenHex, `${blockHex}:${tx.hash}:${log.position}`);
         if (!event) continue;
         if (event.kind === 'transfer') {
           const [from, to] = await Promise.all([this.#canonicalAccount(event.from, block.blockHash), this.#canonicalAccount(event.to, block.blockHash)]);
@@ -232,7 +338,6 @@ export class ConcordiumTestnetReader implements ChainReader {
         }
       }
     }
-    if (expected !== block.transactionCount) throw new Error('Incomplete block transaction stream');
     return events;
   }
 }

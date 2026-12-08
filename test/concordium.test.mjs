@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AccountAddress, ContractAddress } from '@concordium/web-sdk';
 import { TESTNET_KEYS, TESTNET_REGISTRY, accountAliasEqual, authorityEvent, committedLogs, tokenToHex } from '../dist/concordium/abi.js';
+import { FinalizedCache, nodeBudget } from '../dist/concordium/requests.js';
+import { ConcordiumTestnetReader, TESTNET_CHAIN_ID } from '../dist/concordium.js';
 
 const outgoing = '32tf3ReY5zjdtcXXeaqGGwJfzscGpw2oycgoAMkTTS9oeeoY4x';
 const successor = '44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY';
@@ -16,6 +18,19 @@ const transfer = Buffer.concat([
 const cleared = Buffer.from(`f208${tokenHex}00`, 'hex');
 const outer = ContractAddress.create(18000n, 0n);
 const eventsOf = (...items) => items.map((buffer) => ({ buffer }));
+
+function contractBytes(index) {
+  const bytes = Buffer.alloc(16);
+  bytes.writeBigUInt64LE(index);
+  return bytes;
+}
+
+function vector(value) {
+  const content = Buffer.from(value);
+  const prefix = Buffer.alloc(4);
+  prefix.writeUInt32LE(content.length);
+  return Buffer.concat([prefix, content]);
+}
 
 test('encodes u64 registry tokens without JavaScript numeric rounding', () => {
   assert.equal(tokenToHex('18446744073709551615'), 'ffffffffffffffff');
@@ -66,4 +81,52 @@ test('fails closed on supported registry upgrades and malformed authority record
     assert.throws(() => authorityEvent({ address, upgraded: true, position: '0' }, tokenHex, '0'), /module changed/);
   }
   assert.throws(() => authorityEvent({ address: TESTNET_REGISTRY, bytes: transfer.subarray(0, -1), position: '0' }, tokenHex, '0'), /Truncated/);
+});
+
+test('detects each CIS-8 key lifecycle event and excludes unrelated key namespaces', () => {
+  const signer = Buffer.alloc(32, 10);
+  for (const tag of [231, 232]) {
+    const make = (namespace) => ({ address: TESTNET_KEYS, position: '0', bytes: Buffer.concat([
+      Buffer.of(tag), Buffer.from(AccountAddress.fromBase58(outgoing).decodedAddress), vector(namespace), vector('ed25519'), vector(signer),
+    ]) });
+    assert.deepEqual(authorityEvent(make('solana:mainnet'), tokenHex, '0'), { id: '0', kind: 'key', keyHex: signer.toString('hex') });
+    assert.equal(authorityEvent(make('different:namespace'), tokenHex, '0'), undefined);
+  }
+});
+
+test('fails closed for a CIS-8 dependency switch away from or back to the supported instance', () => {
+  for (const [from, to] of [[12801n, 12855n], [12855n, 12801n]]) {
+    const change = Buffer.concat([Buffer.of(248), contractBytes(from), contractBytes(to)]);
+    assert.throws(() => authorityEvent({ address: TESTNET_REGISTRY, bytes: change, position: '0' }, tokenHex, '0'), /CIS-8 dependency changed/);
+  }
+});
+
+test('shares a finalized lookup while in flight and retries a failed lookup on demand', async () => {
+  const cache = new FinalizedCache(4);
+  let calls = 0;
+  const load = async () => ++calls;
+  assert.deepEqual(await Promise.all([cache.load('final', load), cache.load('final', load)]), [1, 1]);
+  await assert.rejects(cache.load('new', async () => { throw new Error('temporary failure'); }), /temporary/);
+  assert.equal(await cache.load('new', load), 2);
+});
+
+test('retries a rate-limited read and preserves non-rate errors', async () => {
+  let attempts = 0;
+  const result = await nodeBudget.run(async () => {
+    if (++attempts === 1) throw new Error('HTTP 429');
+    return 'finalized';
+  });
+  assert.equal(result, 'finalized');
+  assert.equal(attempts, 2);
+  await assert.rejects(nodeBudget.run(async () => { throw new Error('unknown module'); }), /unknown module/);
+});
+
+test('accepts configured DNS and IP targets while rejecting URL, credentials, and invalid port inputs', () => {
+  for (const host of ['grpc.testnet.concordium.com', 'testnet.internal.', '127.0.0.1', '[::1]', '::1']) {
+    assert.equal(new ConcordiumTestnetReader({ endpoint: { host, port: 20000 } }).chainId, TESTNET_CHAIN_ID);
+  }
+  for (const host of ['https://host.example', 'user@host.example', '/rpc', 'example:20000', '999.999.999.999']) {
+    assert.throws(() => new ConcordiumTestnetReader({ endpoint: { host, port: 20000 } }), /endpoint host/);
+  }
+  assert.throws(() => new ConcordiumTestnetReader({ endpoint: { host: 'grpc.example', port: 65536 } }), /host and port/);
 });

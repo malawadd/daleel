@@ -81,6 +81,7 @@ class Decoder {
   u64(): bigint { return this.take(8).readBigUInt64LE(); }
   vector(): Buffer { return this.take(this.take(4).readUInt32LE()); }
   account(): string { return AccountAddress.toBase58(AccountAddress.fromBuffer(Uint8Array.from(this.take(32)).buffer)); }
+  contract(): ContractAddress.Type { return ContractAddress.create(this.u64(), this.u64()); }
 
   address(): string {
     if (this.u8() !== 0) throw new Error('Unexpected contract owner in agent transfer');
@@ -98,7 +99,7 @@ class Decoder {
     const present = this.u8();
     if (present === 0) return null;
     if (present !== 1) throw new Error('Invalid reference option in registry event');
-    if (this.u64() !== TESTNET_KEYS.index || this.u64() !== TESTNET_KEYS.subindex) return null;
+    if (!sameContract(this.contract(), TESTNET_KEYS)) return null;
     if (this.u8() !== 0) throw new Error('Unsupported external reference variant');
     return this.externalKey();
   }
@@ -128,6 +129,15 @@ export function authorityEvent(log: Log, tokenHex: string, id: string): Authorit
     decoder.account();
     const keyHex = decoder.externalKey();
     return keyHex ? { id, kind: 'key', keyHex } : undefined;
+  }
+
+  if (tag === 248) {
+    const previous = decoder.contract();
+    const next = decoder.contract();
+    if (!sameContract(previous, TESTNET_KEYS) || !sameContract(next, TESTNET_KEYS)) {
+      throw new Error('CIS-8 dependency changed during the observed history');
+    }
+    return undefined;
   }
 
   if (tag !== 255 && tag !== 242 && tag !== 244) return undefined;
