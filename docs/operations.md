@@ -71,6 +71,8 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4410/v1/operations/intake `
 
 Reuse the same stable `requestId` for a retry of the same payload, such as the source system's ticket ID. Use a distinct request ID for distinct work. Intake queues work for operator release. The intake credential cannot observe or approve a handover, release jobs, or read the operator snapshot.
 
+The operator API can page through the whole queue using `GET /v1/operations/queue`. Use `routeId` to select a supplier and `status` to filter jobs. Each page returns route-wide counts by status and a `nextCursor` to use with the same filters. Pages contain 30 jobs by default and accept `limit` from 1 to 100. New jobs above the current page are visible on refresh. The console uses the compact snapshot for route state and recent activity.
+
 ## Recovery and evidence
 
 Operations encrypts queued payloads and supplier tokens at rest. It shares authorized supplier trust between the queued operation and the existing final dispatch gate so a reviewed approval remains bounded to the observed owner, runtime key, custody revision and attachment revision. An approval expires and never triggers automatic delivery. Jobs whose completion is uncertain remain in review. Confirm the supplier outcome before recording its receipt or closing the job.

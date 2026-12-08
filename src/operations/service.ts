@@ -7,7 +7,7 @@ import { createSupplierTransport, hasExactKeys, isAccessToken, isRecord, normali
 import type { SqliteGateStore } from '../store.js';
 import type { ChainReader, DispatchResult, ProofChallenge, SupplierTransport } from '../types.js';
 import type { OperationsStore } from './store.js';
-import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsMode, OpsReview, OpsRoute, OpsSnapshot } from './types.js';
+import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot } from './types.js';
 
 export class OperationsError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
@@ -63,9 +63,17 @@ export class DaleelOperations {
     this.origins = new Set(options.allowedSupplierOrigins.map((origin) => normalizeSupplierOrigin(origin, options.mode === 'fixture')));
   }
 
-  snapshot(): OpsSnapshot {
+  snapshot(compact = false): OpsSnapshot {
     const { mode, fixture, store } = this.options;
-    return { mode, fixtureStage: fixture?.stage(), routes: store.listRoutes(), jobs: store.listJobs(200), audit: store.listAudit(120) };
+    return {
+      mode, fixtureStage: fixture?.stage(), routes: store.listRoutes(),
+      jobs: compact ? [] : store.listJobs(200), audit: store.listAudit(compact ? 25 : 120),
+    };
+  }
+
+  queue(query: OpsQueueQuery = {}): OpsQueuePage {
+    if (query.routeId !== undefined) this.route(query.routeId);
+    return this.options.store.queue(query);
   }
 
   private route(id: string): OpsRoute {
@@ -239,7 +247,7 @@ export class DaleelOperations {
     ].filter(Boolean).join(' · ');
   }
 
-  async act(input: OpsAction, actor: string): Promise<OpsActionResult> {
+  async act(input: OpsAction, actor: string, compact = false): Promise<OpsActionResult> {
     const { store, fixture } = this.options;
     store.recoverExpiredClaims(actor);
     let message: string;
@@ -285,6 +293,6 @@ export class DaleelOperations {
         message = 'Advanced the practice supplier and checked its custody.';
         break;
     }
-    return { snapshot: this.snapshot(), message };
+    return { snapshot: this.snapshot(compact), message };
   }
 }

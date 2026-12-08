@@ -21,4 +21,4 @@ export { DaleelOperations, OperationsError } from './operations/service.js';
 export type { DaleelOperationsOptions } from './operations/service.js';
 export { createOperationsHttpHandler, listenOperationsHttp } from './operations/http.js';
 export type { OperationsHttpOptions, OperationsListenOptions } from './operations/http.js';
-export type { ConnectRoute, EnqueueJob, FixtureStage, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsJob, OpsMode, OpsReview, OpsRoute, OpsSnapshot } from './operations/types.js';
+export type { ConnectRoute, EnqueueJob, FixtureStage, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot } from './operations/types.js';

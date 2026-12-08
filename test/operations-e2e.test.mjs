@@ -138,3 +138,37 @@ test('the deployed profile refuses a loopback fixture supplier allowlist and req
     },
   }), /supplier origin must use HTTPS/i);
 });
+
+test('operators can filter and page queue jobs with compact action and summary responses', async () => {
+  await withOperationsTestDirectory(async (directory) => {
+    const running = await startDaleelOperations({ directory, port: 0, env: {} });
+    const read = (path, token = running.operatorToken) => request(running.origin, path, token);
+    const action = (data) => request(running.origin, `${endpoints.action}?summary=compact`, running.operatorToken, data);
+    const queue = '/v1/operations/queue';
+    try {
+      for (let i = 0; i < 3; i++) {
+        const data = { type: 'enqueue', routeId, requestId: `queue-page:${i}`, subject: 'Synthetic ticket', payload: {} };
+        assert.deepEqual(mustSucceed(await action(data)).snapshot.jobs, []);
+      }
+      assert.deepEqual(mustSucceed(await read(`${endpoints.snapshot}?summary=compact`)).jobs, []);
+      assert.equal(mustSucceed(await read(endpoints.snapshot)).jobs.length, 3);
+      assert.equal((await read(queue, fixtureIntakeToken)).status, 401);
+      assert.equal((await read(`${queue}?routeId=missing`)).status, 404);
+      assert.equal((await read(`${queue}?status=invalid`)).value.error, 'INVALID_QUERY');
+      assert.equal((await read(`${queue}?limit=101`)).value.error, 'INVALID_QUERY');
+      assert.equal((await read(`${queue}?limit=2&limit=3`)).value.error, 'INVALID_QUERY');
+      const filtered = `${queue}?routeId=${routeId}&status=queued&limit=2`;
+      const first = mustSucceed(await read(filtered));
+      assert.equal(first.counts.queued, 3);
+      assert.equal(first.jobs.length, 2);
+      assert(first.nextCursor);
+      const second = mustSucceed(await read(`${filtered}&cursor=${first.nextCursor}`));
+      assert.equal(second.jobs.length, 1);
+      assert(!first.jobs.some(({ id }) => id === second.jobs[0].id));
+      assert.equal(second.nextCursor, null);
+      assert.equal((await read(`${filtered}&cursor=invalid`)).value.error, 'INVALID_CURSOR');
+    } finally {
+      await running.close();
+    }
+  });
+});

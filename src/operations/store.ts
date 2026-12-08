@@ -3,7 +3,8 @@ import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import type { ReviewedApproval, RoutePolicy } from '../policy.js';
 import { MAX_JOB_BYTES } from '../protocol.js';
 import type { DispatchResult } from '../types.js';
-import type { ConnectRoute, EnqueueJob, JobResolution, OpsAuditEvent, OpsJob, OpsReview, OpsRoute } from './types.js';
+import { jobStatuses } from './types.js';
+import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsJob, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute } from './types.js';
 
 const CLAIM_LIFETIME_MS = 180_000;
 const MAX_SUBJECT_BYTES = 512;
@@ -35,6 +36,19 @@ function aad(...parts: string[]): Buffer {
 function boundedLimit(limit: number): number {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new OperationsStoreError('INVALID_LIMIT');
   return limit;
+}
+
+function queuePosition(cursor: string, routeId?: string, status?: JobStatus): [number, string] {
+  try {
+    if (!/^[A-Za-z0-9_-]{1,512}$/.test(cursor)) throw new Error();
+    const decoded: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    if (Array.isArray(decoded) && decoded.length === 4 && decoded[0] === (routeId ?? null) &&
+        decoded[1] === (status ?? null) && Number.isSafeInteger(decoded[2]) && decoded[2] >= 0 &&
+        typeof decoded[3] === 'string' && /^[a-f0-9-]{36}$/.test(decoded[3])) {
+      return [decoded[2], decoded[3]];
+    }
+  } catch { /* Invalid cursors use the same public error. */ }
+  throw new OperationsStoreError('INVALID_CURSOR');
 }
 
 class StoreCrypto {
@@ -110,6 +124,9 @@ const schema = `
     UNIQUE(route_id, request_id)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS ops_jobs_by_creation ON ops_jobs(created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS ops_jobs_by_route_creation ON ops_jobs(route_id, created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS ops_jobs_by_route_status_creation ON ops_jobs(route_id, status, created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS ops_jobs_by_status_creation ON ops_jobs(status, created_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS ops_jobs_by_claim ON ops_jobs(claim_expires_at) WHERE status = 'dispatching';
   CREATE TABLE IF NOT EXISTS ops_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
@@ -190,8 +207,8 @@ export class OperationsStore {
     }
   }
 
-  private transaction<T>(apply: () => T): T {
-    this.database.exec('BEGIN IMMEDIATE');
+  private transaction<T>(apply: () => T, readOnly = false): T {
+    this.database.exec(readOnly ? 'BEGIN DEFERRED' : 'BEGIN IMMEDIATE');
     try {
       const result = apply();
       this.database.exec('COMMIT');
@@ -337,6 +354,42 @@ export class OperationsStore {
   listJobs(limit = SUMMARY_LIMIT): OpsJob[] {
     return this.database.prepare(`SELECT ${jobColumns} FROM ops_jobs ORDER BY created_at DESC, id DESC LIMIT ?`)
       .all(boundedLimit(limit)).map((row) => this.normalizeJob(row));
+  }
+
+  queue({ routeId, status, limit = 30, cursor }: OpsQueueQuery = {}): OpsQueuePage {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new OperationsStoreError('INVALID_LIMIT');
+    if (status !== undefined && !jobStatuses.includes(status)) throw new OperationsStoreError('INVALID_QUEUE_STATUS');
+    const conditions: string[] = [];
+    const values: Array<number | string> = [];
+    if (routeId !== undefined) {
+      conditions.push('route_id = ?');
+      values.push(routeId);
+    }
+    if (status !== undefined) {
+      conditions.push('status = ?');
+      values.push(status);
+    }
+    if (cursor !== undefined) {
+      conditions.push('(created_at, id) < (?, ?)');
+      values.push(...queuePosition(cursor, routeId, status));
+    }
+    const filter = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    return this.transaction(() => {
+      const rows = this.database.prepare(`
+        SELECT ${jobColumns} FROM ops_jobs ${filter} ORDER BY created_at DESC, id DESC LIMIT ?
+      `).all(...values, limit + 1);
+      const grouped = routeId === undefined
+        ? this.database.prepare('SELECT status, COUNT(*) AS count FROM ops_jobs GROUP BY status').all()
+        : this.database.prepare('SELECT status, COUNT(*) AS count FROM ops_jobs WHERE route_id = ? GROUP BY status').all(routeId);
+      const counts: OpsQueuePage['counts'] = { queued: 0, held: 0, dispatching: 0, delivered: 0, uncertain: 0, closed: 0 };
+      for (const { status, count } of grouped) counts[status as JobStatus] = Number(count);
+      const jobs = rows.slice(0, limit).map((row) => this.normalizeJob(row));
+      const last = jobs.at(-1);
+      const nextCursor = rows.length > limit && last
+        ? Buffer.from(JSON.stringify([routeId ?? null, status ?? null, last.createdAt, last.id])).toString('base64url')
+        : null;
+      return { jobs, counts, nextCursor };
+    }, true);
   }
 
   holdQueued(routeId: string, result: DispatchResult, actor: string): number {

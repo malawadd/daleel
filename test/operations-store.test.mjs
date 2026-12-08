@@ -59,6 +59,33 @@ test('intake is idempotent by route and exact canonical ticket content', () => {
   }
 });
 
+test('queue pages retain older held jobs with tied timestamps and route-wide status counts', () => {
+  const store = new OperationsStore(':memory:', key, () => start);
+  try {
+    store.createRoute(connect(), 'reviewer');
+    store.createRoute(connect('support-us'), 'reviewer');
+    const older = Array.from({ length: 207 }, (_, i) => store.enqueue(input(`held:${i}`), 'intake').job);
+    store.holdQueued('support-eu', held, 'system');
+    store.enqueue(input('other-route', 'support-us'), 'intake');
+    store.enqueue(input('newer-queued'), 'intake');
+    const query = { routeId: 'support-eu', status: 'held', limit: 50 };
+    let page = store.queue(query);
+    assert.deepEqual(page.counts, { queued: 1, held: 207, dispatching: 0, delivered: 0, uncertain: 0, closed: 0 });
+    assert.throws(() => store.queue({ ...query, status: 'queued', cursor: page.nextCursor }), { code: 'INVALID_CURSOR' });
+    const collected = page.jobs.map(({ id }) => id);
+    while (page.nextCursor) {
+      page = store.queue({ ...query, cursor: page.nextCursor });
+      collected.push(...page.jobs.map(({ id }) => id));
+    }
+    assert.deepEqual(collected, older.map(({ id }) => id).sort().reverse());
+    assert.equal(store.queue().counts.queued, 2);
+    assert.equal(store.queue({ status: 'held' }).jobs.length, 30);
+    assert.throws(() => store.queue({ limit: 101 }), { code: 'INVALID_LIMIT' });
+  } finally {
+    store.close();
+  }
+});
+
 test('ticket subject and body, supplier bearer, and operator note stay protected in the database file', async () => {
   await fixtureDatabase(async (path) => {
     const note = 'private reviewer note for customer audit test';

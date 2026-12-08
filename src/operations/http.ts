@@ -6,7 +6,8 @@ import { hasExactKeys, isAccessToken, isContextValue, isRecord, MAX_JOB_BYTES } 
 import { OperationsError } from './service.js';
 import type { DaleelOperations } from './service.js';
 import { OperationsStoreError } from './store.js';
-import type { OpsAction } from './types.js';
+import { jobStatuses } from './types.js';
+import type { JobStatus, OpsAction, OpsQueueQuery } from './types.js';
 
 const base = '/v1/operations';
 
@@ -25,6 +26,26 @@ export interface OperationsListenOptions extends OperationsHttpOptions {
 
 function invalidAction(): never {
   throw new OperationsError(400, 'INVALID_ACTION', 'The operation or one of its fields is invalid.');
+}
+
+function invalidQuery(): never {
+  throw new OperationsError(400, 'INVALID_QUERY', 'Check the route, queue status, page size, and cursor.');
+}
+
+function validateParameters(query: URLSearchParams, allowed: readonly string[]): void {
+  const names = [...query.keys()];
+  if (names.length !== new Set(names).size || names.some((name) => !allowed.includes(name))) invalidQuery();
+}
+
+function parseQueueQuery(query: URLSearchParams): OpsQueueQuery {
+  validateParameters(query, ['routeId', 'status', 'limit', 'cursor']);
+  const routeId = query.get('routeId') ?? undefined;
+  const status = query.get('status') ?? undefined;
+  const limit = query.get('limit') ?? undefined;
+  if ((routeId !== undefined && !isContextValue(routeId)) ||
+      (status !== undefined && !jobStatuses.includes(status as JobStatus)) ||
+      (limit !== undefined && !/^(?:[1-9][0-9]?|100)$/.test(limit))) invalidQuery();
+  return { routeId, status: status as JobStatus | undefined, limit: limit === undefined ? undefined : Number(limit), cursor: query.get('cursor') ?? undefined };
 }
 
 function validatePayload(payload: unknown): void {
@@ -102,6 +123,9 @@ function sendError(response: ServerResponse, error: unknown): void {
       ROUTE_NOT_FOUND: [404, 'That supplier route does not exist.'],
       INVALID_PAYLOAD: [400, 'The job payload must be valid JSON within the size limit.'],
       INVALID_SUBJECT: [400, 'The job subject is invalid or too large.'],
+      INVALID_LIMIT: [400, 'The queue page size must be from 1 to 100.'],
+      INVALID_QUEUE_STATUS: [400, 'Choose a supported queue status.'],
+      INVALID_CURSOR: [400, 'The cursor is invalid for the current queue filters.'],
     };
     const known = codes[error.code];
     if (known) return sendJson(response, known[0], { error: error.code, message: known[1] });
@@ -123,8 +147,10 @@ export function createOperationsHttpHandler({ service, operatorToken, intake = [
   }
   return async (request, response) => {
     try {
-      const path = request.url;
-      if (path === `${base}/intake`) {
+      const target = request.url ?? '';
+      const queryStart = target.indexOf('?');
+      const path = queryStart === -1 ? target : target.slice(0, queryStart);
+      if (target === `${base}/intake`) {
         if (request.method !== 'POST') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
         const binding = accessIntake(request, intake);
         const body = await readJsonRequest(request, MAX_JOB_BYTES + 8192);
@@ -134,12 +160,21 @@ export function createOperationsHttpHandler({ service, operatorToken, intake = [
         const result = service.enqueue({ routeId: binding.routeId, requestId: body.requestId, subject: body.subject, payload: body.payload }, `integration:${binding.routeId}`);
         return sendJson(response, result.duplicate ? 200 : 201, { id: result.job.id, status: result.job.status, duplicate: result.duplicate });
       }
-      if (path !== `${base}/snapshot` && path !== `${base}/action`) throw new HttpInputError(404, 'NOT_FOUND');
+      if (path !== `${base}/snapshot` && path !== `${base}/action` && path !== `${base}/queue`) throw new HttpInputError(404, 'NOT_FOUND');
       if (!tokensMatch(accessTokenFrom(request), operatorToken)) throw new HttpInputError(401, 'UNAUTHORIZED');
-      if (path === `${base}/snapshot` && request.method === 'GET') return sendJson(response, 200, service.snapshot());
+      const query = new URLSearchParams(queryStart === -1 ? '' : target.slice(queryStart + 1));
+      if (path === `${base}/queue`) {
+        if (request.method !== 'GET') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
+        return sendJson(response, 200, service.queue(parseQueueQuery(query)));
+      }
+      validateParameters(query, ['summary']);
+      const summary = query.get('summary');
+      if (summary !== null && summary !== 'compact') invalidQuery();
+      const compact = summary === 'compact';
+      if (path === `${base}/snapshot` && request.method === 'GET') return sendJson(response, 200, service.snapshot(compact));
       if (path !== `${base}/action` || request.method !== 'POST') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
       const action = parseAction(await readJsonRequest(request, MAX_JOB_BYTES + 8192));
-      return sendJson(response, 200, await service.act(action, 'operator'));
+      return sendJson(response, 200, await service.act(action, 'operator', compact));
     } catch (error) { sendError(response, error); }
   };
 }

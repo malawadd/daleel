@@ -5,6 +5,7 @@ export type OpsMode = 'fixture' | 'testnet';
 export type FixtureStage = 'original' | 'transferred' | 'rebound';
 export type JobStatus = 'queued' | 'held' | 'dispatching' | 'delivered' | 'uncertain' | 'closed';
 export type JobResolution = 'completed' | 'closed';
+export const jobStatuses = ['queued', 'held', 'dispatching', 'delivered', 'uncertain', 'closed'] as const satisfies readonly JobStatus[];
 
 export interface OpsReview {
   id: string;
@@ -52,6 +53,19 @@ export interface OpsJob {
   attempts: number;
   result?: DispatchResult;
   resolution?: { outcome: JobResolution; note: string; receiptId?: string; resolvedAt: number };
+}
+
+export interface OpsQueueQuery {
+  routeId?: string;
+  status?: JobStatus;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface OpsQueuePage {
+  jobs: OpsJob[];
+  counts: Record<JobStatus, number>;
+  nextCursor: string | null;
 }
 
 export interface OpsAuditEvent {
