@@ -386,11 +386,16 @@ export class DaleelOperations {
     try {
       this.options.store.expirePendingEndpointTokens();
       this.recoverInterruptedDeliveries(actor);
-      for (const route of this.options.store.listRoutes()) {
-        if (this.drainingHolds) return;
-        if (route.lifecycle === 'retired') continue;
-        try { await this.observe(route, actor); } catch { /* Queue status already records a failed observation. */ }
-      }
+      const routes = this.options.store.listRoutes();
+      const remaining = routes.values();
+      const observeRoutes = async () => {
+        for (const route of remaining) {
+          if (this.drainingHolds) return;
+          if (route.lifecycle === 'retired') continue;
+          try { await this.observe(route, actor); } catch { /* Queue status already records a failed observation. */ }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(routes.length, 3) }, () => observeRoutes()));
       void this.resumeHeldQueues(actor).catch(() => {
         console.error('Operations could not resume marking held work. The saved route hold remains in effect.');
       });
