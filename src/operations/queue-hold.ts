@@ -11,11 +11,15 @@ export interface QueueHoldGuard {
   observationFailure: string | null;
 }
 
+export function queueHoldReason(paused: boolean, review: OpsReview | undefined, observationFailure: string | undefined): string | undefined {
+  if (paused) return 'LOCAL_RELEASE_PAUSED';
+  if (review?.status === 'held') return review.reason ?? 'REAUTHORIZATION_REQUIRED';
+  return observationFailure || undefined;
+}
+
 export function queueHoldResult(guard: QueueHoldGuard): QueueHoldResult | undefined {
   const review = guard.review === null ? undefined : JSON.parse(guard.review) as OpsReview;
-  const reason = guard.paused ? 'LOCAL_RELEASE_PAUSED' : review?.status === 'held'
-    ? review.reason ?? 'REAUTHORIZATION_REQUIRED'
-    : guard.observationFailure;
+  const reason = queueHoldReason(guard.paused, review, guard.observationFailure ?? undefined);
   if (!reason) return;
   const history = reason === 'CHAIN_HISTORY_CATCHING_UP' ? review?.history : undefined;
   return {

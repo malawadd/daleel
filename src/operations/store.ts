@@ -8,7 +8,7 @@ import { createHandoverEvidenceSigner } from './evidence.js';
 import type { HandoverEvidenceJob, HandoverEvidenceSigner, SignedHandoverEvidence } from './evidence.js';
 import { describeIntakeContract, matchesIntakeContract } from './intake-contract.js';
 import { allJobCountsSql, fleetJobCountsSql, initializeJobCounts, routeJobCountsSql } from './job-counts.js';
-import { queueHoldResult, sameQueueHoldGuard, type QueueHoldGuard, type QueueHoldResult } from './queue-hold.js';
+import { queueHoldReason, queueHoldResult, sameQueueHoldGuard, type QueueHoldGuard, type QueueHoldResult } from './queue-hold.js';
 import { jobStatuses } from './types.js';
 import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSuccessorEndpoint } from './types.js';
 
@@ -345,7 +345,19 @@ export class OperationsStore {
   }
 
   listRoutes(): OpsRoute[] {
-    return this.database.prepare(`SELECT ${routeColumns} FROM ops_routes ORDER BY created_at, id`).all().map(normalizeRoute);
+    const rows = this.database.prepare(`
+      SELECT ${routeColumns}, route.observation_failure, COALESCE(queued.job_count, 0) AS remaining_queued
+      FROM ops_routes AS route LEFT JOIN ops_job_status_counts AS queued ON queued.route_id = route.id AND queued.status = 'queued'
+      ORDER BY route.created_at, route.id
+    `).all();
+    return rows.map((row) => {
+      const route = normalizeRoute(row);
+      if (route.lifecycle === 'retired') return route;
+      const firstFailure = typeof row.observation_failure === 'string' ? row.observation_failure : undefined;
+      const reason = queueHoldReason(route.paused, route.review, firstFailure);
+      if (reason) route.queueHold = { reason, remainingQueued: Number(row.remaining_queued) };
+      return route;
+    });
   }
 
   getSupplierToken(routeId: string): string {

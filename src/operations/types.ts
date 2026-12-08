@@ -42,6 +42,8 @@ export interface OpsRoute {
   /** Present on snapshots when reviewed releases require a different named operator. */
   twoPersonRelease?: { approverId: string | null };
   successorCanary?: OpsSuccessorCanary;
+  /** Present on operator snapshots while a route hold applies, including when no queued rows remain. */
+  queueHold?: { reason: string; remainingQueued: number };
 }
 
 export interface OpsSuccessorCanary {
