@@ -2,7 +2,7 @@ import { json } from '@sveltejs/kit';
 import { evidenceFilename } from '../../../../lib/operations.js';
 import {
 	isOperationsReadAllowed, OperationsBridgeError, readAuditQuery, readEvidenceRoute, readOperationsAudit,
-	readOperationsEvidence, readOperationsFleet, readOperationsQueue, readQueueQuery
+	readOperationsEvidence, readOperationsFleet, readOperationsOperator, readOperationsQueue, readQueueQuery
 } from '../../../../lib/server/operations-bridge.js';
 import type { RequestHandler } from './$types';
 
@@ -24,6 +24,10 @@ export const GET: RequestHandler = async ({ params, url, request, getClientAddre
 		if (params.resource === 'fleet') {
 			if (url.search) return failure(400, 'The supplier summary does not take filters.');
 			return json(await readOperationsFleet(), { headers: noCache });
+		}
+		if (params.resource === 'operator') {
+			if (url.search) return failure(400, 'Operator identity does not take filters.');
+			return json(await readOperationsOperator(), { headers: noCache });
 		}
 		if (params.resource === 'evidence') {
 			const routeId = readEvidenceRoute(url.searchParams);

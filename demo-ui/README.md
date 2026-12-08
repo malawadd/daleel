@@ -36,6 +36,8 @@ npm run dev
 
 `/` opens the operations workspace. It reads `http://127.0.0.1:4410` by default. Set server-side `DALEEL_OPERATIONS_URL` for a different loopback origin and `DALEEL_OPERATIONS_TOKEN` for the Testnet operator credential. The credential is supplied from the SvelteKit server. Use the console directly over loopback. [Operations setup](../docs/operations.md)
 
+When the bridge uses a [named Operations credential](../docs/operations-operators.md), the console identifies the operator and their role. Operator permissions control which changes are available. Queue, activity, and evidence remain accessible with a read role.
+
 To run the earlier walkthrough, start `npm run demo` from the repository root and open `/replay`. Its default bridge is `http://127.0.0.1:4401`, and `DALEEL_DEMO_URL` sets a different loopback origin. [Recording and replay instructions](../docs/testnet.md)
 
 ## Check and run the Node build

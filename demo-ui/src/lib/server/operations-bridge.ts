@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
-	isJobStatus, isOperationsFleetSummary, isOpsActionResult, isOpsAuditPage, isOpsEvidenceEnvelope, isOpsQueuePage, isOpsSnapshot,
-	type OperationsFleetSummary, type OpsAction, type OpsActionResult, type OpsAuditPage, type OpsAuditQuery,
+	isJobStatus, isOperationsFleetSummary, isOperationsOperatorIdentity, isOpsActionResult, isOpsAuditPage, isOpsEvidenceEnvelope, isOpsQueuePage, isOpsSnapshot,
+	type OperationsFleetSummary, type OperationsOperatorIdentity, type OpsAction, type OpsActionResult, type OpsAuditPage, type OpsAuditQuery,
 	type OpsQueuePage, type OpsQueueQuery, type OpsSnapshot, type SignedHandoverEvidence
 } from '../operations.js';
 
@@ -34,7 +34,7 @@ async function operationsToken(): Promise<string> {
 	return 'daleel-operations-local-fixture';
 }
 
-type OperationsPath = 'snapshot' | 'action' | 'queue' | 'audit' | 'evidence' | 'fleet';
+type OperationsPath = 'snapshot' | 'action' | 'queue' | 'audit' | 'evidence' | 'fleet' | 'operator';
 
 function bridgeUrl(path: OperationsPath, query: URLSearchParams): URL {
 	const url = new URL(process.env.DALEEL_OPERATIONS_URL || 'http://127.0.0.1:4410');
@@ -61,12 +61,12 @@ async function request(path: OperationsPath, query: URLSearchParams, action?: Op
 		},
 		body: action ? JSON.stringify(action) : undefined,
 		redirect: 'error',
-		signal: AbortSignal.timeout(70_000),
+		signal: AbortSignal.timeout(path === 'operator' ? 8000 : 70_000),
 		cache: 'no-store'
 	});
 	const data: unknown = await response.json();
 	if (!response.ok) {
-		if (response.status === 401 || response.status === 403) {
+		if (response.status === 401) {
 			throw new OperationsBridgeError(503, 'The console is missing the operations bridge credential.');
 		}
 		const message = data && typeof data === 'object' && 'message' in data && typeof data.message === 'string'
@@ -74,6 +74,12 @@ async function request(path: OperationsPath, query: URLSearchParams, action?: Op
 		throw new OperationsBridgeError(response.status, message);
 	}
 	return data;
+}
+
+export async function readOperationsOperator(): Promise<OperationsOperatorIdentity> {
+	const identity = await request('operator', new URLSearchParams());
+	if (!isOperationsOperatorIdentity(identity)) throw new Error('The operations bridge returned an invalid operator identity.');
+	return identity;
 }
 
 export async function readOperations(): Promise<OpsSnapshot> {

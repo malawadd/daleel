@@ -1,5 +1,6 @@
 import type { JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsJob, OpsQueuePage, OpsRoute, OpsSnapshot } from '../../../src/operations/types.js';
 import type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
+import type { OperationsOperatorIdentity, OperationsPermission } from '../../../src/operations/operators.js';
 import { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES } from '../../../src/types.js';
 
 export type {
@@ -8,9 +9,11 @@ export type {
 } from '../../../src/operations/types.js';
 export type { RoutePolicy } from '../../../src/policy.js';
 export type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
+export type { OperationsOperatorIdentity, OperationsPermission } from '../../../src/operations/operators.js';
 export { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES };
 
 const actionTypes = ['connect', 'enqueue', 'observe', 'approve', 'release', 'pause', 'drain-route', 'retire-route', 'resolve', 'reconcile', 'fixture-advance'] as const;
+const permissions = [...actionTypes, 'resume'] as const satisfies readonly OperationsPermission[];
 const statuses = ['queued', 'held', 'dispatching', 'delivered', 'uncertain', 'closed'] as const satisfies readonly JobStatus[];
 
 export type OperationsView = 'overview' | 'queue' | 'routes' | 'activity';
@@ -89,6 +92,18 @@ export function evidenceFilename(routeId: string): string {
 export function isOpsAction(value: unknown): value is OpsAction {
 	return record(value) && typeof value.type === 'string' && actionTypes.some((type) => type === value.type);
 }
+
+export function isOperationsOperatorIdentity(value: unknown): value is OperationsOperatorIdentity {
+	return record(value) && Object.keys(value).length === 3 && typeof value.id === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(value.id) &&
+		(value.role === 'admin' || value.role === 'reviewer' || value.role === 'dispatcher' || value.role === 'observer') &&
+		Array.isArray(value.allowedActions) && value.allowedActions.every((entry) => permissions.some((permission) => entry === permission));
+}
+
+export function actionPermission(action: OpsAction): OperationsPermission {
+	return action.type === 'pause' && action.paused === false ? 'resume' : action.type;
+}
+
+export const operatorRoleLabels = { admin: 'Administrator', reviewer: 'Reviewer', dispatcher: 'Dispatcher', observer: 'Observer' } as const;
 
 export function isCompactSupplierReceipt(value: unknown): value is string {
 	return typeof value === 'string' && value.length <= MAX_SIGNED_SUPPLIER_RECEIPT_BYTES && value === value.trim() &&
