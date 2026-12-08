@@ -4,13 +4,13 @@ import { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES } from '../../../src/types.js';
 
 export type {
 	FixtureStage, JobResolution, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsAuditQuery,
-	OpsJob, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot
+	OpsJob, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSnapshot
 } from '../../../src/operations/types.js';
 export type { RoutePolicy } from '../../../src/policy.js';
 export type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
 export { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES };
 
-const actionTypes = ['connect', 'enqueue', 'observe', 'approve', 'release', 'pause', 'resolve', 'reconcile', 'fixture-advance'] as const;
+const actionTypes = ['connect', 'enqueue', 'observe', 'approve', 'release', 'pause', 'drain-route', 'retire-route', 'resolve', 'reconcile', 'fixture-advance'] as const;
 const statuses = ['queued', 'held', 'dispatching', 'delivered', 'uncertain', 'closed'] as const satisfies readonly JobStatus[];
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -65,7 +65,8 @@ export function isCompactSupplierReceipt(value: unknown): value is string {
 export function isOpsSnapshot(value: unknown): value is OpsSnapshot {
 	return record(value) && (value.mode === 'fixture' || value.mode === 'testnet') &&
 		Array.isArray(value.routes) && value.routes.every((item) => record(item) && typeof item.id === 'string' &&
-			typeof item.name === 'string' && typeof item.paused === 'boolean' && record(item.policy) && record(item.policy.enrollment)) &&
+			typeof item.name === 'string' && typeof item.paused === 'boolean' && record(item.policy) && record(item.policy.enrollment) &&
+			(item.lifecycle === undefined || item.lifecycle === 'active' || item.lifecycle === 'draining' || item.lifecycle === 'retired')) &&
 		Array.isArray(value.jobs) && value.jobs.every(isOpsJob) &&
 		Array.isArray(value.audit) && value.audit.every(isOpsAuditEvent);
 }
@@ -74,13 +75,18 @@ export function isOpsActionResult(value: unknown): value is OpsActionResult {
 	return record(value) && typeof value.message === 'string' && isOpsSnapshot(value.snapshot);
 }
 
-export function routeState(route: OpsRoute): 'paused' | 'ready' | 'held' | 'unavailable' {
+export function defaultOperationsRoute(routes: readonly OpsRoute[]): OpsRoute | undefined {
+	return routes.find((route) => (route.lifecycle ?? 'active') === 'active') ?? routes.find((route) => route.lifecycle === 'draining') ?? routes[0];
+}
+
+export function routeState(route: OpsRoute): 'retired' | 'paused' | 'ready' | 'held' | 'unavailable' {
+	if (route.lifecycle === 'retired') return 'retired';
 	if (route.paused) return 'paused';
 	return route.review?.status ?? 'unavailable';
 }
 
 export const routeLabels = {
-	paused: 'Paused', ready: 'Verified', held: 'Held', unavailable: 'Awaiting check'
+	retired: 'Retired', paused: 'Paused', ready: 'Verified', held: 'Held', unavailable: 'Awaiting check'
 } as const;
 
 export const jobLabels = {
@@ -94,6 +100,7 @@ const reasonLabels: Record<string, string> = {
 	CHAIN_STATE_UNAVAILABLE: 'The finalized chain could not be checked.',
 	CHAIN_STATE_STALE: 'The last finalized chain observation is stale.',
 	CHAIN_HISTORY_UNVERIFIED: 'The intervening authority history could not be verified.',
+	CHAIN_HISTORY_CATCHING_UP: 'Daleel is checking finalized chain history.',
 	ENROLLMENT_UNVERIFIED: 'The enrolled owner and key could not be confirmed.',
 	REVIEW_REQUIRED: 'Review the current operator before releasing any job.',
 	REAUTHORIZATION_REQUIRED: 'Review the current operator before releasing any job.',

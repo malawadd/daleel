@@ -1,4 +1,5 @@
 import { error } from '@sveltejs/kit';
+import { defaultOperationsRoute } from '../../lib/operations.js';
 import { isLocalOperationsConsole, OperationsBridgeError, readOperations, readOperationsQueue } from '../../lib/server/operations-bridge.js';
 import type { PageServerLoad } from './$types';
 
@@ -7,7 +8,7 @@ export const load: PageServerLoad = async ({ url, request, getClientAddress, set
 	setHeaders({ 'cache-control': 'no-store' });
 	try {
 		const snapshot = await readOperations();
-		const route = snapshot.routes[0];
+		const route = defaultOperationsRoute(snapshot.routes);
 		const initialQueue = route ? await readOperationsQueue({ routeId: route.id }).catch(() => null) : null;
 		return { snapshot, initialQueue, offlineMessage: null };
 	} catch (failure) {

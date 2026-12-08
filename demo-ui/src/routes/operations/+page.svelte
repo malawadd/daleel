@@ -5,7 +5,7 @@
 	import './operations.css';
 	import { onMount, tick, untrack } from 'svelte';
 	import {
-		describeReason, evidenceFilename, isCompactSupplierReceipt, isOpsActionResult, isOpsAuditPage, isOpsQueuePage, isOpsSnapshot,
+		defaultOperationsRoute, describeReason, evidenceFilename, isCompactSupplierReceipt, isOpsActionResult, isOpsAuditPage, isOpsQueuePage, isOpsSnapshot,
 		jobLabels, MAX_SIGNED_SUPPLIER_RECEIPT_BYTES, routeLabels, routeState, shortened, timeText,
 		type JobResolution, type JobStatus, type OpsAction, type OpsAuditPage, type OpsAuditQuery, type OpsJob, type OpsQueuePage, type OpsRoute, type OpsSnapshot, type RoutePolicy
 	} from '../../lib/operations.js';
@@ -18,7 +18,7 @@
 	type ReconciliationMethod = 'signed' | 'manual';
 	type DialogView =
 		| { kind: 'connect' }
-		| { kind: 'enqueue' | 'pause' | 'approve'; route: OpsRoute }
+		| { kind: 'enqueue' | 'pause' | 'approve' | 'drain-route' | 'retire-route'; route: OpsRoute }
 		| { kind: 'release'; route: OpsRoute; jobs: ReleaseItem[] }
 		| { kind: 'job' | 'close'; job: OpsJob };
 
@@ -53,8 +53,10 @@
 	let dialog = $state<HTMLDialogElement>();
 	let dialogHeading = $state<HTMLHeadingElement>();
 	let queueHeading = $state<HTMLHeadingElement>();
+	let workspaceHeading = $state<HTMLHeadingElement>();
 	let selectionSummary = $state<HTMLElement>();
 	let releaseTrigger: HTMLElement | null = null;
+	let lifecycleTrigger: HTMLElement | null = null;
 	let modalError = $state('');
 	let formName = $state('');
 	let formPolicy = $state('');
@@ -98,10 +100,10 @@
 	let jobHistoryRequest: AbortController | undefined;
 	let receiptFileVersion = 0;
 	const snapshot = $derived(override ?? data.snapshot);
-	const route = $derived(snapshot?.routes.find((entry) => entry.id === routeId) ?? snapshot?.routes[0]);
+	const route = $derived(snapshot?.routes.find((entry) => entry.id === routeId) ?? defaultOperationsRoute(snapshot?.routes ?? []));
 	const routeNames = $derived(new Map(snapshot?.routes.map((entry) => [entry.id, entry.name])));
 	const evidenceRoute = $derived(snapshot?.routes.find((entry) => entry.id === (activityRouteId || evidenceRouteId)) ?? route);
-	const initialRouteId = $derived(data.snapshot?.routes[0]?.id);
+	const initialRouteId = $derived(defaultOperationsRoute(data.snapshot?.routes ?? [])?.id);
 	const initialQueue = $derived<QueueView | undefined>(data.initialQueue && initialRouteId
 		? { ...data.initialQueue, routeId: initialRouteId, filter: 'all', expanded: false } : undefined);
 	const lastQueue = $derived(queueOverride ?? initialQueue);
@@ -111,6 +113,9 @@
 		lastQueue?.routeId === route?.id ? lastQueue?.counts : undefined);
 	const total = $derived(counts ? Object.values(counts).reduce((sum, count) => sum + count, 0) : null);
 	const matchingTotal = $derived(filter === 'all' ? total : counts?.[filter] ?? null);
+	const openJobs = $derived(counts ? counts.queued + counts.held + counts.dispatching + counts.uncertain : null);
+	const routeRetired = $derived(route?.lifecycle === 'retired');
+	const routeDraining = $derived(route?.lifecycle === 'draining');
 	const visibleJobs = $derived(routeJobs.filter((job) => {
 		const match = search.trim().toLowerCase();
 		return !match || `${job.subject} ${job.requestId} ${job.resolution?.receiptId ??
@@ -119,7 +124,7 @@
 	const visibleIds = $derived(new Set(visibleJobs.map((job) => job.id)));
 	const selectedIds = $derived(new Set(selected.map((job) => job.id)));
 	const outsideViewCount = $derived(selected.filter((job) => !visibleIds.has(job.id)).length);
-	const visibleCandidates = $derived(visibleJobs.filter((job) => eligible(job) && !selectedIds.has(job.id)));
+	const visibleCandidates = $derived(routeRetired ? [] : visibleJobs.filter((job) => eligible(job) && !selectedIds.has(job.id)));
 	const bulkCandidates = $derived(visibleCandidates.slice(0, batchLimit - selected.length));
 	const summaryCount = $derived(search.trim() ? routeJobs.length : matchingTotal ?? routeJobs.length);
 	const modalJob = $derived(modal?.kind === 'job' || modal?.kind === 'close' ? modal.job : undefined);
@@ -129,7 +134,7 @@
 	const fixtureNext = $derived(snapshot?.fixtureStage === 'original' ? 'Simulate transfer' :
 		snapshot?.fixtureStage === 'transferred' ? 'Attach successor key' : null);
 	const rowReceipt = (job: OpsJob) => job.resolution?.receiptId ?? (job.result?.status === 'delivered' ? job.result.receiptId : undefined);
-	const signedReconciliation = $derived(modal?.kind === 'job' && selectedModalJob?.status === 'uncertain' && formReconciliationMethod === 'signed');
+	const signedReconciliation = $derived(!routeRetired && modal?.kind === 'job' && selectedModalJob?.status === 'uncertain' && formReconciliationMethod === 'signed');
 	const displayedReceiptError = $derived(receiptFileError || modalError);
 
 	function receiptSource(job: OpsJob): string {
@@ -166,6 +171,24 @@
 	function reviewRelease(item: OpsRoute, trigger: HTMLElement) {
 		releaseTrigger = trigger;
 		void openModal({ kind: 'release', route: item, jobs: selected.map((job) => ({ ...job, outsideView: !visibleIds.has(job.id) })) });
+	}
+
+	function reviewLifecycle(kind: 'drain-route' | 'retire-route', item: OpsRoute, trigger: HTMLElement) {
+		lifecycleTrigger = trigger;
+		void openModal({ kind, route: item });
+	}
+
+	function openRouteQueue(item: OpsRoute) {
+		chooseRoute(item.id);
+		filter = 'all';
+		search = '';
+		view = 'queue';
+	}
+
+	function routeChoice(item: OpsRoute): string {
+		if (item.lifecycle === 'draining') return `${item.name} · Draining`;
+		if (item.lifecycle === 'retired') return `${item.name} · Retired`;
+		return item.name;
 	}
 
 	function resetReceiptFile() {
@@ -425,15 +448,16 @@
 		modal = kind;
 		await tick();
 		dialog?.showModal();
-		if (kind.kind === 'release') {
+		if (kind.kind === 'release' || kind.kind === 'drain-route' || kind.kind === 'retire-route') {
 			dialogHeading?.focus({ preventScroll: true });
 			dialog?.scrollTo({ top: 0 });
 		}
 	}
 
 	async function clearModal() {
-		const trigger = modal?.kind === 'release' ? releaseTrigger : null;
+		const trigger = releaseTrigger ?? lifecycleTrigger;
 		releaseTrigger = null;
+		lifecycleTrigger = null;
 		modal = null;
 		formSecret = '';
 		formPolicy = '';
@@ -447,7 +471,7 @@
 		if (trigger) {
 			await tick();
 			if (trigger.isConnected && !trigger.matches(':disabled')) trigger.focus({ preventScroll: true });
-			else queueHeading?.focus({ preventScroll: true });
+			else (queueHeading ?? workspaceHeading)?.focus({ preventScroll: true });
 		}
 	}
 
@@ -486,12 +510,14 @@
 				replaceSnapshot(payload);
 				notice = 'Workspace refreshed.';
 			} else if (!refresh && isOpsActionResult(payload)) {
+				if ((action.type === 'drain-route' || action.type === 'retire-route') && action.routeId === previousRoute) routeId = previousRoute;
 				replaceSnapshot(payload.snapshot);
 				activityDirty = true;
 				notice = payload.message;
 				if (action.type === 'connect') chooseRoute(action.policy.routeId);
 				if (action.type === 'release') selected = selected.filter((job) => !action.jobIds.includes(job.id));
 				if (action.type === 'resolve') selected = selected.filter((job) => job.id !== action.jobId);
+				if (action.type === 'retire-route' && action.routeId === previousRoute) selected = [];
 			} else {
 				throw new Error('Daleel returned an invalid response.');
 			}
@@ -541,6 +567,13 @@
 				case 'pause':
 					action = { type: 'pause', routeId: modal.route.id, paused: !modal.route.paused, note: formNote.trim() };
 					break;
+				case 'drain-route':
+				case 'retire-route':
+					if (!formNote.trim() || (modal.kind === 'retire-route' && !formConfirm)) {
+						throw new Error('Enter a reason and confirm the lifecycle change.');
+					}
+					action = { type: modal.kind, routeId: modal.route.id, note: formNote.trim() };
+					break;
 				case 'release':
 					action = { type: 'release', routeId: modal.route.id, jobIds: modal.jobs.map((job) => job.id) };
 					break;
@@ -551,7 +584,7 @@
 					action = { type: 'resolve', jobId: modal.job.id, resolution: 'closed', note: formNote.trim() };
 					break;
 				case 'job':
-					if (selectedModalJob?.status !== 'uncertain') return;
+					if (routeRetired || selectedModalJob?.status !== 'uncertain') return;
 					if (formReconciliationMethod === 'signed') {
 						if (receiptReading || !isCompactSupplierReceipt(signedReceipt)) throw new Error('Choose a signed supplier receipt file before verifying.');
 						action = { type: 'reconcile', jobId: modal.job.id, signedReceipt };
@@ -574,8 +607,8 @@
 	}
 
 	function mayReview(item: OpsRoute): boolean {
-		const invalid = ['CHAIN_STATE_UNAVAILABLE', 'CHAIN_HISTORY_UNVERIFIED', 'ROUTE_UNAVAILABLE', 'CHAIN_STATE_STALE', 'ENROLLMENT_UNVERIFIED'];
-		return Boolean(!liveRefreshFailed && item.review?.keyHex && item.review.status === 'held' &&
+		const invalid = ['CHAIN_STATE_UNAVAILABLE', 'CHAIN_HISTORY_UNVERIFIED', 'CHAIN_HISTORY_CATCHING_UP', 'ROUTE_UNAVAILABLE', 'CHAIN_STATE_STALE', 'ENROLLMENT_UNVERIFIED'];
+		return Boolean(item.lifecycle !== 'retired' && !liveRefreshFailed && item.review?.keyHex && item.review.status === 'held' &&
 			Date.now() - item.review.observedAt < 10 * 60 * 1000 && !invalid.includes(item.review.reason ?? ''));
 	}
 
@@ -624,18 +657,18 @@
 		<div class="ops-content" aria-busy={busy !== null}>
 			<header class="ops-heading">
 				<div>
-					<h1>{visibleView}</h1>
+					<h1 bind:this={workspaceHeading} tabindex="-1">{visibleView}</h1>
 					{#if view === 'queue'}<p>Review work and release it to an authorized supplier.</p>
 					{:else if view === 'routes'}<p>Connect suppliers and review control of each agent.</p>
 					{:else}<p>Inspect the decisions and receipts recorded by Daleel.</p>{/if}
 				</div>
 				<div class="ops-actions">
 					{#if snapshot && view === 'queue' && route}
-						<div class="ops-route-picker"><label for="ops-route-select">Active route</label><select id="ops-route-select" value={route.id} onchange={(event) => chooseRoute(event.currentTarget.value)}>
-							{#each snapshot.routes as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
+						<div class="ops-route-picker"><label for="ops-route-select">Supplier route</label><select id="ops-route-select" value={route.id} onchange={(event) => chooseRoute(event.currentTarget.value)}>
+							{#each snapshot.routes as entry (entry.id)}<option value={entry.id}>{routeChoice(entry)}</option>{/each}
 						</select></div>
-						<button class="ops-button" type="button" disabled={busy !== null} onclick={() => perform({ type: 'observe', routeId: route.id })}><Icon name="refresh" size={15} /> {busy === 'observe' ? 'Checking…' : 'Check authority'}</button>
-						<button class="ops-button primary" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'enqueue', route })}><Icon name="plus" size={16} /> Queue job</button>
+						<button class="ops-button" type="button" disabled={busy !== null || routeRetired} onclick={() => perform({ type: 'observe', routeId: route.id })}><Icon name="refresh" size={15} /> {busy === 'observe' ? 'Checking…' : 'Check authority'}</button>
+						<button class="ops-button" class:primary={!routeDraining && !routeRetired} type="button" disabled={busy !== null || routeDraining || routeRetired} onclick={() => openModal({ kind: 'enqueue', route })}><Icon name="plus" size={16} /> Queue job</button>
 					{:else if snapshot && (view === 'routes' || (view === 'queue' && !route))}
 						<button class="ops-button primary" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'connect' })}><Icon name="plus" size={16} /> Connect supplier</button>
 					{/if}
@@ -655,6 +688,26 @@
 			{:else if view === 'queue'}
 				{#if route}
 					{@const status = routeState(route)}
+					{#if routeDraining || routeRetired}
+						<section class="ops-alert" class:is-hold={routeDraining} class:is-retired={routeRetired} aria-labelledby="lifecycle-heading">
+							<div class="ops-alert-copy">
+								<Icon name={routeRetired ? 'log' : 'hold'} size={20} />
+								<div>
+									<h2 id="lifecycle-heading">{routeRetired ? 'Route retired' : 'Route draining'}</h2>
+									{#if routeRetired}<p>Daleel removed the stored supplier token. The queue, receipts, and audit history remain available.</p>
+									{:else}<p>New jobs are blocked. {openJobs === null ? 'Refresh jobs to check remaining work.' : openJobs === 0 ? 'All jobs are settled. The route can be retired.' : `${openJobs} open ${openJobs === 1 ? 'job remains' : 'jobs remain'}. Release, close, or reconcile this work before retiring.`}</p>{/if}
+								</div>
+							</div>
+							<div class="ops-inline">
+								{#if routeRetired}<button class="ops-button tiny" type="button" onclick={() => openRouteActivity(route)}>View route activity <Icon name="chevron" size={13} /></button>
+								{:else}
+									<button class="ops-button tiny" type="button" disabled={busy !== null || queueBusy} onclick={() => loadJobs(route.id, filter)}><Icon name="refresh" size={13} /> Refresh jobs</button>
+									<button class="ops-button o-warning" type="button" disabled={busy !== null || queueBusy || openJobs !== 0} onclick={(event) => reviewLifecycle('retire-route', route, event.currentTarget)}>Retire route</button>
+								{/if}
+							</div>
+						</section>
+					{/if}
+					{#if !routeRetired}
 					<div class="ops-alert" class:is-hold={status !== 'ready'}>
 						<div class="ops-alert-copy">
 							<Icon name={status === 'ready' ? 'shield' : 'review'} size={21} />
@@ -662,6 +715,7 @@
 						</div>
 						{#if mayReview(route)}<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'approve', route })}>Review handover <Icon name="arrow" size={14} /></button>{/if}
 					</div>
+					{/if}
 
 					<div class="ops-stats" aria-label="Jobs on the current route">
 						{#each stats as stat (stat.id)}
@@ -675,7 +729,7 @@
 						<section class="ops-panel" aria-labelledby="queued-title" aria-busy={queueBusy}>
 							<div class="ops-panel-head">
 								<div><h2 id="queued-title" bind:this={queueHeading} tabindex="-1">Jobs on {route.name}</h2><p>{route.policy.action} · Agent {route.policy.tokenId}</p></div>
-								<button class="ops-button" class:primary={selected.length > 0 && !route.paused} type="button" disabled={busy !== null || queueBusy || selected.length === 0 || route.paused} onclick={(event) => reviewRelease(route, event.currentTarget)}>
+								<button class="ops-button" class:primary={selected.length > 0 && !route.paused && !routeRetired} type="button" disabled={busy !== null || queueBusy || selected.length === 0 || route.paused || routeRetired} onclick={(event) => reviewRelease(route, event.currentTarget)}>
 									Release selected{selected.length > 0 ? ` (${selected.length})` : ''} <Icon name="arrow" size={14} />
 								</button>
 							</div>
@@ -688,7 +742,7 @@
 								</div>
 								<label class="ops-search"><Icon name="search" size={14} /><input type="search" aria-label="Search loaded jobs" placeholder="Search loaded jobs" bind:value={search} /></label>
 							</div>
-							{#if visibleCandidates.length || selected.length}
+							{#if !routeRetired && (visibleCandidates.length || selected.length)}
 								<div class="ops-selection-bar" role="group" aria-label="Release selection">
 									<p class="ops-count" bind:this={selectionSummary} tabindex="-1" aria-live="polite">
 										{selected.length} of {batchLimit} selected on this route{outsideViewCount ? ` · ${outsideViewCount} outside this view` : ''}
@@ -707,14 +761,14 @@
 								<div class="ops-scroll">
 									<table class="ops-table" aria-label="Delivery queue">
 											<thead><tr>
-												<th scope="col" aria-label="Selection"></th>
+												{#if !routeRetired}<th scope="col" aria-label="Selection"></th>{/if}
 											<th scope="col">Job</th><th scope="col">Status</th><th scope="col" class="ops-optional-col">Updated</th><th scope="col" class="ops-optional-col">Receipt</th>
 										</tr></thead>
 										<tbody>
 											{#each visibleJobs as job (job.id)}
 												{@const receipt = rowReceipt(job)}
 												<tr data-selected={selectedIds.has(job.id)}>
-													<td><input type="checkbox" aria-label={`Select ${job.subject}, request ID ${job.requestId}`} disabled={!eligible(job) || busy !== null || queueBusy || (selected.length >= batchLimit && !selectedIds.has(job.id))} checked={selectedIds.has(job.id)} onchange={(event) => toggleJob(job, event.currentTarget.checked)} /></td>
+													{#if !routeRetired}<td><input type="checkbox" aria-label={`Select ${job.subject}, request ID ${job.requestId}`} disabled={!eligible(job) || busy !== null || queueBusy || (selected.length >= batchLimit && !selectedIds.has(job.id))} checked={selectedIds.has(job.id)} onchange={(event) => toggleJob(job, event.currentTarget.checked)} /></td>{/if}
 													<td><button class="ops-job-title" type="button" onclick={() => openModal({ kind: 'job', job })}>{job.subject}</button><span class="ops-job-sub">{job.requestId}</span></td>
 													<td><span class="ops-chip {job.status}"><i aria-hidden="true"></i>{jobLabels[job.status]}</span></td>
 													<td class="ops-optional-col"><time class="ops-time" datetime={new Date(job.updatedAt).toISOString()}>{timeText(job.updatedAt)}</time></td>
@@ -728,7 +782,7 @@
 								<div class="ops-empty" role="status"><span><Icon name="refresh" /></span><strong>Loading jobs…</strong></div>
 							{:else if !queueError && queue}
 								<div class="ops-empty"><span><Icon name="queue" /></span><strong>{total ? 'No matching jobs' : 'Queue is empty'}</strong>
-									<p>{total ? queue.nextCursor && search.trim() ? 'Try another search term or load more jobs.' : 'Try a different status or search term.' : 'Add a job to this supplier route, then choose when to release it.'}</p>
+								<p>{total ? queue.nextCursor && search.trim() ? 'Try another search term or load more jobs.' : 'Try a different status or search term.' : routeDraining || routeRetired ? 'No jobs were recorded on this route.' : 'Add a job to this supplier route, then choose when to release it.'}</p>
 									{#if search.trim() || filter !== 'all'}<button class="ops-button tiny" type="button" onclick={() => { search = ''; filter = 'all'; }}>Clear filters</button>{/if}
 								</div>
 							{/if}
@@ -763,7 +817,7 @@
 								{:else}<p class="ops-copy">Check authority to read the current owner and runtime key.</p>{/if}
 								{#if route.policy.reviewedApproval}<div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => openRouteActivity(route)}>Handover evidence <Icon name="chevron" size={13} /></button></div>{/if}
 							</section>
-							{#if snapshot.mode === 'fixture' && snapshot.fixtureStage}
+							{#if !routeRetired && snapshot.mode === 'fixture' && snapshot.fixtureStage}
 								<section class="ops-panel ops-side-card ops-fixture" aria-labelledby="fixture-heading">
 									<h2 id="fixture-heading">Practice handover</h2><p class="ops-copy">{snapshot.fixtureStage === 'original' ? 'The original operator is active.' : snapshot.fixtureStage === 'transferred' ? 'Ownership transferred. The key is detached.' : 'The successor attached a new runtime key.'}</p>
 									{#if fixtureNext}<button class="ops-button tiny" type="button" disabled={busy !== null} onclick={() => perform({ type: 'fixture-advance' })}>{fixtureNext} <Icon name="arrow" size={13} /></button>{/if}
@@ -782,7 +836,10 @@
 							<article class="ops-panel">
 								<div class="ops-panel-head">
 									<div class="ops-route-blurb"><span><Icon name="routes" size={15} /></span><div><h2>{item.name}</h2><p>{item.policy.action} · Agent {item.policy.tokenId}</p></div></div>
-									<span class="ops-chip {status}"><i aria-hidden="true"></i>{routeLabels[status]}</span>
+									<div class="ops-inline">
+										{#if item.lifecycle === 'draining'}<span class="ops-chip draining"><i aria-hidden="true"></i>Draining</span>{/if}
+										<span class="ops-chip {status}"><i aria-hidden="true"></i>{routeLabels[status]}</span>
+									</div>
 								</div>
 								<dl class="ops-route-detail">
 									<div class="ops-kv"><dt>Supplier origin</dt><dd><code>{item.policy.origin}</code></dd></div>
@@ -791,11 +848,16 @@
 									<div class="ops-kv"><dt>Last checked</dt><dd>{timeText(item.review?.observedAt)}</dd></div>
 								</dl>
 								<div class="ops-panel-foot">
-									<div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => { chooseRoute(item.id); view = 'queue'; }}>Open queue <Icon name="chevron" size={13} /></button></div>
+									<div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => openRouteQueue(item)}>{item.lifecycle === 'retired' ? 'Browse queue history' : item.lifecycle === 'draining' ? 'Open work queue' : 'Open queue'} <Icon name="chevron" size={13} /></button></div>
 									<div class="ops-inline">
+										{#if item.lifecycle === 'retired'}
+											<button class="ops-button tiny" type="button" onclick={() => openRouteActivity(item)}>View activity <Icon name="chevron" size={13} /></button>
+										{:else}
 										<button class="ops-button tiny" type="button" disabled={busy !== null} onclick={() => perform({ type: 'observe', routeId: item.id })}>Check authority</button>
 										{#if mayReview(item)}<button class="ops-button tiny o-warning" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'approve', route: item })}>Review handover</button>{/if}
 										<button class="ops-button tiny" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'pause', route: item })}>{item.paused ? 'Resume route' : 'Pause route'}</button>
+										{#if item.lifecycle !== 'draining'}<button class="ops-button tiny o-warning" type="button" disabled={busy !== null} onclick={(event) => reviewLifecycle('drain-route', item, event.currentTarget)}>Drain route</button>{/if}
+										{/if}
 									</div>
 								</div>
 							</article>
@@ -862,12 +924,14 @@
 			<form onsubmit={submitModal}>
 				<header class="ops-dialog-head">
 					<div>
-					<h2 id="ops-dialog-heading" bind:this={dialogHeading} tabindex="-1">{modal.kind === 'connect' ? 'Connect supplier' : modal.kind === 'enqueue' ? 'Queue job' : modal.kind === 'approve' ? 'Review handover' : modal.kind === 'release' ? 'Release selected jobs' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close without sending' : 'Job details'}</h2>
+					<h2 id="ops-dialog-heading" bind:this={dialogHeading} tabindex="-1">{modal.kind === 'connect' ? 'Connect supplier' : modal.kind === 'enqueue' ? 'Queue job' : modal.kind === 'approve' ? 'Review handover' : modal.kind === 'release' ? 'Release selected jobs' : modal.kind === 'drain-route' ? 'Drain supplier route' : modal.kind === 'retire-route' ? 'Retire supplier route' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close without sending' : 'Job details'}</h2>
 						{#if modal.kind === 'connect'}<p>Use the connection policy and token shared by the supplier.</p>
 						{:else if modal.kind === 'enqueue'}<p>Queue a job for {modal.route.name}. The body is encrypted in local storage.</p>
 						{:else if modal.kind === 'close'}<p>Daleel removes the stored job body and records the closure reason in the customer audit trail.</p>
 						{:else if modal.kind === 'approve'}<p>Compare the approved and observed operator before changing this route.</p>
 						{:else if modal.kind === 'release'}<p>Daleel rechecks authority before sending each selected job.</p>
+						{:else if modal.kind === 'drain-route'}<p>{modal.route.name} will permanently stop accepting new jobs from the console and integrations. Existing jobs can still be released, closed, or reconciled.</p>
+						{:else if modal.kind === 'retire-route'}<p>Daleel will remove the stored token for {modal.route.name}. Receipts, audit history, and any signed handover evidence remain available.</p>
 						{:else if modal.kind === 'pause'}<p>{modal.route.name}. This action is recorded in the audit trail.</p>
 						{:else if selectedModalJob}<p>{selectedModalJob.subject}</p>{/if}
 					</div>
@@ -896,6 +960,9 @@
 						<label class="ops-confirm"><input type="checkbox" bind:checked={formConfirm} required /> I verified this operator and runtime key. Approve this binding for the specified action.</label>
 					{:else if modal.kind === 'pause'}
 						<label class="ops-field">Reason<textarea bind:value={formNote} required maxlength="280" placeholder={modal.route.paused ? 'Why should the queue resume?' : 'Why should this route pause?'} ></textarea></label>
+					{:else if modal.kind === 'drain-route' || modal.kind === 'retire-route'}
+						<label class="ops-field">{modal.kind === 'drain-route' ? 'Drain reason' : 'Retirement reason'}<textarea bind:value={formNote} required maxlength="280" placeholder={modal.kind === 'drain-route' ? 'Why should this supplier stop accepting work?' : 'Why should this supplier route retire?'} ></textarea></label>
+						{#if modal.kind === 'retire-route'}<label class="ops-confirm"><input type="checkbox" bind:checked={formConfirm} required /> I confirm that this route should be retired.</label>{/if}
 					{:else if modal.kind === 'release'}
 						<div class="ops-item"><dl>
 							<div class="ops-kv"><dt>Supplier</dt><dd>{modal.route.name}</dd></div>
@@ -933,7 +1000,7 @@
 							{/if}
 							{#if job.resolution}<div class="ops-kv"><dt>Resolution note</dt><dd>{job.resolution.note}</dd></div>{/if}
 						</dl></div>
-						{#if job.status === 'uncertain'}
+						{#if job.status === 'uncertain' && !routeRetired}
 							<fieldset class="ops-reconciliation" disabled={busy !== null}>
 								<legend>Reconcile delivery</legend>
 								<div class="ops-reconciliation-methods">
@@ -974,14 +1041,14 @@
 					{#if modalError && !signedReconciliation}<div class="ops-alert is-error" role="alert"><div class="ops-alert-copy"><Icon name="review" size={15} /><p>{modalError}</p></div></div>{/if}
 				</div>
 				<footer class="ops-dialog-foot">
-					<button class="ops-button" type="button" disabled={busy !== null} onclick={() => dialog?.close()}>{modal.kind === 'job' && selectedModalJob?.status !== 'uncertain' ? 'Done' : 'Cancel'}</button>
-					{#if modal.kind === 'job' && selectedModalJob && eligible(selectedModalJob)}
+					<button class="ops-button" type="button" disabled={busy !== null} onclick={() => dialog?.close()}>{modal.kind === 'job' && (routeRetired || selectedModalJob?.status !== 'uncertain') ? 'Done' : 'Cancel'}</button>
+					{#if modal.kind === 'job' && !routeRetired && selectedModalJob && eligible(selectedModalJob)}
 						<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => confirmCloseJob(selectedModalJob)}>Close without sending</button>
-					{:else if modal.kind !== 'job' || selectedModalJob?.status === 'uncertain'}
-						<button class="ops-button" class:primary={modal.kind !== 'close'} class:o-warning={modal.kind === 'close'} type="submit"
-							disabled={busy !== null || ((modal.kind === 'approve' || modal.kind === 'close' || (modal.kind === 'job' && !signedReconciliation)) && !formConfirm) ||
-								(modal.kind === 'close' && !formNote.trim()) || (signedReconciliation && (!signedReceipt || receiptReading))}>
-							{busy === 'reconcile' ? 'Verifying receipt…' : busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? `Release ${modal.jobs.length} ${modal.jobs.length === 1 ? 'job' : 'jobs'}` : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close job' : signedReconciliation ? 'Verify signed receipt' : 'Record resolution'}
+					{:else if modal.kind !== 'job' || !routeRetired && selectedModalJob?.status === 'uncertain'}
+						<button class="ops-button" class:primary={modal.kind !== 'close' && modal.kind !== 'retire-route'} class:o-warning={modal.kind === 'close' || modal.kind === 'retire-route'} type="submit"
+							disabled={busy !== null || ((modal.kind === 'approve' || modal.kind === 'close' || modal.kind === 'retire-route' || (modal.kind === 'job' && !signedReconciliation)) && !formConfirm) ||
+								((modal.kind === 'close' || modal.kind === 'drain-route' || modal.kind === 'retire-route') && !formNote.trim()) || (signedReconciliation && (!signedReceipt || receiptReading))}>
+							{busy === 'reconcile' ? 'Verifying receipt…' : busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? `Release ${modal.jobs.length} ${modal.jobs.length === 1 ? 'job' : 'jobs'}` : modal.kind === 'drain-route' ? 'Start draining' : modal.kind === 'retire-route' ? 'Retire this route' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close job' : signedReconciliation ? 'Verify signed receipt' : 'Record resolution'}
 						</button>
 					{/if}
 				</footer>

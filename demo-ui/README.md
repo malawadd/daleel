@@ -10,6 +10,8 @@ Select up to 12 jobs for a release. The selection stays on the current supplier 
 
 Open a queued or held job and choose **Close without sending** to end that request. Daleel records your reason in the audit trail.
 
+Use **Drain route** on a supplier card to stop new intake and finish open jobs. When the work queue has no open jobs, **Retire route** clears the stored supplier token and keeps that route available for history and evidence.
+
 For a job needing reconciliation, choose **Signed receipt** to import the original supplier’s `.jws` or `.txt` file up to 8 KiB. Daleel verifies the recorded send and shows how the receipt was confirmed. Use **Manual outcome** when confirming directly with the supplier.
 
 ## Run locally
