@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+.svelte-kit/
+.env
+.env.*
+!.env.example
+.daleel-private/
+.cutover-private/
+*.export
+*.pem
+*.key
+*.sqlite
+*.sqlite-*
+*.tgz
