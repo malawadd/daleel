@@ -98,6 +98,7 @@ export class DaleelOperations {
   private readonly origins: Set<string>;
   private synchronizing = false;
   private drainingHolds = false;
+  private resumeHoldTask?: Promise<void>;
   private readonly holdTasks = new Set<{ routeId: string; guard: QueueHoldGuard; task: Promise<void> }>();
 
   constructor(private readonly options: DaleelOperationsOptions) {
@@ -278,16 +279,23 @@ export class DaleelOperations {
     }
   }
 
-  async resumeHeldQueues(actor = 'operations-startup'): Promise<void> {
-    for (const route of this.options.store.listRoutes()) {
+  resumeHeldQueues(actor = 'operations-startup'): Promise<void> {
+    if (this.drainingHolds) return Promise.resolve();
+    return this.resumeHoldTask ??= Promise.resolve().then(async () => {
       if (this.drainingHolds) return;
-      if (route.lifecycle !== 'retired') await this.holdQueue(route.id, actor, (guard) => guard.version === route.version);
-    }
+      for (const route of this.options.store.listRoutes()) {
+        if (this.drainingHolds) return;
+        if (route.lifecycle !== 'retired') await this.holdQueue(route.id, actor, (guard) => guard.version === route.version);
+      }
+    }).finally(() => { this.resumeHoldTask = undefined; });
   }
 
   async stopHeldQueues(): Promise<void> {
     this.drainingHolds = true;
-    await Promise.all([...this.holdTasks].map(({ task }) => task));
+    const tasks = Array.from(this.holdTasks, ({ task }) => task);
+    const settled = await Promise.allSettled([this.resumeHoldTask, ...tasks]);
+    const failure = settled.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
   }
 
   private async connect(input: ConnectRoute, actor: string): Promise<string> {
@@ -361,17 +369,19 @@ export class DaleelOperations {
   }
 
   async synchronize(actor = 'authority-monitor'): Promise<void> {
-    if (this.synchronizing) return;
+    if (this.synchronizing || this.drainingHolds) return;
     this.synchronizing = true;
     try {
       this.options.store.expirePendingEndpointTokens();
       this.recoverInterruptedDeliveries(actor);
-      await this.resumeHeldQueues(actor);
       for (const route of this.options.store.listRoutes()) {
         if (this.drainingHolds) return;
         if (route.lifecycle === 'retired') continue;
         try { await this.observe(route, actor); } catch { /* Queue status already records a failed observation. */ }
       }
+      void this.resumeHeldQueues(actor).catch(() => {
+        console.error('Operations could not resume marking held work. The saved route hold remains in effect.');
+      });
     } finally { this.synchronizing = false; }
   }
 
@@ -525,7 +535,7 @@ export class DaleelOperations {
     const gate = this.gate(route, this.transport(route), true);
     const outcomes: DispatchResult[] = [];
     for (let from = 0; from < jobs.length; from += 3) {
-      await Promise.all(jobs.slice(from, from + 3).map(async (job) => {
+      const batch = jobs.slice(from, from + 3).map(async (job) => {
         if (!job) return;
         const claim = canaryPending ? store.claimCanary(route.id, route.version, canaryPending.approvalEventId, job.id, actor)
           : store.claim(job.id, actor);
@@ -537,7 +547,13 @@ export class DaleelOperations {
           () => store.loadClaimPayload(job.id, claim.claimId), canaryPending && { canaryApprovalEventId: canaryPending.approvalEventId });
         store.settle(job.id, claim.claimId, result, actor);
         outcomes.push(result);
-      }));
+      });
+      try { await Promise.all(batch); }
+      catch (error) {
+        // A sibling may still need to record a supplier result before the ledgers can close.
+        await Promise.allSettled(batch);
+        throw error;
+      }
     }
     if (outcomes.length === 0) return 'Those jobs already have a final state or are being dispatched.';
     const delivered = outcomes.filter((result) => result.status === 'delivered').length;

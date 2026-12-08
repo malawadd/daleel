@@ -141,6 +141,7 @@ test('an earlier database migrates and resumes a partially held route from its s
   const path = join(directory, 'operations.sqlite');
   let store = new OperationsStore(path, key);
   const gateStore = new SqliteGateStore(':memory:');
+  let resumed;
   try {
     connect(store, 'primary');
     jobs(store, 'primary', 130);
@@ -155,7 +156,8 @@ test('an earlier database migrates and resumes a partially held route from its s
     store = new OperationsStore(path, key);
     assert.equal(counts(store, 'primary').queued, 66);
     assert.deepEqual(visibleHold(store.listRoutes(), 'primary'), { reason: 'LOCAL_RELEASE_PAUSED', remainingQueued: 66 });
-    await serviceFor(store, gateStore).synchronize('restart-monitor');
+    resumed = serviceFor(store, gateStore);
+    await resumed.resumeHeldQueues('restart-monitor');
     assert.equal(counts(store, 'primary').held, 130);
     assert.equal(counts(store, 'primary').queued, 0);
     assert.deepEqual(visibleHold(store.listRoutes(), 'primary'), { reason: 'LOCAL_RELEASE_PAUSED', remainingQueued: 0 });
@@ -169,6 +171,7 @@ test('an earlier database migrates and resumes a partially held route from its s
     assert.equal(audits.length, 130);
     assert.equal(new Set(audits.map(({ jobId }) => jobId)).size, 130);
   } finally {
+    await resumed?.stopHeldQueues();
     store?.close();
     gateStore.close();
     await rm(directory, { recursive: true, force: true });

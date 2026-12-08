@@ -149,27 +149,17 @@ export async function startDaleelOperations({ profile, directory, port, supplier
   let gateStore;
   let store;
   let service;
-  let fixtureHolds;
   let stopMonitor;
   let shutdown;
   const close = () => shutdown ??= (async () => {
-    try {
-      await Promise.all([
-        server ? new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())) : undefined,
-        service?.stopHeldQueues(),
-        fixtureHolds,
-        stopMonitor?.(),
-      ]);
-    } finally {
-      try { await fixture?.close(); }
-      finally {
-        try { gateStore?.close(); }
-        finally {
-          try { store?.close(); }
-          finally { stateLock?.close(); }
-        }
-      }
+    const drained = await Promise.allSettled([server?.closeAfterHandlers(), service?.stopHeldQueues(), stopMonitor?.()]);
+    const errors = drained.filter(({ status }) => status === 'rejected').map(({ reason }) => reason);
+    for (const resource of [fixture, gateStore, store, stateLock]) {
+      try { await resource?.close(); }
+      catch (error) { errors.push(error); }
     }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'Multiple Operations resources could not be closed.');
   })();
 
   try {
@@ -203,7 +193,7 @@ export async function startDaleelOperations({ profile, directory, port, supplier
     }
     server = await listenOperationsHttp({ service, ...operatorAuth, port, intake });
     if (fixture) {
-      fixtureHolds = service.resumeHeldQueues().catch(() => {
+      void service.resumeHeldQueues().catch(() => {
         console.error('Operations could not resume marking held fixture work.');
       });
     } else stopMonitor = startMonitor(service, monitorMs);
@@ -211,7 +201,8 @@ export async function startDaleelOperations({ profile, directory, port, supplier
     if (!address || typeof address === 'string') throw new Error('The Operations listener did not bind to a TCP port');
     return { origin: `http://127.0.0.1:${address.port}`, operatorToken: operatorAuth.operatorToken, service, fixture, close };
   } catch (error) {
-    await close();
+    try { await close(); }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Operations startup and cleanup failed.'); }
     throw error;
   } finally {
     storageKey?.fill(0);

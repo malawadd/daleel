@@ -27,7 +27,7 @@ export { OperationsStore, OperationsStoreError } from './operations/store.js';
 export { DaleelOperations, OperationsError } from './operations/service.js';
 export type { DaleelOperationsOptions } from './operations/service.js';
 export { createOperationsHttpHandler, listenOperationsHttp } from './operations/http.js';
-export type { OperationsHttpOptions, OperationsListenOptions } from './operations/http.js';
+export type { OperationsHttpOptions, OperationsHttpServer, OperationsListenOptions } from './operations/http.js';
 export type { OperationsOperatorCredential, OperationsOperatorIdentity, OperationsOperatorRole, OperationsPermission } from './operations/operators.js';
 export { SupplierRuntimeProbeError, verifySupplierRuntime } from './operations/probe.js';
 export type { SupplierRuntimeProof, VerifySupplierRuntimeOptions } from './operations/probe.js';

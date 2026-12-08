@@ -339,14 +339,44 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
   };
 }
 
-export async function listenOperationsHttp({ host = '127.0.0.1', port = 4410, ...options }: OperationsListenOptions): Promise<Server> {
+export type OperationsHttpServer = Server & {
+  /** Stop accepting requests and wait for accepted handlers, even when their callers disconnect. */
+  closeAfterHandlers(): Promise<void>;
+};
+
+export async function listenOperationsHttp({ host = '127.0.0.1', port = 4410, ...options }: OperationsListenOptions): Promise<OperationsHttpServer> {
   if ((host !== '127.0.0.1' && host !== '::1') || !Number.isSafeInteger(port) || port < 0 || port > 65535) {
     throw new Error('Operations requires a literal loopback address and a valid port');
   }
-  const server = createServer({ requestTimeout: 20_000, headersTimeout: 5_000 }, createOperationsHttpHandler(options));
+  const handle = createOperationsHttpHandler(options);
+  const handlers = new Set<Promise<void>>();
+  let shutdown: Promise<void> | undefined;
+  const server = createServer({ requestTimeout: 20_000, headersTimeout: 5_000 }, (request, response) => {
+    if (shutdown) {
+      response.setHeader('connection', 'close');
+      sendJson(response, 503, { error: 'OPERATIONS_UNAVAILABLE', message: 'The Operations service is shutting down.' });
+      return;
+    }
+    const task = Promise.resolve().then(() => handle(request, response));
+    handlers.add(task);
+    void task.then(() => { handlers.delete(task); }, () => {
+      handlers.delete(task);
+      if (!response.destroyed) response.destroy();
+    });
+  });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => { server.off('error', reject); resolve(); });
   });
-  return server;
+  return Object.assign(server, {
+    closeAfterHandlers(): Promise<void> {
+      return shutdown ??= Promise.resolve().then(async () => {
+        const closed = new Promise<void>((resolve, reject) => {
+          server.close((error) => error ? reject(error) : resolve());
+        });
+        const [socket] = await Promise.allSettled([closed, ...handlers]);
+        if (socket.status === 'rejected') throw socket.reason;
+      });
+    },
+  });
 }
