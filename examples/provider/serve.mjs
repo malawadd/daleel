@@ -27,6 +27,7 @@ const executeJob = createLoopbackSupplierWorker({
   endpoint: requireSetting('DALEEL_SUPPLIER_WORKER_URL'),
   workerToken,
   timeoutMs: Number(process.env.DALEEL_SUPPLIER_WORKER_TIMEOUT_MS ?? 2000),
+  completionEndpoint: process.env.DALEEL_SUPPLIER_WORKER_COMPLETION_URL || undefined,
 });
 const runtime = createPrivateKey({
   key: JSON.parse(await readFile(requireSetting('DALEEL_SUPPLIER_SIGNER_FILE'), 'utf8')), format: 'jwk',

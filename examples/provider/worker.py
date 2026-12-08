@@ -13,8 +13,11 @@ import sqlite3
 
 
 PATH = "/v1/supplier-work"
+COMPLETION_PATH = PATH + "/completion"
+DIGEST_HEADER = "X-Daleel-Request-SHA256"
 MAX_BODY = 73_728
 SCOPE = ("tenantId", "routeId", "action", "requestId")
+HEX_DIGEST = re.compile(r"[a-f0-9]{64}")
 
 
 def canonical(data):
@@ -29,16 +32,20 @@ def classify(job):
     return "delivery" if job.get("category") == "delivery" else "general"
 
 
-def completion(database, key, body):
+def complete(database, key, body, raw):
     fingerprint = sha256(canonical(body)).hexdigest()
+    request_digest = sha256(raw).hexdigest()
     classification = classify(body["job"])
     with closing(sqlite3.connect(database, timeout=2)) as connection:
         connection.execute("PRAGMA synchronous = FULL")
+        connection.execute("PRAGMA foreign_keys = ON")
         with connection:
-            connection.execute(
+            inserted = connection.execute(
                 "INSERT INTO completed VALUES (?, ?, ?) ON CONFLICT(idempotency_key) DO NOTHING",
                 (key, fingerprint, classification),
             )
+            if inserted.rowcount == 1:
+                connection.execute("INSERT INTO completion_digests VALUES (?, ?, ?)", (key, request_digest, fingerprint))
             stored = connection.execute("SELECT fingerprint FROM completed WHERE idempotency_key = ?", (key,)).fetchone()
             return stored[0] == fingerprint
 
@@ -52,18 +59,44 @@ def handler(database, token):
         def log_message(self, *_args):
             pass
 
-        def reply(self, status, key=None):
+        def reply(self, status, key=None, digest=None):
             self.send_response(status)
             if key is not None:
                 self.send_header("Idempotency-Key", key)
+            if digest is not None:
+                self.send_header(DIGEST_HEADER, digest)
             if status != 204:
                 self.send_header("Content-Length", "0")
             self.end_headers()
 
+        def authorized(self):
+            return compare_digest(self.headers.get("Authorization", "").encode(), b"Bearer " + token)
+
+        def do_GET(self):
+            if self.path != COMPLETION_PATH:
+                return self.reply(404)
+            if not self.authorized():
+                return self.reply(401)
+            key = self.headers.get("Idempotency-Key", "")
+            digest = self.headers.get(DIGEST_HEADER, "")
+            if not HEX_DIGEST.fullmatch(key) or not HEX_DIGEST.fullmatch(digest):
+                return self.reply(400)
+            try:
+                address = database.resolve().as_uri() + "?mode=ro"
+                with closing(sqlite3.connect(address, uri=True, timeout=1)) as connection:
+                    found = connection.execute(
+                        """SELECT 1 FROM completion_digests AS saved
+                        JOIN completed AS job ON job.idempotency_key = saved.idempotency_key AND job.fingerprint = saved.fingerprint
+                        WHERE saved.idempotency_key = ? AND saved.request_digest = ?""", (key, digest)
+                    ).fetchone()
+            except sqlite3.Error:
+                return self.reply(503)
+            return self.reply(204, key, digest) if found else self.reply(404)
+
         def do_POST(self):
             if self.path != PATH:
                 return self.reply(404)
-            if not compare_digest(self.headers.get("Authorization", "").encode(), b"Bearer " + token):
+            if not self.authorized():
                 return self.reply(401)
             if self.headers.get("Content-Type") != "application/json" or self.headers.get("Transfer-Encoding"):
                 return self.reply(400)
@@ -84,7 +117,7 @@ def handler(database, token):
                     return self.reply(400)
                 if body["action"] != "classify-ticket":
                     return self.reply(422)
-                confirmed = completion(database, key, body)
+                confirmed = complete(database, key, body, raw)
             except (ValueError, RecursionError, TimeoutError):
                 return self.reply(400)
             except sqlite3.Error:
@@ -107,9 +140,15 @@ def main():
     args.database.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(args.database)) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
-        connection.execute(
-            "CREATE TABLE IF NOT EXISTS completed (idempotency_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, classification TEXT NOT NULL)"
-        )
+        connection.executescript("""
+            CREATE TABLE IF NOT EXISTS completed (
+                idempotency_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, classification TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS completion_digests (
+                idempotency_key TEXT PRIMARY KEY REFERENCES completed(idempotency_key),
+                request_digest TEXT NOT NULL, fingerprint TEXT NOT NULL
+            );
+        """)
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler(args.database, token.encode())) as server:
         print(f"http://127.0.0.1:{server.server_port}{PATH}", flush=True)
         try:
