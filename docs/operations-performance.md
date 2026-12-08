@@ -42,3 +42,20 @@ The stable gains were in fleet work and large-route reads. Queue-only timings mo
 The stock fleet query plan reports `SCAN ops_jobs USING COVERING INDEX ops_jobs_by_route_status_creation`. With stored counts, the fleet reads status rows using `SEARCH counts USING PRIMARY KEY (route_id=?)`. It then uses `SEARCH ops_jobs USING COVERING INDEX ops_jobs_by_route_status_creation (route_id=? AND status=?)` to find the first creation timestamp per nonempty open status. The scoped queue count also searches the count table by route.
 
 The job-count regression test checks those plans, compares fleet and queue results through status changes and transaction rollback, kills a writer after one commit and during another transaction, and restores current and older paired backups. Older backups receive the count table on open and restored routes start paused.
+
+## Large route holds and webhook intake
+
+Operations saves the observed custody stop or local pause before converting existing jobs. The pause action acknowledges after its first bounded write. The service writes up to 64 jobs at a time, yields to incoming requests between transactions, and stops the old work when a new review or route version takes over. Each transaction stores its job state, queue counts, and encrypted audit entries together. During this transition, some existing rows can still appear queued under a route that has already stopped releases. New intake on that route writes its own held job and audits atomically. On restart, the service uses the saved hold condition to pick up remaining rows.
+
+A matched check replayed a synthetic route with 100,000 queued jobs from identical SQLite files. The Operations server and signed Intercom connector ran in separate processes on the same Node 24.22.3 and SQLite 3.54.1 Windows host. During the same pause, eight signed Intercom notifications arrived on the paused route, eight route-bound requests reached a different route, and a named observer requested the fleet. This measured local HTTP with full WAL transaction durability.
+
+| Measurement | Single transaction | Bounded hold |
+| --- | ---: | ---: |
+| Pause API acknowledgement | 40.79 s | 29 ms |
+| Signed Intercom notifications accepted on first attempt | 0 of 8 | 8 of 8 |
+| Signed Intercom response time | 2.51–2.52 s, HTTP 503 | 25–1,835 ms, HTTP 202 |
+| Intake acknowledgement on the other route | 40.77–40.80 s | 17–1,824 ms |
+| Fleet read | 40.79 s | 43 ms |
+| All preexisting jobs recorded as held | 40.77 s | 94.85 s |
+
+The connector allows 2.5 seconds for its Operations write within Intercom's five-second acknowledgement window. All retries retained one job each. The bounded run completed 1,563 batches and recorded exactly 100,009 held jobs and matching audits, including one warm-up and eight measured events. Its slowest individual batch was 2.18 seconds on this host. Batching trades total backlog completion time for availability of intake and reads, so a slow storage device can still cause retries. These are single matched local runs with small ticket metadata. [Intercom webhook delivery guidance](https://developers.intercom.com/docs/references/2.14/webhooks/webhook-models)

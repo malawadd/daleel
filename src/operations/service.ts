@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
 import { Held } from '../authority.js';
 import { DaleelGate } from '../gate.js';
 import type { AuthorityInspection } from '../gate.js';
@@ -13,6 +14,7 @@ import type { SignedHandoverEvidence } from './evidence.js';
 import { describeIntakeContract, MAX_OPERATIONS_INTAKE_REQUEST_BYTES } from './intake-contract.js';
 import type { OpsIntakeContractInfo } from './intake-contract.js';
 import { SupplierRuntimeProbeError, verifySupplierRuntime } from './probe.js';
+import { queueHoldResult, sameQueueHoldGuard, type QueueHoldGuard, type QueueHoldResult } from './queue-hold.js';
 import type { OperationsStore } from './store.js';
 import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot, OpsSuccessorCanary, OpsSuccessorEndpoint } from './types.js';
 
@@ -37,6 +39,7 @@ const identifier = /^[a-zA-Z0-9._:-]{1,128}$/;
 const reviewWindowMs = 10 * 60 * 1000;
 const approvalLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 const endpointLifetimeMs = 30 * 60 * 1000;
+const holdBatchSize = 64;
 const namedApprovalRequired = 'NAMED_HANDOVER_APPROVAL_REQUIRED';
 const inspectionTransport: SupplierTransport = {
   async requestProof() { throw new Error('Read-only authority inspection cannot contact a supplier.'); },
@@ -94,6 +97,8 @@ function assertCandidateBinding(candidate: OpsSuccessorEndpoint, review: OpsRevi
 export class DaleelOperations {
   private readonly origins: Set<string>;
   private synchronizing = false;
+  private drainingHolds = false;
+  private readonly holdTasks = new Set<{ routeId: string; guard: QueueHoldGuard; task: Promise<void> }>();
 
   constructor(private readonly options: DaleelOperationsOptions) {
     if (!identifier.test(options.tenantId) || (options.mode === 'fixture') !== Boolean(options.fixture)) {
@@ -135,6 +140,10 @@ export class DaleelOperations {
     return this.options.store.getJob(jobId, routeId);
   }
 
+  jobByRequestId(routeId: string, requestId: string): OpsJob | undefined {
+    return this.options.store.getJobByRequestId(routeId, requestId);
+  }
+
   fleet(): OpsFleetSummary {
     return this.options.store.fleet();
   }
@@ -142,10 +151,6 @@ export class DaleelOperations {
   /** Use the route ID obtained from the authenticated intake binding. */
   intakeStatus(routeId: string, jobId: string): OpsIntakeJobStatus | undefined {
     return this.options.store.intakeStatus(routeId, jobId);
-  }
-
-  jobByRequestId(routeId: string, requestId: string): OpsJob | undefined {
-    return this.options.store.getJobByRequestId(routeId, requestId);
   }
 
   /** Use the route ID obtained from the authenticated intake binding. */
@@ -212,7 +217,8 @@ export class DaleelOperations {
     const { tenantId, chain, gateStore, maxCheckpointAgeMs, store } = this.options;
     const canRelease = () => {
       const current = store.getRoute(route.id);
-      return Boolean(current && current.lifecycle !== 'retired' && !current.paused && current.version === route.version);
+      return Boolean(current && current.lifecycle !== 'retired' && !current.paused && current.version === route.version &&
+        current.review?.status !== 'held' && !store.getQueueHoldGuard(route.id)?.observationFailure);
     };
     const guardedTransport: SupplierTransport = guardSupplierProof ? {
       requestProof(challenge) {
@@ -248,12 +254,40 @@ export class DaleelOperations {
     }
   }
 
-  private holdQueue(routeId: string, actor: string, reason: string, review?: OpsReview): number {
-    const history = reason === 'CHAIN_HISTORY_CATCHING_UP' ? review?.history : undefined;
-    return this.options.store.holdQueued(routeId, {
-      status: 'held', reason, evidenceId: randomUUID(), checkpoint: history?.checkpoint ?? review?.checkpoint,
-      ...(history && { historyTarget: history.target }),
-    }, actor);
+  private holdQueue(routeId: string, actor: string, ownsGuard: (guard: QueueHoldGuard) => boolean): Promise<void> | undefined {
+    if (this.drainingHolds) return;
+    const guard = this.options.store.getQueueHoldGuard(routeId);
+    if (!guard || !ownsGuard(guard)) return;
+    const existing = [...this.holdTasks].find((entry) => entry.routeId === routeId && sameQueueHoldGuard(guard, entry.guard));
+    if (existing) return existing.task;
+    const result = queueHoldResult(guard);
+    if (!result) return;
+    const task = this.materializeHold(routeId, guard, result, actor).catch(() => {
+      console.error('Operations could not finish marking held work. The saved route hold remains in effect.');
+    }).finally(() => { this.holdTasks.delete(entry); });
+    const entry = { routeId, guard, task };
+    this.holdTasks.add(entry);
+    return task;
+  }
+
+  private async materializeHold(routeId: string, guard: QueueHoldGuard, result: QueueHoldResult, actor: string): Promise<void> {
+    while (!this.drainingHolds) {
+      const held = this.options.store.holdQueuedChunk(routeId, guard, result, actor, holdBatchSize);
+      if (held === undefined || held < holdBatchSize) return;
+      await setImmediate();
+    }
+  }
+
+  async resumeHeldQueues(actor = 'operations-startup'): Promise<void> {
+    for (const route of this.options.store.listRoutes()) {
+      if (this.drainingHolds) return;
+      if (route.lifecycle !== 'retired') await this.holdQueue(route.id, actor, (guard) => guard.version === route.version);
+    }
+  }
+
+  async stopHeldQueues(): Promise<void> {
+    this.drainingHolds = true;
+    await Promise.all([...this.holdTasks].map(({ task }) => task));
   }
 
   private async connect(input: ConnectRoute, actor: string): Promise<string> {
@@ -299,8 +333,13 @@ export class DaleelOperations {
         const history = error instanceof Held && error.checkpoint && error.target
           ? { checkpoint: error.checkpoint, target: error.target } : undefined;
         const held = route.review && { ...route.review, status: 'held' as const, reason, history };
-        if (held) store.saveReview(route.id, held, route.version, actor);
-        this.holdQueue(route.id, actor, reason, held);
+        const saved = held ? store.saveReview(route.id, held, route.version, actor, route.review)
+          : store.saveFirstObservationFailure(route.id, route.version, reason);
+        if (saved) {
+          const review = held ? JSON.stringify(held) : null;
+          void this.holdQueue(route.id, actor, (guard) => guard.version === route.version && guard.review === review &&
+            guard.observationFailure === (held ? null : reason));
+        }
       }
       throw error;
     }
@@ -315,7 +354,8 @@ export class DaleelOperations {
       throw new OperationsError(409, 'ROUTE_CHANGED', 'The route settings changed. Inspect the latest state again.');
     }
     if (route.paused || review.status === 'held') {
-      this.holdQueue(route.id, actor, route.paused ? 'LOCAL_RELEASE_PAUSED' : review.reason ?? 'REAUTHORIZATION_REQUIRED', review);
+      const expectedReview = JSON.stringify(review);
+      void this.holdQueue(route.id, actor, (guard) => guard.version === route.version && guard.review === expectedReview);
     }
     return review;
   }
@@ -326,7 +366,9 @@ export class DaleelOperations {
     try {
       this.options.store.expirePendingEndpointTokens();
       this.recoverInterruptedDeliveries(actor);
+      await this.resumeHeldQueues(actor);
       for (const route of this.options.store.listRoutes()) {
+        if (this.drainingHolds) return;
         if (route.lifecycle === 'retired') continue;
         try { await this.observe(route, actor); } catch { /* Queue status already records a failed observation. */ }
       }
@@ -430,15 +472,10 @@ export class DaleelOperations {
     if (typeof input.requestId !== 'string' || !identifier.test(input.requestId)) {
       throw new OperationsError(400, 'INVALID_REQUEST_ID', 'Use a stable request ID with letters, numbers, dots, underscores, colons or hyphens.');
     }
-    const route = this.route(input.routeId);
+    this.route(input.routeId);
     const subject = requiredText(input.subject, 160, 'INVALID_SUBJECT', 'job subject');
     if (input.payload === undefined) throw new OperationsError(400, 'INVALID_PAYLOAD', 'Provide a JSON payload for the job.');
-    const result = this.options.store.enqueue({ ...input, subject }, actor);
-    if (!result.duplicate && (route.paused || route.review?.status === 'held')) {
-      this.holdQueue(route.id, actor, route.paused ? 'LOCAL_RELEASE_PAUSED' : route.review?.reason ?? 'REAUTHORIZATION_REQUIRED', route.review);
-      return { ...result, job: this.options.store.getJob(result.job.id) ?? result.job };
-    }
-    return result;
+    return this.options.store.enqueueWithRouteHold({ ...input, subject }, actor);
   }
 
   private async release(input: Extract<OpsAction, { type: 'release' }>, actor: string, namedOperatorId?: string): Promise<string> {
@@ -458,7 +495,7 @@ export class DaleelOperations {
       }
     }
     if (route.paused) {
-      this.holdQueue(route.id, actor, 'LOCAL_RELEASE_PAUSED', route.review);
+      void this.holdQueue(route.id, actor, (guard) => guard.version === route.version && guard.paused);
       return 'This route is paused. The selected jobs stay on hold.';
     }
     const canary = this.successorCanary(route);
@@ -574,7 +611,10 @@ export class DaleelOperations {
         if (!store.setPaused(route.id, route.version, input.paused, actor, note)) {
           throw new OperationsError(409, 'ROUTE_CHANGED', 'The route settings changed. Inspect the latest state again.');
         }
-        if (input.paused) this.holdQueue(route.id, actor, 'LOCAL_RELEASE_PAUSED', route.review);
+        if (input.paused) {
+          const pausedVersion = route.version + (route.paused ? 0 : 1);
+          void this.holdQueue(route.id, actor, (guard) => guard.version === pausedVersion && guard.paused);
+        }
         message = input.paused ? 'Route paused. Queued jobs remain with the customer.' : 'Route resumed. Held jobs still require an explicit release.';
         break;
       }

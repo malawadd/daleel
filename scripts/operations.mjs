@@ -148,12 +148,16 @@ export async function startDaleelOperations({ profile, directory, port, supplier
   let server;
   let gateStore;
   let store;
+  let service;
+  let fixtureHolds;
   let stopMonitor;
   let shutdown;
   const close = () => shutdown ??= (async () => {
     try {
       await Promise.all([
         server ? new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())) : undefined,
+        service?.stopHeldQueues(),
+        fixtureHolds,
         stopMonitor?.(),
       ]);
     } finally {
@@ -184,7 +188,7 @@ export async function startDaleelOperations({ profile, directory, port, supplier
         endpoint: { host: env.DALEEL_GRPC_HOST || 'grpc.testnet.concordium.com', port: portNumber(env.DALEEL_GRPC_PORT ?? 20000, 'Concordium gRPC port') },
       } : {}),
     });
-    const service = new DaleelOperations({
+    service = new DaleelOperations({
       mode: profile, tenantId, chain, store, gateStore, requireDistinctSuccessorReleaser,
       requireVerifiedSuccessorCanary: verifiedCanary === '1',
       allowedSupplierOrigins: fixture ? [fixture.origin] : permittedOrigins,
@@ -198,7 +202,11 @@ export async function startDaleelOperations({ profile, directory, port, supplier
       intake.push({ token: fixtureIntakeToken, routeId: fixture.offer.policy.routeId });
     }
     server = await listenOperationsHttp({ service, ...operatorAuth, port, intake });
-    if (!fixture) stopMonitor = startMonitor(service, monitorMs);
+    if (fixture) {
+      fixtureHolds = service.resumeHeldQueues().catch(() => {
+        console.error('Operations could not resume marking held fixture work.');
+      });
+    } else stopMonitor = startMonitor(service, monitorMs);
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('The Operations listener did not bind to a TCP port');
     return { origin: `http://127.0.0.1:${address.port}`, operatorToken: operatorAuth.operatorToken, service, fixture, close };

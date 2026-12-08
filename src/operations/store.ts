@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
+import { DatabaseSync, type SQLOutputValue, type StatementSync } from 'node:sqlite';
 import { supplierOrigin } from '../policy.js';
 import type { ReviewedApproval, RoutePolicy } from '../policy.js';
 import { MAX_JOB_BYTES } from '../protocol.js';
@@ -8,6 +8,7 @@ import { createHandoverEvidenceSigner } from './evidence.js';
 import type { HandoverEvidenceJob, HandoverEvidenceSigner, SignedHandoverEvidence } from './evidence.js';
 import { describeIntakeContract, matchesIntakeContract } from './intake-contract.js';
 import { allJobCountsSql, fleetJobCountsSql, initializeJobCounts, routeJobCountsSql } from './job-counts.js';
+import { queueHoldResult, sameQueueHoldGuard, type QueueHoldGuard, type QueueHoldResult } from './queue-hold.js';
 import { jobStatuses } from './types.js';
 import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSuccessorEndpoint } from './types.js';
 
@@ -136,7 +137,7 @@ const schema = `
     id TEXT PRIMARY KEY, name TEXT NOT NULL, policy TEXT NOT NULL, supplier_token BLOB NOT NULL,
     review TEXT, paused INTEGER NOT NULL CHECK (paused IN (0, 1)), version INTEGER NOT NULL,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ${lifecycleColumn}, intake_contract TEXT,
-    named_approval TEXT, pending_endpoint TEXT, pending_endpoint_token BLOB
+    named_approval TEXT, pending_endpoint TEXT, pending_endpoint_token BLOB, observation_failure TEXT
   ) STRICT;
   CREATE TABLE IF NOT EXISTS ops_jobs (
     id TEXT PRIMARY KEY, route_id TEXT NOT NULL REFERENCES ops_routes(id), request_id TEXT NOT NULL,
@@ -167,6 +168,13 @@ const schema = `
 `;
 
 type Row = Record<string, SQLOutputValue>;
+function readHoldGuard(row: Row): QueueHoldGuard {
+  return {
+    version: Number(row.version), paused: row.paused === 1,
+    review: typeof row.review === 'string' ? row.review : null,
+    observationFailure: typeof row.observation_failure === 'string' ? row.observation_failure : null,
+  };
+}
 type AuditDetails = Pick<OpsAuditEvent, 'note' | 'evidenceId' | 'approval' | 'observation' | 'intakeContractDigest' | 'supplierEndpoint'>;
 
 interface CanarySelection {
@@ -237,6 +245,8 @@ export class OperationsStore {
   private readonly database: DatabaseSync;
   private readonly crypto: StoreCrypto;
   private readonly evidenceSigner: HandoverEvidenceSigner;
+  private readonly insertAudit: StatementSync;
+  private readonly updateAuditDetails: StatementSync;
 
   constructor(path: string, key: Uint8Array, private readonly now: () => number = Date.now) {
     if (key.length !== 32) throw new OperationsStoreError('INVALID_STORE_KEY');
@@ -265,6 +275,7 @@ export class OperationsStore {
           if (!routeFields.has('named_approval')) this.database.exec('ALTER TABLE ops_routes ADD COLUMN named_approval TEXT');
           if (!routeFields.has('pending_endpoint')) this.database.exec('ALTER TABLE ops_routes ADD COLUMN pending_endpoint TEXT');
           if (!routeFields.has('pending_endpoint_token')) this.database.exec('ALTER TABLE ops_routes ADD COLUMN pending_endpoint_token BLOB');
+          if (!routeFields.has('observation_failure')) this.database.exec('ALTER TABLE ops_routes ADD COLUMN observation_failure TEXT');
           this.database.exec(`
             CREATE TRIGGER IF NOT EXISTS ops_routes_immutable_intake_contract
             BEFORE UPDATE OF intake_contract ON ops_routes WHEN OLD.intake_contract IS NOT NEW.intake_contract
@@ -279,6 +290,10 @@ export class OperationsStore {
       });
       this.crypto = state.crypto;
       this.evidenceSigner = createHandoverEvidenceSigner(key, state.salt);
+      this.insertAudit = this.database.prepare(`
+        INSERT INTO ops_audit (at, kind, actor, route_id, job_id, details) VALUES (?, ?, ?, ?, ?, x'')
+      `);
+      this.updateAuditDetails = this.database.prepare('UPDATE ops_audit SET details = ? WHERE id = ?');
     } catch (error) {
       this.database.close();
       throw error;
@@ -298,11 +313,9 @@ export class OperationsStore {
   }
 
   private audit(type: string, actor: string, routeId: string, jobId?: string, details: AuditDetails = {}): void {
-    const row = this.database.prepare(`
-      INSERT INTO ops_audit (at, kind, actor, route_id, job_id, details) VALUES (?, ?, ?, ?, ?, x'')
-    `).run(this.now(), type, actor, routeId, jobId ?? null);
+    const row = this.insertAudit.run(this.now(), type, actor, routeId, jobId ?? null);
     const sealed = this.crypto.seal(JSON.stringify(details), aad('audit', routeId, String(row.lastInsertRowid)));
-    this.database.prepare('UPDATE ops_audit SET details = ? WHERE id = ?').run(sealed, row.lastInsertRowid);
+    this.updateAuditDetails.run(sealed, row.lastInsertRowid);
   }
 
   createRoute({ name, policy, supplierToken, intakeContract }: ConnectRoute, actor: string): OpsRoute {
@@ -394,17 +407,18 @@ export class OperationsStore {
     });
   }
 
-  saveReview(routeId: string, review: OpsReview, expectedVersion: number, actor = 'system'): boolean {
+  saveReview(routeId: string, review: OpsReview, expectedVersion: number, actor = 'system', expectedPrevious?: OpsReview): boolean {
     return this.transaction(() => {
       const route = this.getRoute(routeId);
       if (!route || route.lifecycle === 'retired' || route.version !== expectedVersion ||
           review.intakeContractDigest !== route.intakeContractDigest) return false;
       const previous = route.review;
+      if (expectedPrevious && JSON.stringify(previous) !== JSON.stringify(expectedPrevious)) return false;
       if (previous && (BigInt(review.checkpoint.height) < BigInt(previous.checkpoint.height) ||
           (review.checkpoint.height === previous.checkpoint.height &&
             (review.checkpoint.hash !== previous.checkpoint.hash || review.checkpoint.timeMs !== previous.checkpoint.timeMs ||
               review.observedAt < previous.observedAt)))) return false;
-      this.database.prepare('UPDATE ops_routes SET review = ?, updated_at = ? WHERE id = ?')
+      this.database.prepare('UPDATE ops_routes SET review = ?, observation_failure = NULL, updated_at = ? WHERE id = ?')
         .run(JSON.stringify(review), this.now(), routeId);
       if (changedAuthority(review, previous)) {
         const { owner, keyHex, custodyEpoch, bindingRevision, checkpoint } = review;
@@ -414,6 +428,14 @@ export class OperationsStore {
       }
       return true;
     });
+  }
+
+  saveFirstObservationFailure(routeId: string, expectedVersion: number, reason: string): boolean {
+    const changed = this.database.prepare(`
+      UPDATE ops_routes SET observation_failure = ?, updated_at = ?
+      WHERE id = ? AND version = ? AND review IS NULL AND lifecycle != 'retired'
+    `).run(reason, this.now(), routeId, expectedVersion);
+    return Number(changed.changes) === 1;
   }
 
   getNamedHandoverApprover(routeId: string, version: number): string | undefined {
@@ -492,7 +514,15 @@ export class OperationsStore {
     });
   }
 
-  enqueue({ routeId, requestId, subject, payload }: EnqueueJob, actor: string): { job: OpsJob; duplicate: boolean } {
+  enqueue(input: EnqueueJob, actor: string): { job: OpsJob; duplicate: boolean } {
+    return this.insertJob(input, actor, false);
+  }
+
+  enqueueWithRouteHold(input: EnqueueJob, actor: string): { job: OpsJob; duplicate: boolean } {
+    return this.insertJob(input, actor, true);
+  }
+
+  private insertJob({ routeId, requestId, subject, payload }: EnqueueJob, actor: string, respectRouteHold: boolean): { job: OpsJob; duplicate: boolean } {
     let raw: string | undefined;
     try {
       raw = JSON.stringify(payload);
@@ -512,7 +542,9 @@ export class OperationsStore {
         if (stored.length !== fingerprint.length || !timingSafeEqual(stored, fingerprint)) throw new OperationsStoreError('REQUEST_CONFLICT');
         return { job: this.normalizeJob(previous), duplicate: true };
       }
-      const route = this.database.prepare('SELECT lifecycle, intake_contract FROM ops_routes WHERE id = ?').get(routeId);
+      const route = this.database.prepare(`
+        SELECT lifecycle, intake_contract, version, paused, review, observation_failure FROM ops_routes WHERE id = ?
+      `).get(routeId);
       if (!route) throw new OperationsStoreError('ROUTE_NOT_FOUND');
       if (route.lifecycle !== 'active') {
         throw new OperationsStoreError(route.lifecycle === 'draining' ? 'ROUTE_DRAINING' : 'ROUTE_RETIRED');
@@ -523,13 +555,17 @@ export class OperationsStore {
       }
       const id = randomUUID();
       const timestamp = this.now();
+      const result = respectRouteHold ? queueHoldResult(readHoldGuard(route)) : undefined;
+      const status = result?.status ?? 'queued';
       this.database.prepare(`
-        INSERT INTO ops_jobs (id, route_id, request_id, subject, payload, fingerprint, status, attempts, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?)
+        INSERT INTO ops_jobs (id, route_id, request_id, subject, payload, fingerprint, status, attempts, evidence, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
       `).run(id, routeId, requestId, this.crypto.seal(subject, aad('subject', routeId, id)),
-        this.crypto.seal(raw, aad('body', routeId, id)), fingerprint, timestamp, timestamp);
+        this.crypto.seal(raw, aad('body', routeId, id)), fingerprint, status, result ? JSON.stringify(result) : null, timestamp, timestamp);
       this.audit('job_queued', actor, routeId, id);
-      return { job: { id, routeId, requestId, subject, status: 'queued', createdAt: timestamp, updatedAt: timestamp, attempts: 0 }, duplicate: false };
+      if (result) this.audit('job_held', actor, routeId, id, { evidenceId: result.evidenceId });
+      return { job: { id, routeId, requestId, subject, status, createdAt: timestamp, updatedAt: timestamp, attempts: 0,
+        ...(result && { result }) }, duplicate: false };
     });
   }
 
@@ -637,11 +673,34 @@ export class OperationsStore {
         UPDATE ops_jobs SET status = 'held', evidence = ?, updated_at = ?
         WHERE route_id = ? AND status = 'queued' RETURNING id
       `).all(JSON.stringify(result), this.now(), routeId);
-      for (const row of held) {
-        this.audit('job_held', actor, routeId, String(row.id), { evidenceId: result.evidenceId });
-      }
-      return held.length;
+      return this.auditHeldJobs(held, routeId, result, actor);
     });
+  }
+
+  getQueueHoldGuard(routeId: string): QueueHoldGuard | undefined {
+    const route = this.database.prepare(`
+      SELECT version, paused, review, observation_failure FROM ops_routes WHERE id = ? AND lifecycle != 'retired'
+    `).get(routeId);
+    return route && readHoldGuard(route);
+  }
+
+  holdQueuedChunk(routeId: string, guard: QueueHoldGuard, result: QueueHoldResult, actor: string, limit: number): number | undefined {
+    return this.transaction(() => {
+      const current = this.getQueueHoldGuard(routeId);
+      if (!current || !sameQueueHoldGuard(current, guard)) return;
+      const held = this.database.prepare(`
+        UPDATE ops_jobs SET status = 'held', evidence = ?, updated_at = ?
+        WHERE id IN (
+          SELECT id FROM ops_jobs WHERE route_id = ? AND status = 'queued' ORDER BY created_at, id LIMIT ?
+        ) RETURNING id
+      `).all(JSON.stringify(result), this.now(), routeId, boundedLimit(limit));
+      return this.auditHeldJobs(held, routeId, result, actor);
+    });
+  }
+
+  private auditHeldJobs(jobs: Row[], routeId: string, result: Pick<DispatchResult, 'evidenceId'>, actor: string): number {
+    for (const row of jobs) this.audit('job_held', actor, routeId, String(row.id), { evidenceId: result.evidenceId });
+    return jobs.length;
   }
 
   getCanarySelection(routeId: string): CanarySelection | undefined {
