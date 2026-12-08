@@ -151,3 +151,5 @@ node scripts/operations-testnet.mjs --write-testnet --session my-new-live-run --
 ```
 
 The December 8, 2026 run verified the workflow on Testnet agent **2006**. Its public record includes both supplier receipts, the reviewed successor and the held job that the operator deferred. [Operations verification record](operations-testnet-evidence.json) · [Transfer on CCDExplorer](https://ccdexplorer.io/testnet/transaction/85089015df99f57c7a1629592f0fb11b6af000fb7cac378e6e31d35c3b81f9c1)
+
+Use `--lost-reply` with a new Testnet session to add a deliberately interrupted HTTPS response after the original supplier commits a signed receipt. On agent **2044**, the buyer verified the archived receipt after successor reattachment and preserved the original delivery checkpoint. The supplier recorded one execution for the reconciled job. The reviewed successor then received one selected job and the remaining job stayed held. Run `npm run operations:verify -- docs/operations-historical-receipt-evidence.json` to check the public Testnet transitions and authority at each recorded receipt. [Historical receipt rehearsal](operations-historical-receipt-evidence.json)

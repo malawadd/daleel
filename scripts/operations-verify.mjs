@@ -30,4 +30,14 @@ for (const entry of evidence.delivered) {
   assert.equal(entry.result.receiptId, supplier.receiptId);
 }
 
+if (evidence.historicalReconciliation) {
+  const recovered = evidence.delivered.find(({ requestId }) => requestId === 'original-lost-reply');
+  const execution = evidence.supplierExecutions.filter(({ requestId }) => requestId === recovered?.requestId);
+  assert.equal(recovered?.result.receiptSource, 'supplier_signature');
+  assert.equal(execution.length, 1);
+  assert.equal(execution[0].owner, initial.owner);
+  assert(BigInt(recovered.result.checkpoint.height) < BigInt(point.transfer.height));
+  assert.deepEqual(evidence.historicalReconciliation, { statusBeforeImport: 'uncertain', verifiedAfterSuccessorBinding: true, sentAgain: false });
+}
+
 console.log(`Agent ${evidence.tokenId}: confirmed transfer, cleared binding, successor key and the finalized authority at each recorded receipt.`);

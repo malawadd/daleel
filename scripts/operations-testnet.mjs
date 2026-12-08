@@ -13,15 +13,18 @@ import {
   ConcordiumTestnetReader, createRegistrySupplierAuthority, createSupplierHandler,
   SqliteGateStore, SqliteSupplierStore, TESTNET_CHAIN_ID,
 } from '@malawadd/daleel';
+import { JOB_PATH } from '../dist/protocol.js';
 import { startDaleelOperations } from './operations.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const script = fileURLToPath(import.meta.url);
 const execute = promisify(execFile);
 const readJson = async (path) => JSON.parse(await readFile(path, 'utf8'));
-const { values } = parseArgs({ options: { 'write-testnet': { type: 'boolean' }, session: { type: 'string' }, evidence: { type: 'string' } } });
+const { values } = parseArgs({ options: {
+  'write-testnet': { type: 'boolean' }, session: { type: 'string' }, evidence: { type: 'string' }, 'lost-reply': { type: 'boolean' },
+} });
 assert(values['write-testnet'] && /^[a-z0-9][a-z0-9-]{0,39}$/.test(values.session ?? ''),
-  'Usage: node scripts/operations-testnet.mjs --write-testnet --session NEW-NAME [--evidence FILE]');
+  'Usage: node scripts/operations-testnet.mjs --write-testnet --session NEW-NAME [--evidence FILE] [--lost-reply]');
 
 const privateRoot = resolve(process.env.DALEEL_PRIVATE_DIR ?? join(project, '..', '.cutover-private'));
 const chainJournal = join(privateRoot, 'daleel', values.session);
@@ -43,6 +46,7 @@ async function generateLocalCertificate(directory) {
 
 async function runWithTrustedCertificate(directory) {
   const args = [script, '--write-testnet', '--session', values.session, ...(values.evidence ? ['--evidence', resolve(values.evidence)] : [])];
+  if (values['lost-reply']) args.push('--lost-reply');
   const child = spawn(process.execPath, args, {
     cwd: project, stdio: 'inherit',
     env: { ...process.env, NODE_EXTRA_CA_CERTS: join(directory, 'root.pem'), DALEEL_OPERATIONS_REHEARSAL_TEMP: directory },
@@ -68,7 +72,13 @@ async function startSupplier(directory, initial, tenantId, supplierToken) {
   const executed = [];
   const [key, cert] = await Promise.all(['supplier.key', 'supplier.pem'].map((filename) => readFile(join(directory, filename))));
   let handle;
+  let dropReply = false;
   const server = createServer({ key, cert, requestTimeout: 20_000, headersTimeout: 5_000 }, (request, response) => {
+    if (dropReply && request.url === JOB_PATH) {
+      dropReply = false;
+      const send = response.end;
+      response.end = (...args) => response.statusCode === 200 ? response.destroy() : send.apply(response, args);
+    }
     if (handle) handle(request, response);
     else response.writeHead(503).end();
   });
@@ -102,7 +112,14 @@ async function startSupplier(directory, initial, tenantId, supplierToken) {
           requestId: context.requestId, owner: context.owner, custodyEpoch: context.custodyEpoch });
       },
     });
-    return { policy, receipts: () => executed.map((entry) => ({ ...entry, ...receiptStore.status(entry) })), close };
+    return {
+      policy, receipts: () => executed.map((entry) => ({ ...entry, ...receiptStore.status(entry) })),
+      loseNextReply() { dropReply = true; },
+      exportReceipt(requestId) {
+        return receiptStore.exportReceipt({ tenantId, action: policy.action, routeId: policy.routeId, requestId });
+      },
+      close,
+    };
   } catch (error) {
     await close();
     throw error;
@@ -162,6 +179,19 @@ async function rehearse(directory) {
     assert.equal(job(before, 'initial-ticket').result.receiptId, supplier.receipts()[0].receiptId);
     console.log('Delivered the original ticket to the first Testnet operator over HTTPS.');
 
+    let missingReply;
+    let reconciled;
+    if (values['lost-reply']) {
+      await intake('original-lost-reply', 'Original ticket with missing reply');
+      supplier.loseNextReply();
+      missingReply = job(await release(job(await snapshot(), 'original-lost-reply')), 'original-lost-reply');
+      assert.equal(missingReply.status, 'uncertain');
+      assert.equal(supplier.receipts().length, 2);
+      assert.equal(typeof supplier.exportReceipt(missingReply.requestId), 'string');
+      console.log('The original supplier archived a signed receipt before its HTTPS reply was lost.');
+    }
+    const originalExecutions = supplier.receipts().length;
+
     await intake('held-priority', 'Priority synthetic ticket');
     await intake('held-deferred', 'Deferred synthetic ticket');
     const transfer = await operate('transfer');
@@ -171,7 +201,7 @@ async function rehearse(directory) {
     assert.equal(detached.keyHex, null);
     assert.equal(job(hold, 'held-priority').status, 'held');
     assert.equal(job(hold, 'held-deferred').status, 'held');
-    assert.equal(supplier.receipts().length, 1);
+    assert.equal(supplier.receipts().length, originalExecutions);
     console.log('The finalized transfer held both tickets without an additional supplier execution.');
 
     await running.close();
@@ -184,6 +214,16 @@ async function rehearse(directory) {
     const review = await act({ type: 'observe', routeId });
     const attached = review.routes[0].review;
     assert.equal(attached.keyHex, initial.operators.successor.keyHex);
+    if (missingReply) {
+      const verified = await act({ type: 'reconcile', jobId: missingReply.id, signedReceipt: supplier.exportReceipt(missingReply.requestId) });
+      reconciled = job(verified, missingReply.requestId);
+      assert.equal(reconciled.status, 'delivered');
+      assert.equal(reconciled.result.receiptSource, 'supplier_signature');
+      assert.equal(reconciled.result.evidenceId, missingReply.result.evidenceId);
+      assert.deepEqual(reconciled.result.checkpoint, missingReply.result.checkpoint);
+      assert.equal(supplier.receipts().length, originalExecutions);
+      console.log('The old signed receipt verified after successor binding, without an additional supplier execution.');
+    }
     const stale = await request('action', env.DALEEL_OPERATIONS_TOKEN, {
       type: 'approve', routeId, reviewId: detached.id, note: 'Review from before successor attachment',
     });
@@ -191,7 +231,7 @@ async function rehearse(directory) {
     const approved = await act({ type: 'approve', routeId, reviewId: attached.id, note: 'Confirmed the successor account and attached runtime key on Testnet' });
     assert.equal(job(approved, 'held-priority').status, 'held');
     assert.equal(job(approved, 'held-deferred').status, 'held');
-    assert.equal(supplier.receipts().length, 1);
+    assert.equal(supplier.receipts().length, originalExecutions);
     console.log('Restart preserved the queue and original receipt. The operator approved the reviewed successor without sending work.');
 
     const selected = await release(job(approved, 'held-priority'));
@@ -199,11 +239,11 @@ async function rehearse(directory) {
     assert.equal(priority.status, 'delivered');
     assert.equal(job(selected, 'held-deferred').status, 'held');
     const completed = supplier.receipts();
-    assert.equal(completed.length, 2);
-    assert.equal(completed[1].owner, initial.operators.successor.owner);
-    assert.equal(completed[1].receiptId, priority.result.receiptId);
+    assert.equal(completed.length, originalExecutions + 1);
+    assert.equal(completed.at(-1).owner, initial.operators.successor.owner);
+    assert.equal(completed.at(-1).receiptId, priority.result.receiptId);
     await release(priority);
-    assert.equal(supplier.receipts().length, 2);
+    assert.equal(supplier.receipts().length, originalExecutions + 1);
     const approval = selected.routes[0].policy.reviewedApproval;
     const evidence = {
       verifiedAt: new Date().toISOString(), network: 'testnet', chainId: initial.chainId, tokenId: initial.tokenId,
@@ -212,11 +252,17 @@ async function rehearse(directory) {
       observedTransfer: { checkpoint: detached.checkpoint, owner: detached.owner, keyHex: detached.keyHex },
       successorApproval: { checkpoint: approval.checkpoint, owner: approval.owner, keyHex: approval.keyHex,
         custodyEpoch: approval.custodyEpoch, bindingRevision: approval.bindingRevision },
-      delivered: [{ requestId: 'initial-ticket', result: job(before, 'initial-ticket').result }, { requestId: 'held-priority', result: priority.result }],
+      delivered: [
+        { requestId: 'initial-ticket', result: job(before, 'initial-ticket').result },
+        ...(reconciled ? [{ requestId: reconciled.requestId, result: reconciled.result }] : []),
+        { requestId: 'held-priority', result: priority.result },
+      ],
+      ...(reconciled && { historicalReconciliation: { statusBeforeImport: 'uncertain', verifiedAfterSuccessorBinding: true, sentAgain: false } }),
       deferredStatus: job(selected, 'held-deferred').status,
       supplierExecutions: completed.map(({ requestId, owner, receiptId }) => ({ requestId, owner, receiptId })),
       verifiedChecks: ['original delivery', 'two-job hold', 'customer service restart', 'stale review rejected',
-        'manual approval without dispatch', 'selected release', 'repeat release deduplicated'],
+        'manual approval without dispatch', 'selected release', 'repeat release deduplicated',
+        ...(reconciled ? ['original signed receipt verified after transfer without replay'] : [])],
     };
     if (values.evidence) await writeFile(resolve(values.evidence), `${JSON.stringify(evidence, null, 2)}\n`, { flag: 'wx' });
     console.log(`Operations verified on Testnet agent ${initial.tokenId}: the selected ticket reached the successor, the other stayed held, and the repeat release did not deliver again.`);

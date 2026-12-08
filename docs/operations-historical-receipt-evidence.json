@@ -1,0 +1,134 @@
+{
+  "verifiedAt": "2026-12-08T19:59:36.911Z",
+  "network": "testnet",
+  "chainId": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+  "tokenId": "2044",
+  "transactions": {
+    "register": {
+      "transactionHash": "d54fd7056315f8e3966cf49be1908fbe1b8bde1faa4f79ee64196ac0e6bfafdf",
+      "blockHash": "b334ece8a8133f1fd3548c6917440a1323ca0d0ba4120e7326d9681f33da727b"
+    },
+    "transfer": {
+      "transactionHash": "eb194be00c942a2f947dfff5b30fea769dee8ddad78c38d12f1fd8de38c5adce",
+      "blockHash": "0e5a7277e1cf6c86c9bf7061e5d574eeecf1db22421f10e891cce9423c99a380"
+    },
+    "rebind": {
+      "transactionHash": "4fcac00c9cd07c4b76d7a8129e1d6b9103130638116e78da58cca7bb0efa67c3",
+      "blockHash": "14109a94ff618be14a77cb3b0e3d600eec782e6b55a5ce7a757d68f735d3b31a"
+    }
+  },
+  "chainCheckpoints": {
+    "initial": {
+      "height": "51850386",
+      "hash": "b334ece8a8133f1fd3548c6917440a1323ca0d0ba4120e7326d9681f33da727b",
+      "timeMs": 1796759945033
+    },
+    "transfer": {
+      "height": "51850394",
+      "hash": "0e5a7277e1cf6c86c9bf7061e5d574eeecf1db22421f10e891cce9423c99a380",
+      "timeMs": 1796759961033
+    },
+    "successor": {
+      "height": "51850399",
+      "hash": "14109a94ff618be14a77cb3b0e3d600eec782e6b55a5ce7a757d68f735d3b31a",
+      "timeMs": 1796759971033
+    }
+  },
+  "observedTransfer": {
+    "checkpoint": {
+      "height": "51850394",
+      "hash": "0e5a7277e1cf6c86c9bf7061e5d574eeecf1db22421f10e891cce9423c99a380",
+      "timeMs": 1796759961033
+    },
+    "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+    "keyHex": null
+  },
+  "successorApproval": {
+    "checkpoint": {
+      "height": "51850400",
+      "hash": "6be89152831d14cf4c918d0dfec411b12fb75f58b6f2454ddc2a71c7c4c60c40",
+      "timeMs": 1796759973033
+    },
+    "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+    "keyHex": "67a580f3e114af481360bcfcb42bff63b990fe60bfbc4a879b1823899cc7dca9",
+    "custodyEpoch": "0e5a7277e1cf6c86c9bf7061e5d574eeecf1db22421f10e891cce9423c99a380:eb194be00c942a2f947dfff5b30fea769dee8ddad78c38d12f1fd8de38c5adce:0:0",
+    "bindingRevision": "14109a94ff618be14a77cb3b0e3d600eec782e6b55a5ce7a757d68f735d3b31a:4fcac00c9cd07c4b76d7a8129e1d6b9103130638116e78da58cca7bb0efa67c3:3:0"
+  },
+  "delivered": [
+    {
+      "requestId": "initial-ticket",
+      "result": {
+        "evidenceId": "55230dd6-0fda-4082-a282-2c721760aea0",
+        "checkpoint": {
+          "height": "51850388",
+          "hash": "fe0b56bee5e7e6efc327f500ec1bc6426fd4a4c488b27f4abb629495d92ca4a8",
+          "timeMs": 1796759949033
+        },
+        "status": "delivered",
+        "receiptId": "ab03b672-da11-4cf9-8552-109bf2aba4da",
+        "receiptSource": "supplier_signature"
+      }
+    },
+    {
+      "requestId": "original-lost-reply",
+      "result": {
+        "evidenceId": "435283a8-4b0a-43f0-8476-e28e2722775d",
+        "checkpoint": {
+          "height": "51850389",
+          "hash": "5d16349845e93546407193bcc6ff572730b163256f3374f1281e6eb3397c3c19",
+          "timeMs": 1796759951033
+        },
+        "status": "delivered",
+        "receiptId": "92066194-1c7d-482c-ba69-ea39d90df7cd",
+        "receiptSource": "supplier_signature"
+      }
+    },
+    {
+      "requestId": "held-priority",
+      "result": {
+        "evidenceId": "22e11323-e9ac-4cc3-a97b-1e3de767b983",
+        "checkpoint": {
+          "height": "51850401",
+          "hash": "20290925dbf891abac66528642b93b26bb2dc129e80574674b74d03167fb0772",
+          "timeMs": 1796759975033
+        },
+        "status": "delivered",
+        "receiptId": "7c1b471f-ef22-4c7a-9a73-f874389c3ad4",
+        "receiptSource": "supplier_signature"
+      }
+    }
+  ],
+  "historicalReconciliation": {
+    "statusBeforeImport": "uncertain",
+    "verifiedAfterSuccessorBinding": true,
+    "sentAgain": false
+  },
+  "deferredStatus": "held",
+  "supplierExecutions": [
+    {
+      "requestId": "initial-ticket",
+      "owner": "32tf3ReY5zjdtcXXeaqGGwJfzscGpw2oycgoAMkTTS9oeeoY4x",
+      "receiptId": "ab03b672-da11-4cf9-8552-109bf2aba4da"
+    },
+    {
+      "requestId": "original-lost-reply",
+      "owner": "32tf3ReY5zjdtcXXeaqGGwJfzscGpw2oycgoAMkTTS9oeeoY4x",
+      "receiptId": "92066194-1c7d-482c-ba69-ea39d90df7cd"
+    },
+    {
+      "requestId": "held-priority",
+      "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+      "receiptId": "7c1b471f-ef22-4c7a-9a73-f874389c3ad4"
+    }
+  ],
+  "verifiedChecks": [
+    "original delivery",
+    "two-job hold",
+    "customer service restart",
+    "stale review rejected",
+    "manual approval without dispatch",
+    "selected release",
+    "repeat release deduplicated",
+    "original signed receipt verified after transfer without replay"
+  ]
+}
