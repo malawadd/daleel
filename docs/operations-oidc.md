@@ -34,7 +34,7 @@ The verifier requires an RS256 signature from a configured public key, one match
 
 ## Forward the signed assertion
 
-With OAuth2 Proxy as the direct upstream proxy, enable `--pass-authorization-header=true` so it sends the session’s OIDC ID token in `Authorization: Bearer …`. Use `--pass-basic-auth=false` and `--pass-user-headers=false`, and keep header stripping enabled so untrusted request values do not reach the console as proxy assertions. Keep `--skip-jwt-bearer-tokens=false`, avoid authentication exemptions on console routes, and explicitly set `--insecure-oidc-skip-nonce=false`. NGINX or the proxy should validate the public host and forward the canonical Host and the browser’s original Origin header. Leave the adapter’s forwarded address and origin reconstruction settings unset. [OAuth2 Proxy header and authentication settings](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview/) · [SvelteKit adapter-node](https://svelte.dev/docs/kit/adapter-node)
+With OAuth2 Proxy as the direct upstream proxy, enable `--pass-authorization-header=true` so it sends the session’s OIDC ID token in `Authorization: Bearer …`. Use `--pass-basic-auth=false` and `--pass-user-headers=false`, and keep header stripping enabled so untrusted request values do not reach the console as proxy assertions. Set `--skip-jwt-bearer-tokens=false`, protect the console routes, and explicitly set `--insecure-oidc-skip-nonce=false`. Enable PKCE with `--code-challenge-method=S256` when the provider supports it. Validate the public host at the proxy and use `--pass-host-header=true` to retain the canonical Host. Preserve the browser’s original Origin header and leave the adapter’s forwarded address and origin reconstruction settings unset. [OAuth2 Proxy header and authentication settings](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview/) · [SvelteKit adapter-node](https://svelte.dev/docs/kit/adapter-node)
 
 With NGINX `auth_request`, set `--set-authorization-header=true` on OAuth2 Proxy. In the protected NGINX location, run the auth subrequest, capture its response’s `$upstream_http_authorization` with `auth_request_set`, and set the upstream `Authorization` header to that captured response. Strip any incoming Authorization header from the auth subrequest itself when using proxy cookie sessions. An authenticated example using `X-Auth-Request` headers is in the OAuth2 Proxy guide. Daleel only uses the verified ID token and leaves the forwarded user-name headers unused. Keep OAuth start and callback locations separate from the protected app location. [OAuth2 Proxy NGINX guide](https://oauth2-proxy.github.io/oauth2-proxy/configuration/integrations/nginx/) · [NGINX auth subrequests](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html)
 
@@ -50,3 +50,12 @@ node --test test/operations-proxy-smoke.mjs
 ```
 
 The local tests use generated keys and separate mapped operators. The production-adapter smoke test sends asserted requests over a real loopback connection and checks that review and dispatch permissions remain distinct in the backend and its audit trail. In the buyer’s staging proxy, check that signed-in users resolve to distinct named backend operators, their audit entries carry those names, and browser mutations require the configured origin. Confirm the private ports cannot be reached from the proxy’s public interface.
+
+An extended rehearsal uses a locally generated identity provider and a real OAuth2 Proxy 7.15.6 executable. It exercises TLS discovery, an authorization code with PKCE and nonce, secure session cookies, the signed assertion forwarded to SvelteKit, and two-person release enforced by Operations. It requires no external identity account and leaves the system trust store untouched. From the repository root, build both projects as above and point `DALEEL_OIDC_PROXY_BINARY` to your verified OAuth2 Proxy executable. If OpenSSL is outside your PATH, point `DALEEL_TEST_OPENSSL` to it.
+
+```powershell
+npm run build
+node --test test/operations-oidc-proxy-real.mjs
+```
+
+Use the buyer's identity provider and staging proxy configuration for final deployment acceptance. [OAuth2 Proxy 7.15.6 release](https://github.com/oauth2-proxy/oauth2-proxy/releases/tag/v7.15.6) · [Two-person configuration](operations-two-person.md)
