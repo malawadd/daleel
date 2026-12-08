@@ -6,9 +6,9 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { DaleelOperations, OperationsStore, SqliteGateStore, listenOperationsHttp } from '@malawadd/daleel';
 
-const { values } = parseArgs({ options: { quick: { type: 'boolean' }, help: { type: 'boolean' } } });
+const { values } = parseArgs({ options: { quick: { type: 'boolean' }, burst: { type: 'boolean' }, help: { type: 'boolean' } } });
 if (values.help) {
-  console.log('Usage: node scripts/operations-fleet-benchmark.mjs [--quick]');
+  console.log('Usage: node scripts/operations-fleet-benchmark.mjs [--quick] [--burst]');
   process.exit(0);
 }
 const scale = values.quick ? 100 : 1;
@@ -183,6 +183,33 @@ try {
 
   const queueWaves = await wave(false, wavesPerScenario);
   const overviewWaves = await wave(true, wavesPerScenario);
+  let intakeBurst;
+  if (values.burst) {
+    const serial = [];
+    for (let i = -8; i < 100; i++) {
+      const result = await request('intake', intake[0].token, newJob(sequence++), 201);
+      if (i >= 0) serial.push(result);
+    }
+    const concurrentIntake = [];
+    const fleetDuringIntake = [];
+    const bursts = [];
+    const writesPerBurst = 16;
+    for (let i = -8; i < 60; i++) {
+      const began = performance.now();
+      const writes = Array.from({ length: writesPerBurst }, (_, index) =>
+        request('intake', intake[index % intake.length].token, newJob(sequence++), 201));
+      const [accepted, fleet] = await Promise.all([Promise.all(writes), soloCases.fleet()]);
+      if (i < 0) continue;
+      concurrentIntake.push(...accepted);
+      fleetDuringIntake.push(fleet);
+      bursts.push({ ms: performance.now() - began, bytes: accepted.reduce((sum, write) => sum + write.bytes, fleet.bytes) });
+    }
+    const finalFleet = (await soloCases.fleet()).parsed;
+    assert.equal(finalFleet.routes.flatMap(({ counts }) => Object.values(counts)).reduce((a, b) => a + b, 0), sequence);
+    intakeBurst = {
+      writesPerBurst, ...summarize({ serial, concurrentIntake, fleetDuringIntake, bursts }),
+    };
+  }
 
   console.log(JSON.stringify({
     environment: { node: process.version, sqlite: process.versions.sqlite, os: platform(),
@@ -192,7 +219,7 @@ try {
       walBytes: (await stat(path + '-wal')).size },
     workload: { soloSamples, soloWarmups: 8, wavesPerScenario, warmupWavesPerScenario: 4,
       viewsPerWave: routeIds.length, writesPerWave: intake.length },
-    solo: summarize(solo), queueWaves, overviewWaves,
+    solo: summarize(solo), queueWaves, overviewWaves, ...(intakeBurst && { intakeBurst }),
   }, null, 2));
 } finally {
   key.fill(0);

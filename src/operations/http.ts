@@ -256,7 +256,7 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
         if (!isRecord(body) || !hasExactKeys(body, ['requestId', 'subject', 'payload']) ||
             typeof body.requestId !== 'string' || typeof body.subject !== 'string') return invalidAction();
         validatePayload(body.payload);
-        const result = service.enqueue({ routeId: binding.routeId, requestId: body.requestId, subject: body.subject, payload: body.payload }, `integration:${binding.routeId}`);
+        const result = await service.enqueueIntake({ routeId: binding.routeId, requestId: body.requestId, subject: body.subject, payload: body.payload }, `integration:${binding.routeId}`);
         return sendJson(response, result.duplicate ? 200 : 201, { id: result.job.id, status: result.job.status, duplicate: result.duplicate });
       }
       if (path === `${base}/intake/status`) {

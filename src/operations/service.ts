@@ -15,7 +15,7 @@ import { describeIntakeContract, MAX_OPERATIONS_INTAKE_REQUEST_BYTES } from './i
 import type { OpsIntakeContractInfo } from './intake-contract.js';
 import { SupplierRuntimeProbeError, verifySupplierRuntime } from './probe.js';
 import { queueHoldResult, sameQueueHoldGuard, type QueueHoldGuard, type QueueHoldResult } from './queue-hold.js';
-import type { OperationsStore } from './store.js';
+import type { EnqueueResult, OperationsStore } from './store.js';
 import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot, OpsSuccessorCanary, OpsSuccessorEndpoint } from './types.js';
 
 export class OperationsError extends Error {
@@ -40,6 +40,8 @@ const reviewWindowMs = 10 * 60 * 1000;
 const approvalLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 const endpointLifetimeMs = 30 * 60 * 1000;
 const holdBatchSize = 64;
+const intakeBatchSize = 16;
+const maxPendingIntake = 128;
 const namedApprovalRequired = 'NAMED_HANDOVER_APPROVAL_REQUIRED';
 const inspectionTransport: SupplierTransport = {
   async requestProof() { throw new Error('Read-only authority inspection cannot contact a supplier.'); },
@@ -94,12 +96,21 @@ function assertCandidateBinding(candidate: OpsSuccessorEndpoint, review: OpsRevi
   }
 }
 
+interface PendingIntake {
+  input: EnqueueJob;
+  actor: string;
+  resolve(result: EnqueueResult): void;
+  reject(error: unknown): void;
+}
+
 export class DaleelOperations {
   private readonly origins: Set<string>;
   private synchronizing = false;
   private drainingHolds = false;
   private resumeHoldTask?: Promise<void>;
   private readonly holdTasks = new Set<{ routeId: string; guard: QueueHoldGuard; task: Promise<void> }>();
+  private readonly pendingIntake: PendingIntake[] = [];
+  private intakeFlushScheduled = false;
 
   constructor(private readonly options: DaleelOperationsOptions) {
     if (!identifier.test(options.tenantId) || (options.mode === 'fixture') !== Boolean(options.fixture)) {
@@ -478,14 +489,50 @@ export class DaleelOperations {
     return 'Recorded the reviewed owner and key. Select the held jobs you want to release.';
   }
 
-  enqueue(input: EnqueueJob, actor: string) {
+  private validateEnqueue(input: EnqueueJob): EnqueueJob {
     if (typeof input.requestId !== 'string' || !identifier.test(input.requestId)) {
       throw new OperationsError(400, 'INVALID_REQUEST_ID', 'Use a stable request ID with letters, numbers, dots, underscores, colons or hyphens.');
     }
     this.route(input.routeId);
     const subject = requiredText(input.subject, 160, 'INVALID_SUBJECT', 'job subject');
     if (input.payload === undefined) throw new OperationsError(400, 'INVALID_PAYLOAD', 'Provide a JSON payload for the job.');
-    return this.options.store.enqueueWithRouteHold({ ...input, subject }, actor);
+    return { ...input, subject };
+  }
+
+  enqueue(input: EnqueueJob, actor: string): EnqueueResult {
+    return this.options.store.enqueueWithRouteHold(this.validateEnqueue(input), actor);
+  }
+
+  /** Commit authenticated HTTP arrivals together and acknowledge each only after its commit. */
+  async enqueueIntake(input: EnqueueJob, actor: string): Promise<EnqueueResult> {
+    if (this.pendingIntake.length >= maxPendingIntake) {
+      throw new OperationsError(503, 'INTAKE_BUSY', 'The intake queue is busy. Retry this request with the same ID.');
+    }
+    const validated = this.validateEnqueue(input);
+    return new Promise((resolve, reject) => {
+      this.pendingIntake.push({ input: validated, actor, resolve, reject });
+      this.scheduleIntakeFlush();
+    });
+  }
+
+  private scheduleIntakeFlush(): void {
+    if (this.intakeFlushScheduled || this.pendingIntake.length === 0) return;
+    this.intakeFlushScheduled = true;
+    void setImmediate().then(() => {
+      this.intakeFlushScheduled = false;
+      const entries = this.pendingIntake.splice(0, intakeBatchSize);
+      try {
+        const results = this.options.store.enqueueIntakeBatch(entries);
+        for (const [index, outcome] of results.entries()) {
+          const entry = entries[index]!;
+          if (outcome instanceof Error) entry.reject(outcome);
+          else entry.resolve(outcome);
+        }
+      } catch (error) {
+        for (const entry of entries) entry.reject(error);
+      }
+      this.scheduleIntakeFlush();
+    });
   }
 
   private async release(input: Extract<OpsAction, { type: 'release' }>, actor: string, namedOperatorId?: string): Promise<string> {

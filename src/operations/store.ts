@@ -27,6 +27,12 @@ export class OperationsStoreError extends Error {
   }
 }
 
+export interface EnqueueResult { job: OpsJob; duplicate: boolean }
+const enqueueRejections = new Set([
+  'INVALID_PAYLOAD', 'INVALID_SUBJECT', 'REQUEST_CONFLICT', 'ROUTE_NOT_FOUND', 'ROUTE_DRAINING',
+  'ROUTE_RETIRED', 'INTAKE_CONTRACT_MISMATCH',
+]);
+
 function canonicalJson(raw: string): string {
   return JSON.stringify(JSON.parse(raw), (_key, value: unknown) => {
     if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
@@ -536,15 +542,26 @@ export class OperationsStore {
     });
   }
 
-  enqueue(input: EnqueueJob, actor: string): { job: OpsJob; duplicate: boolean } {
-    return this.insertJob(input, actor, false);
+  enqueue(input: EnqueueJob, actor: string): EnqueueResult {
+    return this.transaction(() => this.insertJob(input, actor, false));
   }
 
-  enqueueWithRouteHold(input: EnqueueJob, actor: string): { job: OpsJob; duplicate: boolean } {
-    return this.insertJob(input, actor, true);
+  enqueueWithRouteHold(input: EnqueueJob, actor: string): EnqueueResult {
+    return this.transaction(() => this.insertJob(input, actor, true));
   }
 
-  private insertJob({ routeId, requestId, subject, payload }: EnqueueJob, actor: string, respectRouteHold: boolean): { job: OpsJob; duplicate: boolean } {
+  enqueueIntakeBatch(entries: readonly { input: EnqueueJob; actor: string }[]): (EnqueueResult | OperationsStoreError)[] {
+    return this.transaction(() => entries.map(({ input, actor }) => {
+      try { return this.insertJob(input, actor, true); }
+      catch (error) {
+        // These request errors occur before the first write for that job.
+        if (error instanceof OperationsStoreError && enqueueRejections.has(error.code)) return error;
+        throw error;
+      }
+    }));
+  }
+
+  private insertJob({ routeId, requestId, subject, payload }: EnqueueJob, actor: string, respectRouteHold: boolean): EnqueueResult {
     let raw: string | undefined;
     try {
       raw = JSON.stringify(payload);
@@ -556,39 +573,37 @@ export class OperationsStore {
       throw new OperationsStoreError('INVALID_SUBJECT');
     }
     const fingerprint = this.crypto.fingerprint(routeId, requestId, subject, raw);
-    return this.transaction(() => {
-      const previous = this.database.prepare(`SELECT ${jobColumns}, fingerprint FROM ops_jobs WHERE route_id = ? AND request_id = ?`)
-        .get(routeId, requestId);
-      if (previous) {
-        const stored = blob(previous.fingerprint);
-        if (stored.length !== fingerprint.length || !timingSafeEqual(stored, fingerprint)) throw new OperationsStoreError('REQUEST_CONFLICT');
-        return { job: this.normalizeJob(previous), duplicate: true };
-      }
-      const route = this.database.prepare(`
-        SELECT lifecycle, intake_contract, version, paused, review, observation_failure FROM ops_routes WHERE id = ?
-      `).get(routeId);
-      if (!route) throw new OperationsStoreError('ROUTE_NOT_FOUND');
-      if (route.lifecycle !== 'active') {
-        throw new OperationsStoreError(route.lifecycle === 'draining' ? 'ROUTE_DRAINING' : 'ROUTE_RETIRED');
-      }
-      const scope = storedIntakeContract(route.intake_contract);
-      if (scope && !matchesIntakeContract(scope.intakeContract, parseJson<unknown>(raw))) {
-        throw new OperationsStoreError('INTAKE_CONTRACT_MISMATCH');
-      }
-      const id = randomUUID();
-      const timestamp = this.now();
-      const result = respectRouteHold ? queueHoldResult(readHoldGuard(route)) : undefined;
-      const status = result?.status ?? 'queued';
-      this.database.prepare(`
-        INSERT INTO ops_jobs (id, route_id, request_id, subject, payload, fingerprint, status, attempts, evidence, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
-      `).run(id, routeId, requestId, this.crypto.seal(subject, aad('subject', routeId, id)),
-        this.crypto.seal(raw, aad('body', routeId, id)), fingerprint, status, result ? JSON.stringify(result) : null, timestamp, timestamp);
-      this.audit('job_queued', actor, routeId, id);
-      if (result) this.audit('job_held', actor, routeId, id, { evidenceId: result.evidenceId });
-      return { job: { id, routeId, requestId, subject, status, createdAt: timestamp, updatedAt: timestamp, attempts: 0,
-        ...(result && { result }) }, duplicate: false };
-    });
+    const previous = this.database.prepare(`SELECT ${jobColumns}, fingerprint FROM ops_jobs WHERE route_id = ? AND request_id = ?`)
+      .get(routeId, requestId);
+    if (previous) {
+      const stored = blob(previous.fingerprint);
+      if (stored.length !== fingerprint.length || !timingSafeEqual(stored, fingerprint)) throw new OperationsStoreError('REQUEST_CONFLICT');
+      return { job: this.normalizeJob(previous), duplicate: true };
+    }
+    const route = this.database.prepare(`
+      SELECT lifecycle, intake_contract, version, paused, review, observation_failure FROM ops_routes WHERE id = ?
+    `).get(routeId);
+    if (!route) throw new OperationsStoreError('ROUTE_NOT_FOUND');
+    if (route.lifecycle !== 'active') {
+      throw new OperationsStoreError(route.lifecycle === 'draining' ? 'ROUTE_DRAINING' : 'ROUTE_RETIRED');
+    }
+    const scope = storedIntakeContract(route.intake_contract);
+    if (scope && !matchesIntakeContract(scope.intakeContract, parseJson<unknown>(raw))) {
+      throw new OperationsStoreError('INTAKE_CONTRACT_MISMATCH');
+    }
+    const id = randomUUID();
+    const timestamp = this.now();
+    const result = respectRouteHold ? queueHoldResult(readHoldGuard(route)) : undefined;
+    const status = result?.status ?? 'queued';
+    this.database.prepare(`
+      INSERT INTO ops_jobs (id, route_id, request_id, subject, payload, fingerprint, status, attempts, evidence, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+    `).run(id, routeId, requestId, this.crypto.seal(subject, aad('subject', routeId, id)),
+      this.crypto.seal(raw, aad('body', routeId, id)), fingerprint, status, result ? JSON.stringify(result) : null, timestamp, timestamp);
+    this.audit('job_queued', actor, routeId, id);
+    if (result) this.audit('job_held', actor, routeId, id, { evidenceId: result.evidenceId });
+    return { job: { id, routeId, requestId, subject, status, createdAt: timestamp, updatedAt: timestamp, attempts: 0,
+      ...(result && { result }) }, duplicate: false };
   }
 
   private normalizeJob(row: Row): OpsJob {
