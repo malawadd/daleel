@@ -34,8 +34,20 @@ export interface OpsRoute {
   review?: OpsReview;
   intakeContract?: OpsIntakeContract;
   intakeContractDigest?: string;
+  pendingSuccessorEndpoint?: OpsSuccessorEndpoint;
   /** Present on snapshots when reviewed releases require a different named operator. */
   twoPersonRelease?: { approverId: string | null };
+}
+
+export interface OpsSuccessorEndpoint {
+  id: string;
+  origin: string;
+  stagedAt: number;
+  expiresAt: number;
+  owner: string;
+  keyHex: string;
+  custodyEpoch: string;
+  bindingRevision: string;
 }
 
 export interface ConnectRoute {
@@ -106,6 +118,7 @@ export interface OpsAuditEvent {
   evidenceId?: string;
   intakeContractDigest?: string;
   approval?: ReviewedApproval;
+  supplierEndpoint?: { fromOrigin: string; toOrigin: string };
   observation?: Pick<OpsReview, 'owner' | 'keyHex' | 'custodyEpoch' | 'bindingRevision' | 'checkpoint'>;
 }
 
@@ -133,7 +146,9 @@ export type OpsAction =
   | ({ type: 'connect' } & ConnectRoute)
   | ({ type: 'enqueue' } & EnqueueJob)
   | { type: 'observe'; routeId: string }
-  | { type: 'approve'; routeId: string; reviewId: string; note: string }
+  | { type: 'stage-successor-endpoint'; routeId: string; reviewId: string; origin: string; supplierToken: string; note: string }
+  | { type: 'cancel-successor-endpoint'; routeId: string; successorEndpointId: string; note: string }
+  | { type: 'approve'; routeId: string; reviewId: string; note: string; successorEndpointId?: string }
   | { type: 'release'; routeId: string; jobIds: string[] }
   | { type: 'pause'; routeId: string; paused: boolean; note: string }
   | { type: 'drain-route'; routeId: string; note: string }

@@ -72,8 +72,8 @@ test('named roles authorize real Operations actions and audit distinct operator 
       assert.equal(identity.role, operator.role);
       if (operator.role === 'admin') {
         assert.deepEqual(identity.allowedActions.sort(), [
-          'approve', 'connect', 'drain-route', 'enqueue', 'fixture-advance', 'observe', 'pause', 'reconcile', 'release',
-          'resolve', 'resume', 'retire-route',
+          'approve', 'cancel-successor-endpoint', 'connect', 'drain-route', 'enqueue', 'fixture-advance', 'observe', 'pause',
+          'reconcile', 'release', 'resolve', 'resume', 'retire-route', 'stage-successor-endpoint',
         ]);
       } else {
         assert.deepEqual(identity.allowedActions.sort(), capabilityLists[operator.role]);

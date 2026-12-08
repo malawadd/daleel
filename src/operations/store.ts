@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
+import { supplierOrigin } from '../policy.js';
 import type { ReviewedApproval, RoutePolicy } from '../policy.js';
 import { MAX_JOB_BYTES } from '../protocol.js';
 import type { DispatchResult } from '../types.js';
@@ -7,7 +8,7 @@ import { createHandoverEvidenceSigner } from './evidence.js';
 import type { HandoverEvidenceJob, HandoverEvidenceSigner, SignedHandoverEvidence } from './evidence.js';
 import { describeIntakeContract, matchesIntakeContract } from './intake-contract.js';
 import { jobStatuses } from './types.js';
-import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle } from './types.js';
+import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSuccessorEndpoint } from './types.js';
 
 const CLAIM_LIFETIME_MS = 180_000;
 const MAX_SUBJECT_BYTES = 512;
@@ -35,6 +36,11 @@ function canonicalJson(raw: string): string {
 
 function aad(...parts: string[]): Buffer {
   return Buffer.from(JSON.stringify(['daleel-operations-v1', ...parts]), 'utf8');
+}
+
+function pendingEndpointScope(routeId: string, endpoint: OpsSuccessorEndpoint): Buffer {
+  return aad('pending-supplier-token', routeId, endpoint.id, endpoint.origin, endpoint.owner,
+    endpoint.keyHex, endpoint.custodyEpoch, endpoint.bindingRevision, String(endpoint.expiresAt));
 }
 
 function boundedLimit(limit: number): number {
@@ -129,7 +135,7 @@ const schema = `
     id TEXT PRIMARY KEY, name TEXT NOT NULL, policy TEXT NOT NULL, supplier_token BLOB NOT NULL,
     review TEXT, paused INTEGER NOT NULL CHECK (paused IN (0, 1)), version INTEGER NOT NULL,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ${lifecycleColumn}, intake_contract TEXT,
-    named_approval TEXT
+    named_approval TEXT, pending_endpoint TEXT, pending_endpoint_token BLOB
   ) STRICT;
   CREATE TABLE IF NOT EXISTS ops_jobs (
     id TEXT PRIMARY KEY, route_id TEXT NOT NULL REFERENCES ops_routes(id), request_id TEXT NOT NULL,
@@ -157,9 +163,9 @@ const schema = `
 `;
 
 type Row = Record<string, SQLOutputValue>;
-type AuditDetails = Pick<OpsAuditEvent, 'note' | 'evidenceId' | 'approval' | 'observation' | 'intakeContractDigest'>;
+type AuditDetails = Pick<OpsAuditEvent, 'note' | 'evidenceId' | 'approval' | 'observation' | 'intakeContractDigest' | 'supplierEndpoint'>;
 
-const routeColumns = 'id, name, policy, review, paused, version, created_at, lifecycle, intake_contract';
+const routeColumns = 'id, name, policy, review, paused, version, created_at, lifecycle, intake_contract, pending_endpoint';
 const jobColumns = 'id, route_id, request_id, subject, status, created_at, updated_at, attempts, evidence, resolution';
 
 function emptyJobCounts(): Record<JobStatus, number> {
@@ -194,6 +200,7 @@ function normalizeRoute(row: Row): OpsRoute {
     lifecycle: row.lifecycle as OpsRouteLifecycle, paused: row.paused === 1,
     version: Number(row.version), createdAt: Number(row.created_at),
     ...(row.review === null ? {} : { review: parseJson<OpsReview>(String(row.review)) }),
+    ...(typeof row.pending_endpoint === 'string' ? { pendingSuccessorEndpoint: parseJson<OpsSuccessorEndpoint>(row.pending_endpoint) } : {}),
     ...storedIntakeContract(row.intake_contract),
   };
 }
@@ -211,7 +218,8 @@ function changedAuthority(current: OpsReview, previous?: OpsReview): boolean {
     current.status !== previous.status || current.reason !== previous.reason;
 }
 
-function sameBinding(approval: ReviewedApproval, observation: OpsAuditEvent['observation']): boolean {
+function sameBinding(approval: Pick<ReviewedApproval, 'owner' | 'keyHex' | 'custodyEpoch' | 'bindingRevision'>,
+  observation: Pick<OpsReview, 'owner' | 'keyHex' | 'custodyEpoch' | 'bindingRevision'> | undefined): boolean {
   return observation !== undefined && approval.owner === observation.owner && approval.keyHex === observation.keyHex &&
     approval.custodyEpoch === observation.custodyEpoch && approval.bindingRevision === observation.bindingRevision;
 }
@@ -246,6 +254,8 @@ export class OperationsStore {
           }
           if (!routeFields.has('intake_contract')) this.database.exec('ALTER TABLE ops_routes ADD COLUMN intake_contract TEXT');
           if (!routeFields.has('named_approval')) this.database.exec('ALTER TABLE ops_routes ADD COLUMN named_approval TEXT');
+          if (!routeFields.has('pending_endpoint')) this.database.exec('ALTER TABLE ops_routes ADD COLUMN pending_endpoint TEXT');
+          if (!routeFields.has('pending_endpoint_token')) this.database.exec('ALTER TABLE ops_routes ADD COLUMN pending_endpoint_token BLOB');
           this.database.exec(`
             CREATE TRIGGER IF NOT EXISTS ops_routes_immutable_intake_contract
             BEFORE UPDATE OF intake_contract ON ops_routes WHEN OLD.intake_contract IS NOT NEW.intake_contract
@@ -316,10 +326,62 @@ export class OperationsStore {
   }
 
   getSupplierToken(routeId: string): string {
-    const row = this.database.prepare('SELECT supplier_token, lifecycle FROM ops_routes WHERE id = ?').get(routeId);
+    const row = this.database.prepare('SELECT supplier_token, lifecycle, policy FROM ops_routes WHERE id = ?').get(routeId);
     if (!row) throw new OperationsStoreError('ROUTE_NOT_FOUND');
     if (row.lifecycle === 'retired') throw new OperationsStoreError('ROUTE_RETIRED');
-    return this.crypto.open(blob(row.supplier_token), aad('token', routeId));
+    const origin = parseJson<RoutePolicy>(String(row.policy)).reviewedApproval?.origin;
+    const scope = origin === undefined ? aad('token', routeId) : aad('active-supplier-token', routeId, origin);
+    return this.crypto.open(blob(row.supplier_token), scope);
+  }
+
+  getPendingSupplierToken(routeId: string, expectedVersion: number, endpoint: OpsSuccessorEndpoint): string | undefined {
+    if (endpoint.expiresAt <= this.now()) return;
+    const row = this.database.prepare(`
+      SELECT pending_endpoint_token FROM ops_routes WHERE id = ? AND version = ? AND lifecycle != 'retired'
+    `).get(routeId, expectedVersion);
+    if (row?.pending_endpoint_token instanceof Uint8Array) {
+      return this.crypto.open(row.pending_endpoint_token, pendingEndpointScope(routeId, endpoint));
+    }
+  }
+
+  expirePendingEndpointTokens(): void {
+    // Keep the expired candidate ID visible so a stale review cannot approve the old endpoint implicitly.
+    this.database.prepare(`
+      UPDATE ops_routes SET pending_endpoint_token = NULL
+      WHERE pending_endpoint_token IS NOT NULL AND json_extract(pending_endpoint, '$.expiresAt') <= ?
+    `).run(this.now());
+  }
+
+  stageSuccessorEndpoint(routeId: string, expectedVersion: number, reviewId: string, endpoint: OpsSuccessorEndpoint,
+    token: string, actor: string, note: string): boolean {
+    return this.transaction(() => {
+      const route = this.getRoute(routeId);
+      if (!route || route.lifecycle === 'retired' || route.version !== expectedVersion || route.review?.id !== reviewId ||
+          endpoint.expiresAt <= this.now() || !sameBinding(endpoint, route.review)) return false;
+      const sealed = this.crypto.seal(token, pendingEndpointScope(routeId, endpoint));
+      this.database.prepare(`
+        UPDATE ops_routes SET pending_endpoint = ?, pending_endpoint_token = ?, version = version + 1, updated_at = ? WHERE id = ?
+      `).run(JSON.stringify(endpoint), sealed, this.now(), routeId);
+      this.audit('successor_endpoint_staged', actor, routeId, undefined, {
+        note, evidenceId: reviewId, supplierEndpoint: { fromOrigin: supplierOrigin(route.policy), toOrigin: endpoint.origin },
+      });
+      return true;
+    });
+  }
+
+  cancelSuccessorEndpoint(routeId: string, expectedVersion: number, endpointId: string, actor: string, note: string): boolean {
+    return this.transaction(() => {
+      const route = this.getRoute(routeId);
+      const candidate = route?.pendingSuccessorEndpoint;
+      if (!route || route.lifecycle === 'retired' || route.version !== expectedVersion || !candidate || candidate.id !== endpointId) return false;
+      this.database.prepare(`
+        UPDATE ops_routes SET pending_endpoint = NULL, pending_endpoint_token = NULL, version = version + 1, updated_at = ? WHERE id = ?
+      `).run(this.now(), routeId);
+      this.audit('successor_endpoint_canceled', actor, routeId, undefined, {
+        note, supplierEndpoint: { fromOrigin: supplierOrigin(route.policy), toOrigin: candidate.origin },
+      });
+      return true;
+    });
   }
 
   saveReview(routeId: string, review: OpsReview, expectedVersion: number, actor = 'system'): boolean {
@@ -352,17 +414,28 @@ export class OperationsStore {
   }
 
   approve(routeId: string, expectedVersion: number, approval: ReviewedApproval, actor: string, note: string,
-    namedApproval?: { operatorId: string; reviewId: string }): boolean {
+    namedApproval?: { operatorId: string; reviewId: string }, successorEndpointId?: string): boolean {
     return this.transaction(() => {
       const route = this.getRoute(routeId);
       if (!route || route.lifecycle === 'retired' || route.version !== expectedVersion ||
           route.review?.intakeContractDigest !== route.intakeContractDigest || !approvalMatches(approval, route.review)) return false;
       if (namedApproval && (namedApproval.reviewId !== route.review?.id || actor !== `operator:${namedApproval.operatorId}`)) return false;
+      const candidate = route.pendingSuccessorEndpoint;
+      const fromOrigin = supplierOrigin(route.policy);
+      if (candidate?.id !== successorEndpointId || approval.origin !== (candidate?.origin ?? route.policy.reviewedApproval?.origin) ||
+          (candidate && !sameBinding(candidate, route.review))) return false;
+      const candidateToken = candidate && this.getPendingSupplierToken(routeId, expectedVersion, candidate);
+      if (candidate && !candidateToken) return false;
       const policy = { ...route.policy, reviewedApproval: approval };
-      this.database.prepare('UPDATE ops_routes SET policy = ?, named_approval = ?, version = version + 1, updated_at = ? WHERE id = ?')
-        .run(JSON.stringify(policy), namedApproval ? JSON.stringify(namedApproval) : null, this.now(), routeId);
+      this.database.prepare(`
+        UPDATE ops_routes SET policy = ?, named_approval = ?, supplier_token = COALESCE(?, supplier_token),
+          pending_endpoint = NULL, pending_endpoint_token = NULL, version = version + 1, updated_at = ? WHERE id = ?
+      `).run(JSON.stringify(policy), namedApproval ? JSON.stringify(namedApproval) : null,
+        candidate && candidateToken ? this.crypto.seal(candidateToken, aad('active-supplier-token', routeId, candidate.origin)) : null,
+        this.now(), routeId);
       this.audit('successor_approved', actor, routeId, undefined, {
         note, approval, evidenceId: route.review?.id, intakeContractDigest: route.intakeContractDigest,
+        ...(candidate && { supplierEndpoint: { fromOrigin, toOrigin: candidate.origin } }),
       });
       return true;
     });
@@ -392,7 +465,8 @@ export class OperationsStore {
       if (next === 'retired') {
         if (route.lifecycle !== 'draining') throw new OperationsStoreError('ROUTE_NOT_DRAINING');
         const changed = this.database.prepare(`
-          UPDATE ops_routes SET lifecycle = 'retired', paused = 1, supplier_token = x'', version = version + 1, updated_at = ?
+          UPDATE ops_routes SET lifecycle = 'retired', paused = 1, supplier_token = x'', pending_endpoint = NULL,
+            pending_endpoint_token = NULL, version = version + 1, updated_at = ?
           WHERE id = ? AND NOT EXISTS (
             SELECT 1 FROM ops_jobs WHERE route_id = ops_routes.id AND status NOT IN ('delivered', 'closed')
           )

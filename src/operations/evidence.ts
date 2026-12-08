@@ -100,7 +100,7 @@ function makeDocument(input: HandoverEvidenceInput): HandoverEvidenceDocument {
   const previous = input.previousBinding;
   const document: HandoverEvidenceDocument = {
     schema: documentSchema, mode, exportedAt: input.exportedAt,
-    route: { id, action, origin, chainId, tokenId },
+    route: { id, action, origin: approval.origin ?? origin, chainId, tokenId },
     approval: {
       source: 'local_operations_audit', eventId: approvalEvent.id, approvedAt: approvalEvent.at,
       ...(approvalEvent.evidenceId === undefined ? {} : { evidenceId: approvalEvent.evidenceId }),

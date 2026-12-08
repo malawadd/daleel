@@ -107,9 +107,18 @@ function parseAction(body: unknown): OpsAction {
       check(['routeId']);
       text('routeId');
       break;
+    case 'stage-successor-endpoint':
+      check(['routeId', 'reviewId', 'origin', 'supplierToken', 'note']);
+      text('routeId', 'reviewId', 'origin', 'supplierToken', 'note');
+      break;
+    case 'cancel-successor-endpoint':
+      check(['routeId', 'successorEndpointId', 'note']);
+      text('routeId', 'successorEndpointId', 'note');
+      break;
     case 'approve':
-      check(['routeId', 'reviewId', 'note']);
+      check(['routeId', 'reviewId', 'note', ...(Object.hasOwn(body, 'successorEndpointId') ? ['successorEndpointId'] : [])]);
       text('routeId', 'reviewId', 'note');
+      if (Object.hasOwn(body, 'successorEndpointId')) text('successorEndpointId');
       break;
     case 'release':
       check(['routeId', 'jobIds']);

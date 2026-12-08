@@ -25,6 +25,8 @@ const dispatch = ['admin', 'dispatcher'] as const;
 const permissions: Record<OperationsPermission, readonly OperationsOperatorRole[]> = {
   connect: administrative,
   observe: review,
+  'stage-successor-endpoint': administrative,
+  'cancel-successor-endpoint': administrative,
   approve: review,
   enqueue: dispatch,
   release: dispatch,

@@ -15,6 +15,7 @@ export { createBuyerHttpHandler, listenBuyerHttp } from './http.js';
 export type { BuyerHttpOptions, BuyerListenOptions } from './http.js';
 export { ConcordiumTestnetReader, TESTNET_CHAIN_ID, accountAliasEqual, preflightConcordiumSupplier } from './concordium.js';
 export type { ConcordiumSupplierPreflightOptions, ConcordiumSupplierPreflightReport, ConcordiumTestnetOptions } from './concordium.js';
+export { supplierOrigin } from './policy.js';
 export type { Enrollment, ReviewedApproval, RoutePolicy, SuccessorApproval } from './policy.js';
 export type {
   AuthorityEvent, ChainReader, ChainSnapshot, Checkpoint, DispatchRequest, DispatchContext, IncrementalChainRead,
@@ -35,7 +36,7 @@ export type {
   OperationsIntakeAcknowledgment, OperationsIntakeClient, OperationsIntakeClientErrorCode, OperationsIntakeClientOptions,
   OperationsIntakeRequestOptions, OperationsIntakeSubmission,
 } from './operations/intake-client.js';
-export type { ConnectRoute, EnqueueJob, FixtureStage, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSnapshot } from './operations/types.js';
+export type { ConnectRoute, EnqueueJob, FixtureStage, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSnapshot, OpsSuccessorEndpoint } from './operations/types.js';
 export {
   listenZendeskWebhook, ZENDESK_TICKET_CREATED_PATH, ZENDESK_TICKET_CREATED_TRIGGER_PATH, ZENDESK_TICKET_CREATED_TRIGGER_SCHEMA,
 } from './connectors/zendesk.js';

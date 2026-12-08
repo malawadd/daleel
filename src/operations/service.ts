@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Held } from '../authority.js';
 import { DaleelGate } from '../gate.js';
 import type { AuthorityInspection } from '../gate.js';
+import { sameAccount, supplierOrigin } from '../policy.js';
 import type { ReviewedApproval } from '../policy.js';
 import { createSupplierTransport, hasExactKeys, isAccessToken, isRecord, normalizeSupplierOrigin } from '../protocol.js';
 import { reconcileSupplierReceipt, SupplierReceiptReconciliationError } from '../reconciliation.js';
@@ -12,7 +13,7 @@ import type { SignedHandoverEvidence } from './evidence.js';
 import { describeIntakeContract } from './intake-contract.js';
 import { SupplierRuntimeProbeError, verifySupplierRuntime } from './probe.js';
 import type { OperationsStore } from './store.js';
-import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsFleetSummary, OpsIntakeJobStatus, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot } from './types.js';
+import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsFleetSummary, OpsIntakeJobStatus, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot, OpsSuccessorEndpoint } from './types.js';
 
 export class OperationsError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
@@ -33,7 +34,12 @@ export interface DaleelOperationsOptions {
 const identifier = /^[a-zA-Z0-9._:-]{1,128}$/;
 const reviewWindowMs = 10 * 60 * 1000;
 const approvalLifetimeMs = 7 * 24 * 60 * 60 * 1000;
+const endpointLifetimeMs = 30 * 60 * 1000;
 const namedApprovalRequired = 'NAMED_HANDOVER_APPROVAL_REQUIRED';
+const inspectionTransport: SupplierTransport = {
+  async requestProof() { throw new Error('Read-only authority inspection cannot contact a supplier.'); },
+  async deliver() { throw new Error('Read-only authority inspection cannot deliver.'); },
+};
 
 function supportedPolicy(value: unknown): boolean {
   return isRecord(value) && hasExactKeys(value, [
@@ -58,12 +64,29 @@ function requireLiveSupplier(route: OpsRoute): void {
 function reviewPoint(route: OpsRoute, authority: AuthorityInspection): OpsReview {
   const { routeId: _id, ...point } = authority;
   const { intakeContractDigest } = route;
+  const candidate = route.pendingSuccessorEndpoint;
   const review = [
     route.id, route.version, point.owner, point.keyHex, point.custodyEpoch, point.bindingRevision,
     ...(intakeContractDigest ? [intakeContractDigest] : []),
+    ...(candidate ? [candidate.id, candidate.origin] : []),
   ];
   const id = createHash('sha256').update(JSON.stringify(review)).digest('hex');
   return { ...point, id, observedAt: Date.now(), ...(intakeContractDigest && { intakeContractDigest }) };
+}
+
+function freshReview(route: OpsRoute, reviewId: string): OpsReview {
+  const reviewed = route.review;
+  if (!reviewed || reviewed.id !== reviewId || Date.now() - reviewed.observedAt >= reviewWindowMs) {
+    throw new OperationsError(409, 'STALE_REVIEW', 'Inspect the latest finalized authority before approving or staging a successor.');
+  }
+  return reviewed;
+}
+
+function assertCandidateBinding(candidate: OpsSuccessorEndpoint, review: OpsReview): void {
+  if (!sameAccount(candidate.owner, review.owner) || candidate.keyHex !== review.keyHex ||
+      candidate.custodyEpoch !== review.custodyEpoch || candidate.bindingRevision !== review.bindingRevision) {
+    throw new OperationsError(409, 'SUCCESSOR_ENDPOINT_STALE', 'The staged endpoint is for an earlier binding. Stage a new endpoint for the reviewed supplier.');
+  }
 }
 
 export class DaleelOperations {
@@ -75,6 +98,7 @@ export class DaleelOperations {
       throw new Error('Invalid Daleel operations configuration');
     }
     this.origins = new Set(options.allowedSupplierOrigins.map((origin) => normalizeSupplierOrigin(origin, options.mode === 'fixture')));
+    options.store.expirePendingEndpointTokens();
   }
 
   get requiresDistinctSuccessorReleaser(): boolean {
@@ -132,11 +156,11 @@ export class DaleelOperations {
     return route;
   }
 
-  private transport(route: OpsRoute, token?: string): SupplierTransport {
+  private transport(route: OpsRoute, token?: string, origin = supplierOrigin(route.policy)): SupplierTransport {
     requireLiveSupplier(route);
-    if (!this.origins.has(route.policy.origin)) throw new OperationsError(409, 'ORIGIN_NOT_ALLOWED', 'The supplier origin is outside this deployment’s allowlist.');
+    if (!this.origins.has(origin)) throw new OperationsError(409, 'ORIGIN_NOT_ALLOWED', 'The supplier origin is outside this deployment’s allowlist.');
     return createSupplierTransport({
-      origin: route.policy.origin, accessToken: token ?? this.options.store.getSupplierToken(route.id),
+      origin, accessToken: token ?? this.options.store.getSupplierToken(route.id),
       allowLoopbackHttp: this.options.mode === 'fixture',
     });
   }
@@ -164,9 +188,10 @@ export class DaleelOperations {
     return reviewPoint(route, await gate.inspect(route.id));
   }
 
-  private async verifiedRuntime(route: OpsRoute, transport: SupplierTransport, authority: () => Promise<AuthorityInspection>): Promise<AuthorityInspection> {
+  private async verifiedRuntime(route: OpsRoute, transport: SupplierTransport, authority: () => Promise<AuthorityInspection>,
+    origin = supplierOrigin(route.policy)): Promise<AuthorityInspection> {
     try {
-      const { confirmed } = await verifySupplierRuntime({ tenantId: this.options.tenantId, policy: route.policy, transport, authority });
+      const { confirmed } = await verifySupplierRuntime({ tenantId: this.options.tenantId, policy: { ...route.policy, origin }, transport, authority });
       return confirmed;
     } catch (error) {
       if (!(error instanceof SupplierRuntimeProbeError)) throw error;
@@ -224,7 +249,7 @@ export class DaleelOperations {
     requireLiveSupplier(route);
     const { store } = this.options;
     let review: OpsReview;
-    try { review = await this.inspect(route, this.gate(route, this.transport(route))); }
+    try { review = await this.inspect(route, this.gate(route, inspectionTransport)); }
     catch (error) {
       if (store.getRoute(route.id)?.version === route.version) {
         const reason = error instanceof Held ? error.reason : 'ROUTE_UNAVAILABLE';
@@ -240,6 +265,9 @@ export class DaleelOperations {
         !store.getNamedHandoverApprover(route.id, route.version)) {
       review = { ...review, status: 'held', reason: namedApprovalRequired };
     }
+    if (review.status === 'ready' && !this.origins.has(supplierOrigin(route.policy))) {
+      review = { ...review, status: 'held', reason: 'ORIGIN_NOT_ALLOWED' };
+    }
     if (!store.saveReview(route.id, review, route.version, actor)) {
       throw new OperationsError(409, 'ROUTE_CHANGED', 'The route settings changed. Inspect the latest state again.');
     }
@@ -253,6 +281,7 @@ export class DaleelOperations {
     if (this.synchronizing) return;
     this.synchronizing = true;
     try {
+      this.options.store.expirePendingEndpointTokens();
       this.recoverInterruptedDeliveries(actor);
       for (const route of this.options.store.listRoutes()) {
         if (route.lifecycle === 'retired') continue;
@@ -261,33 +290,93 @@ export class DaleelOperations {
     } finally { this.synchronizing = false; }
   }
 
+  private async stageSuccessorEndpoint(input: Extract<OpsAction, { type: 'stage-successor-endpoint' }>, actor: string): Promise<string> {
+    const route = this.route(input.routeId);
+    requireLiveSupplier(route);
+    freshReview(route, input.reviewId);
+    let origin: string;
+    try { origin = normalizeSupplierOrigin(input.origin, this.options.mode === 'fixture'); }
+    catch { throw new OperationsError(400, 'INVALID_SUPPLIER_ORIGIN', 'Enter a canonical supplier HTTPS origin.'); }
+    if (!this.origins.has(origin)) throw new OperationsError(409, 'ORIGIN_NOT_ALLOWED', 'The supplier origin is outside this deployment’s allowlist.');
+    if (origin === supplierOrigin(route.policy) || !isAccessToken(input.supplierToken)) {
+      throw new OperationsError(400, 'INVALID_SUCCESSOR_ENDPOINT', 'Use a different allowed origin and a valid supplier token.');
+    }
+    const note = requiredText(input.note, 280, 'INVALID_NOTE', 'staging reason');
+    const review = await this.observe(route, actor);
+    if (review.id !== input.reviewId) throw new OperationsError(409, 'STALE_REVIEW', 'Review the latest finalized supplier binding.');
+    const previous = route.policy.reviewedApproval ?? route.policy.enrollment;
+    const priorEpoch = route.policy.reviewedApproval?.custodyEpoch ?? `enrollment:${route.policy.enrollment.checkpoint.hash}`;
+    if (!review.keyHex || review.reason === 'AGENT_INACTIVE' || sameAccount(previous.owner, review.owner) || review.custodyEpoch === priorEpoch) {
+      throw new OperationsError(409, 'SUCCESSOR_CUSTODY_REQUIRED', 'Wait for finalized successor custody and an attached runtime key before staging an endpoint.');
+    }
+    const now = Date.now();
+    if (route.policy.expiresAt <= now) throw new OperationsError(409, 'POLICY_EXPIRED', 'This connection expired. Review a new supplier connection.');
+    const { owner, keyHex, custodyEpoch, bindingRevision } = review;
+    const candidate = { id: randomUUID(), origin, stagedAt: now, expiresAt: Math.min(route.policy.expiresAt, now + endpointLifetimeMs),
+      owner, keyHex, custodyEpoch, bindingRevision };
+    if (!this.options.store.stageSuccessorEndpoint(route.id, route.version, review.id, candidate, input.supplierToken, actor, note)) {
+      throw new OperationsError(409, 'ROUTE_CHANGED', 'The route settings changed. Inspect the latest state again.');
+    }
+    await this.refreshEndpointReview(route.id, actor);
+    return 'Staged the successor endpoint. Review its origin and supplier binding before approval.';
+  }
+
+  private async cancelSuccessorEndpoint(input: Extract<OpsAction, { type: 'cancel-successor-endpoint' }>, actor: string): Promise<string> {
+    const route = this.route(input.routeId);
+    requireLiveSupplier(route);
+    const note = requiredText(input.note, 280, 'INVALID_NOTE', 'cancellation reason');
+    if (!this.options.store.cancelSuccessorEndpoint(route.id, route.version, input.successorEndpointId, actor, note)) {
+      throw new OperationsError(409, 'SUCCESSOR_ENDPOINT_CHANGED', 'Inspect the currently staged endpoint before canceling it.');
+    }
+    await this.refreshEndpointReview(route.id, actor);
+    return 'Removed the staged endpoint. The active supplier settings are unchanged.';
+  }
+
+  private async refreshEndpointReview(routeId: string, actor: string): Promise<void> {
+    try { await this.observe(this.route(routeId), actor); }
+    catch { /* Candidate is already saved or removed. A failed observation holds work. */ }
+  }
+
   private async approve(input: Extract<OpsAction, { type: 'approve' }>, actor: string, namedOperatorId?: string): Promise<string> {
     const route = this.route(input.routeId);
     requireLiveSupplier(route);
     if (this.requiresDistinctSuccessorReleaser && !namedOperatorId) {
       throw new OperationsError(403, namedApprovalRequired, 'A named operator must approve the reviewed supplier binding.');
     }
-    const reviewed = route.review;
-    if (!reviewed || reviewed.id !== input.reviewId || Date.now() - reviewed.observedAt >= reviewWindowMs) {
-      throw new OperationsError(409, 'STALE_REVIEW', 'Inspect the latest finalized authority before approving a successor.');
-    }
+    const reviewed = freshReview(route, input.reviewId);
     const note = requiredText(input.note, 280, 'INVALID_NOTE', 'review reason');
-    const current = await this.verifiedRuntime(route, this.transport(route), async () => {
+    const candidate = route.pendingSuccessorEndpoint;
+    if (candidate?.id !== input.successorEndpointId) {
+      throw new OperationsError(409, 'SUCCESSOR_ENDPOINT_CHANGED', 'Review and confirm the currently staged supplier origin.');
+    }
+    const origin = candidate?.origin ?? supplierOrigin(route.policy);
+    let token: string | undefined;
+    if (candidate) {
+      assertCandidateBinding(candidate, reviewed);
+      token = this.options.store.getPendingSupplierToken(route.id, route.version, candidate);
+      if (!token) throw new OperationsError(409, 'SUCCESSOR_ENDPOINT_EXPIRED', 'Stage a new credential for the reviewed supplier endpoint.');
+    }
+    const current = await this.verifiedRuntime(route, this.transport(route, token, origin), async () => {
       const observation = await this.observe(route, actor);
+      if (candidate) {
+        assertCandidateBinding(candidate, observation);
+        if (Date.now() >= candidate.expiresAt) throw new OperationsError(409, 'SUCCESSOR_ENDPOINT_EXPIRED', 'Stage a new credential for the reviewed supplier endpoint.');
+      }
       if (observation.id !== reviewed.id) {
         throw new OperationsError(409, 'STALE_REVIEW', 'The owner or runtime binding changed. Review the latest authority.');
       }
       if (observation.status === 'ready') throw new OperationsError(409, 'ALREADY_APPROVED', 'The current owner and key are already approved.');
       return { ...observation, routeId: route.id };
-    });
+    }, origin);
     if (!current.keyHex) throw new OperationsError(409, 'SUPPLIER_KEY_MISSING', 'Wait for the successor to attach a verified runtime key.');
     const approval: ReviewedApproval = {
       checkpoint: current.checkpoint, owner: current.owner, keyHex: current.keyHex,
       custodyEpoch: current.custodyEpoch, bindingRevision: current.bindingRevision,
       expiresAt: Math.min(route.policy.expiresAt, Date.now() + approvalLifetimeMs),
+      ...((candidate || route.policy.reviewedApproval?.origin !== undefined) && { origin }),
     };
     if (!this.options.store.approve(route.id, route.version, approval, actor, note,
-      namedOperatorId ? { operatorId: namedOperatorId, reviewId: reviewed.id } : undefined)) {
+      namedOperatorId ? { operatorId: namedOperatorId, reviewId: reviewed.id } : undefined, candidate?.id)) {
       throw new OperationsError(409, 'ROUTE_CHANGED', 'The route settings changed. Inspect the latest state again.');
     }
     await this.observe(this.route(route.id), actor);
@@ -331,7 +420,7 @@ export class DaleelOperations {
     }
     const review = await this.observe(route, actor);
     if (review.status === 'held') return 'The route needs an authority review. The selected jobs stay on hold.';
-    const gate = this.gate(route, this.transport(route), this.requiresDistinctSuccessorReleaser);
+    const gate = this.gate(route, this.transport(route), true);
     const outcomes: DispatchResult[] = [];
     for (let from = 0; from < jobs.length; from += 3) {
       await Promise.all(jobs.slice(from, from + 3).map(async (job) => {
@@ -404,6 +493,8 @@ export class DaleelOperations {
         await this.observe(this.route(input.routeId), actor);
         message = 'Read the latest finalized supplier authority.';
         break;
+      case 'stage-successor-endpoint': message = await this.stageSuccessorEndpoint(input, actor); break;
+      case 'cancel-successor-endpoint': message = await this.cancelSuccessorEndpoint(input, actor); break;
       case 'approve': message = await this.approve(input, actor, namedOperatorId); break;
       case 'release': message = await this.release(input, actor, namedOperatorId); break;
       case 'reconcile': message = await this.reconcile(input, actor); break;
