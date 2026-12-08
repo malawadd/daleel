@@ -14,6 +14,7 @@
 			<p>{routeNames ? `${routeNames.get(event.routeId) ?? event.routeId} · ` : ''}{event.actor}{#if routeNames && event.jobId}{' · Job '}<code title={event.jobId}>{shortened(event.jobId)}</code>{/if}</p>
 				{#if event.note}<p>{event.note}</p>{/if}
 				{#if event.approval}<p>Approved owner <code title={event.approval.owner}>{shortened(event.approval.owner)}</code></p>{/if}
+				{#if event.intakeContractDigest}<p>Intake contract <code title={event.intakeContractDigest}>{shortened(event.intakeContractDigest, 15, 8)}</code></p>{/if}
 				{#if event.evidenceId}<p>Decision <code title={event.evidenceId}>{shortened(event.evidenceId)}</code></p>{/if}
 			</div>
 			<time datetime={new Date(event.at).toISOString()}>{timeText(event.at)}</time>

@@ -16,6 +16,8 @@ Use **Drain route** on a supplier card to stop new intake and finish open jobs. 
 
 For a job needing reconciliation, choose **Signed receipt** to import the original supplier’s `.jws` or `.txt` file up to 8 KiB. Daleel verifies the recorded send and shows how the receipt was confirmed. Use **Manual outcome** when confirming directly with the supplier.
 
+When connecting a supplier, set a [buyer intake contract](../docs/operations-intake-contracts.md) with the Zendesk metadata preset or custom fields. The queue shows the accepted fields, and handover review shows the same scope and its digest. Use a new route ID to change an existing contract.
+
 ## Run locally
 
 From the repository root, build Daleel and start the operations service.

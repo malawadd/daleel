@@ -1,5 +1,6 @@
 import type { JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsJob, OpsQueuePage, OpsRoute, OpsSnapshot } from '../../../src/operations/types.js';
 import type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
+import type { OpsIntakeContract, OpsIntakeField } from '../../../src/operations/intake-contract.js';
 import type { OperationsOperatorIdentity, OperationsPermission } from '../../../src/operations/operators.js';
 import { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES } from '../../../src/types.js';
 
@@ -9,12 +10,16 @@ export type {
 } from '../../../src/operations/types.js';
 export type { RoutePolicy } from '../../../src/policy.js';
 export type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
+export type { OpsIntakeContract, OpsIntakeField, OpsIntakeFieldType } from '../../../src/operations/intake-contract.js';
 export type { OperationsOperatorIdentity, OperationsPermission } from '../../../src/operations/operators.js';
 export { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES };
 
 const actionTypes = ['connect', 'enqueue', 'observe', 'approve', 'release', 'pause', 'drain-route', 'retire-route', 'resolve', 'reconcile', 'fixture-advance'] as const;
 const permissions = [...actionTypes, 'resume'] as const satisfies readonly OperationsPermission[];
 const statuses = ['queued', 'held', 'dispatching', 'delivered', 'uncertain', 'closed'] as const satisfies readonly JobStatus[];
+export const intakeFieldTypes = ['string', 'number', 'boolean'] as const;
+export const defaultIntakeStringLimit = 256;
+export const intakeFieldName = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
 
 export type OperationsView = 'overview' | 'queue' | 'routes' | 'activity';
 export type QueueFilter = 'all' | JobStatus;
@@ -90,7 +95,43 @@ export function evidenceFilename(routeId: string): string {
 }
 
 export function isOpsAction(value: unknown): value is OpsAction {
-	return record(value) && typeof value.type === 'string' && actionTypes.some((type) => type === value.type);
+	return record(value) && typeof value.type === 'string' && actionTypes.some((type) => type === value.type) &&
+		(value.type !== 'connect' || !Object.hasOwn(value, 'intakeContract') || isOpsIntakeContract(value.intakeContract));
+}
+
+function isOpsIntakeField(value: unknown): value is OpsIntakeField {
+	if (!record(value) || typeof value.name !== 'string' || !intakeFieldName.test(value.name) || typeof value.required !== 'boolean' ||
+		!intakeFieldTypes.some((type) => type === value.type)) return false;
+	const hasLimit = Object.hasOwn(value, 'maxBytes');
+	return Object.keys(value).length === (hasLimit ? 4 : 3) && (!hasLimit || value.type === 'string' &&
+		typeof value.maxBytes === 'number' && Number.isSafeInteger(value.maxBytes) && value.maxBytes >= 1 && value.maxBytes <= 1024);
+}
+
+export function isOpsIntakeContract(value: unknown): value is OpsIntakeContract {
+	if (!record(value) || Object.keys(value).length !== 2 || value.version !== 1 || !Array.isArray(value.fields) ||
+		value.fields.length < 1 || value.fields.length > 64 || !value.fields.every(isOpsIntakeField)) return false;
+	return new Set(value.fields.map((field) => field.name)).size === value.fields.length;
+}
+
+export function intakePayloadIssue(contract: OpsIntakeContract, payload: unknown): string | undefined {
+	if (!record(payload)) return 'Enter one JSON object with the declared payload fields.';
+	const declared = new Set(contract.fields.map((field) => field.name));
+	if (Object.keys(payload).some((key) => !declared.has(key))) return 'Remove fields outside this route’s intake contract.';
+	for (const field of contract.fields) {
+		if (!Object.hasOwn(payload, field.name)) {
+			if (field.required) return `Add the required field ${field.name}.`;
+			continue;
+		}
+		const value = payload[field.name];
+		if (typeof value !== field.type) return `Use a ${field.type} for ${field.name}.`;
+		if (typeof value === 'number' && !Number.isFinite(value)) return `Use a finite number for ${field.name}.`;
+		const limit = field.maxBytes ?? defaultIntakeStringLimit;
+		if (typeof value === 'string' && new TextEncoder().encode(value).byteLength > limit) return `Use at most ${limit} UTF-8 bytes for ${field.name}.`;
+	}
+}
+
+function isIntakeContractDigest(value: unknown): value is string {
+	return typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value);
 }
 
 export function isOperationsOperatorIdentity(value: unknown): value is OperationsOperatorIdentity {
@@ -114,7 +155,8 @@ export function isOpsSnapshot(value: unknown): value is OpsSnapshot {
 	return record(value) && (value.mode === 'fixture' || value.mode === 'testnet') &&
 		Array.isArray(value.routes) && value.routes.every((item) => record(item) && typeof item.id === 'string' &&
 			typeof item.name === 'string' && typeof item.paused === 'boolean' && record(item.policy) && record(item.policy.enrollment) &&
-			(item.lifecycle === undefined || item.lifecycle === 'active' || item.lifecycle === 'draining' || item.lifecycle === 'retired')) &&
+			(item.lifecycle === undefined || item.lifecycle === 'active' || item.lifecycle === 'draining' || item.lifecycle === 'retired') &&
+			(item.intakeContract === undefined ? item.intakeContractDigest === undefined : isOpsIntakeContract(item.intakeContract) && isIntakeContractDigest(item.intakeContractDigest))) &&
 		Array.isArray(value.jobs) && value.jobs.every(isOpsJob) &&
 		Array.isArray(value.audit) && value.audit.every(isOpsAuditEvent);
 }

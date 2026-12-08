@@ -5,15 +5,17 @@
 	import AuditEvents from './AuditEvents.svelte';
 	import FleetOverview from './FleetOverview.svelte';
 	import Icon from './Icon.svelte';
+	import IntakeContractEditor from './IntakeContractEditor.svelte';
+	import IntakeContractFields from './IntakeContractFields.svelte';
 	import './operations.css';
 	import { onMount, tick, untrack } from 'svelte';
 	import {
-		actionPermission, defaultOperationsRoute, describeReason, evidenceFilename, isCompactSupplierReceipt, isOperationsFleetSummary, isOperationsOperatorIdentity,
-		isOpsActionResult, isOpsAuditPage, isOpsQueuePage, isOpsSnapshot, jobLabels, MAX_SIGNED_SUPPLIER_RECEIPT_BYTES, operatorRoleLabels,
+		actionPermission, defaultOperationsRoute, describeReason, evidenceFilename, intakePayloadIssue, isCompactSupplierReceipt, isOperationsFleetSummary, isOperationsOperatorIdentity,
+		isOpsActionResult, isOpsAuditPage, isOpsIntakeContract, isOpsQueuePage, isOpsSnapshot, jobLabels, MAX_SIGNED_SUPPLIER_RECEIPT_BYTES, operatorRoleLabels,
 		readWorkspaceScope, routeLabels, routeState, shortened, timeText, workspaceHref,
 		type JobResolution, type OperationsFleetSummary, type OperationsOperatorIdentity, type OperationsView,
 		type OpsAction, type OpsAuditPage, type OpsAuditQuery,
-		type OpsJob, type OpsQueuePage, type OpsRoute, type OpsSnapshot, type QueueFilter, type RoutePolicy, type WorkspaceScope
+		type OpsIntakeContract, type OpsJob, type OpsQueuePage, type OpsRoute, type OpsSnapshot, type QueueFilter, type RoutePolicy, type WorkspaceScope
 	} from '../../lib/operations.js';
 
 	type View = OperationsView;
@@ -24,7 +26,7 @@
 	type ReconciliationMethod = 'signed' | 'manual';
 	type DialogView =
 		| { kind: 'connect' }
-		| { kind: 'enqueue' | 'pause' | 'approve' | 'drain-route' | 'retire-route'; route: OpsRoute }
+		| { kind: 'enqueue' | 'pause' | 'approve' | 'drain-route' | 'retire-route' | 'intake-contract'; route: OpsRoute }
 		| { kind: 'release'; route: OpsRoute; jobs: ReleaseItem[] }
 		| { kind: 'job' | 'close'; job: OpsJob };
 
@@ -72,9 +74,11 @@
 	let formName = $state('');
 	let formPolicy = $state('');
 	let formSecret = $state('');
+	let formContract = $state<OpsIntakeContract | null>(null);
 	let formRequestId = $state('');
 	let formSubject = $state('');
 	let formPayload = $state('');
+	let formPayloadError = $state('');
 	let formNote = $state('');
 	let formConfirm = $state(false);
 	let formReconciliationMethod = $state<ReconciliationMethod>('signed');
@@ -160,10 +164,10 @@
 	const showReconciliation = $derived(!routeRetired && modal?.kind === 'job' && selectedModalJob?.status === 'uncertain' && (canResolve || canReconcile));
 	const signedReconciliation = $derived(showReconciliation && canReconcile && (formReconciliationMethod === 'signed' || !canResolve));
 	const displayedReceiptError = $derived(receiptFileError || modalError);
-	const showSubmit = $derived(modal && (modal.kind === 'job' ? showReconciliation : permitsDialog(modal)));
+	const showSubmit = $derived(modal && modal.kind !== 'intake-contract' && (modal.kind === 'job' ? showReconciliation : permitsDialog(modal)));
 
 	function permitsDialog(dialogView: DialogView): boolean {
-		if (dialogView.kind === 'job') return true;
+		if (dialogView.kind === 'job' || dialogView.kind === 'intake-contract') return true;
 		if (dialogView.kind === 'close') return canResolve;
 		if (dialogView.kind === 'pause') return allowedActions.has(dialogView.route.paused ? 'resume' : 'pause');
 		return allowedActions.has(dialogView.kind);
@@ -579,9 +583,11 @@
 		formName = '';
 		formPolicy = '';
 		formSecret = '';
+		formContract = null;
 		formRequestId = kind.kind === 'enqueue' ? `job-${globalThis.crypto.randomUUID().slice(0, 12)}` : '';
 		formSubject = '';
 		formPayload = '';
+		formPayloadError = '';
 		formNote = '';
 		formReceipt = '';
 		formResolution = 'completed';
@@ -605,6 +611,8 @@
 		formSecret = '';
 		formPolicy = '';
 		formPayload = '';
+		formPayloadError = '';
+		formContract = null;
 		resetReceiptFile();
 		jobHistoryRequest?.abort();
 		jobHistoryRequest = undefined;
@@ -652,6 +660,10 @@
 			});
 			const payload: unknown = await response.json();
 			if (!response.ok) {
+				if (fromModal && !refresh && action.type === 'enqueue' && response.status === 422) {
+					formPayloadError = 'Daleel rejected this payload. Use the fields, types, and limits in the buyer’s intake contract.';
+					return false;
+				}
 				if (!refresh && response.status === 403) {
 					updateOperator(null);
 					void refreshOperator();
@@ -710,16 +722,25 @@
 
 	async function submitModal(event: SubmitEvent) {
 		event.preventDefault();
-		if (!modal || busy) return;
+		if (!modal || busy || modal.kind === 'intake-contract') return;
 		let action: OpsAction;
 		try {
 			switch (modal.kind) {
 				case 'connect':
-					action = { type: 'connect', name: formName.trim(), policy: readPolicy(formPolicy), supplierToken: formSecret.trim() };
+					if (formContract && !isOpsIntakeContract(formContract)) throw new Error('Use 1 to 64 unique field names starting with a letter. String limits must be between 1 and 1024 bytes.');
+					action = { type: 'connect', name: formName.trim(), policy: readPolicy(formPolicy), supplierToken: formSecret.trim(),
+						...(formContract ? { intakeContract: formContract } : {}) };
 					break;
-				case 'enqueue':
-					action = { type: 'enqueue', routeId: modal.route.id, requestId: formRequestId.trim(), subject: formSubject.trim(), payload: parseJson(formPayload, 'Job body') };
+				case 'enqueue': {
+					formPayloadError = '';
+					let payload: unknown;
+					try { payload = parseJson(formPayload, 'Job body'); }
+					catch { formPayloadError = 'Enter a valid JSON job body.'; return; }
+					const issue = modal.route.intakeContract && intakePayloadIssue(modal.route.intakeContract, payload);
+					if (issue) { formPayloadError = issue; return; }
+					action = { type: 'enqueue', routeId: modal.route.id, requestId: formRequestId.trim(), subject: formSubject.trim(), payload };
 					break;
+				}
 				case 'approve':
 					if (!modal.route.review?.id || !formConfirm) throw new Error('Confirm the operator and runtime key before approving.');
 					action = { type: 'approve', routeId: modal.route.id, reviewId: modal.route.review.id, note: formNote.trim() };
@@ -799,7 +820,7 @@
 			{/each}
 		</nav>
 		<div class="ops-rail-foot">
-			<a href="/replay"><Icon name="trail" size={14} /> Testnet walkthrough</a>
+			{#if !('proxyMode' in data && data.proxyMode === true)}<a href="/replay"><Icon name="trail" size={14} /> Testnet walkthrough</a>{/if}
 			<a href="https://github.com/malawadd/daleel#integrate" target="_blank" rel="noreferrer"><Icon name="external" size={14} /> Integration guide</a>
 		</div>
 	</aside>
@@ -981,7 +1002,10 @@
 									<div class="ops-kv"><dt>Agent token</dt><dd><code>{route.policy.tokenId}</code></dd></div>
 									<div class="ops-kv"><dt>Last checked</dt><dd>{timeText(route.review?.observedAt)}</dd></div>
 								</dl>
-								<div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => openView('routes')}>Manage routes <Icon name="chevron" size={13} /></button></div>
+								<div class="ops-inline">
+									{#if route.intakeContract}<button class="ops-button tiny" type="button" onclick={() => openModal({ kind: 'intake-contract', route })}>View intake contract</button>{/if}
+									<button class="ops-button tiny" type="button" onclick={() => openView('routes')}>Manage routes <Icon name="chevron" size={13} /></button>
+								</div>
 							</section>
 							<section class="ops-panel ops-side-card" aria-labelledby="binding-heading">
 								<h2 id="binding-heading">Last observed binding</h2>
@@ -1023,9 +1047,13 @@
 									<div class="ops-kv"><dt>Approved owner</dt><dd><code title={previousOperator(item).owner}>{shortened(previousOperator(item).owner)}</code></dd></div>
 									<div class="ops-kv"><dt>Observed owner</dt><dd><code title={item.review?.owner}>{shortened(item.review?.owner)}</code></dd></div>
 									<div class="ops-kv"><dt>Last checked</dt><dd>{timeText(item.review?.observedAt)}</dd></div>
+									<div class="ops-kv"><dt>Buyer intake</dt><dd>{item.intakeContract ? `${item.intakeContract.fields.length} declared ${item.intakeContract.fields.length === 1 ? 'field' : 'fields'}` : 'Any JSON'}</dd></div>
 								</dl>
 								<div class="ops-panel-foot">
-									<div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => openRouteQueue(item)}>{item.lifecycle === 'retired' ? 'Browse queue history' : item.lifecycle === 'draining' ? 'Open work queue' : 'Open queue'} <Icon name="chevron" size={13} /></button></div>
+									<div class="ops-inline">
+										<button class="ops-button tiny" type="button" onclick={() => openRouteQueue(item)}>{item.lifecycle === 'retired' ? 'Browse queue history' : item.lifecycle === 'draining' ? 'Open work queue' : 'Open queue'} <Icon name="chevron" size={13} /></button>
+										{#if item.intakeContract}<button class="ops-button tiny" type="button" onclick={() => openModal({ kind: 'intake-contract', route: item })}>View intake contract</button>{/if}
+									</div>
 									<div class="ops-inline">
 										{#if item.lifecycle === 'retired'}
 											<button class="ops-button tiny" type="button" onclick={() => openRouteActivity(item)}>View activity <Icon name="chevron" size={13} /></button>
@@ -1084,7 +1112,10 @@
 								</select></div>{/if}
 								{#if evidenceRoute.policy.reviewedApproval}
 									<p class="ops-copy">Download the signed record of the latest approved handover for this route.</p>
-									<div class="ops-inline"><button class="ops-button tiny" type="button" disabled={evidenceBusy} onclick={() => downloadEvidence(evidenceRoute)}><Icon name="download" size={14} /> {evidenceBusy ? 'Preparing evidence…' : 'Download signed evidence'}</button></div>
+									<div class="ops-inline">
+										<button class="ops-button tiny" type="button" disabled={evidenceBusy} onclick={() => downloadEvidence(evidenceRoute)}><Icon name="download" size={14} /> {evidenceBusy ? 'Preparing evidence…' : 'Download signed evidence'}</button>
+										<a class="ops-button tiny" href="/verify">Verify an export <Icon name="chevron" size={13} /></a>
+									</div>
 									{#if evidenceError}<p class="ops-evidence-error" role="alert">{evidenceError}</p>{/if}
 								{:else}<p class="ops-copy">Signed evidence becomes available after the first approved handover.</p>{/if}
 							</section>
@@ -1101,9 +1132,10 @@
 			<form onsubmit={submitModal}>
 				<header class="ops-dialog-head">
 					<div>
-					<h2 id="ops-dialog-heading" bind:this={dialogHeading} tabindex="-1">{modal.kind === 'connect' ? 'Connect supplier' : modal.kind === 'enqueue' ? 'Queue job' : modal.kind === 'approve' ? 'Review handover' : modal.kind === 'release' ? 'Release selected jobs' : modal.kind === 'drain-route' ? 'Drain supplier route' : modal.kind === 'retire-route' ? 'Retire supplier route' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close without sending' : 'Job details'}</h2>
+					<h2 id="ops-dialog-heading" bind:this={dialogHeading} tabindex="-1">{modal.kind === 'connect' ? 'Connect supplier' : modal.kind === 'enqueue' ? 'Queue job' : modal.kind === 'approve' ? 'Review handover' : modal.kind === 'intake-contract' ? 'Buyer intake contract' : modal.kind === 'release' ? 'Release selected jobs' : modal.kind === 'drain-route' ? 'Drain supplier route' : modal.kind === 'retire-route' ? 'Retire supplier route' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close without sending' : 'Job details'}</h2>
 						{#if modal.kind === 'connect'}<p>Use the connection policy and token shared by the supplier.</p>
 						{:else if modal.kind === 'enqueue'}<p>Queue a job for {modal.route.name}. The body is encrypted in local storage.</p>
+						{:else if modal.kind === 'intake-contract'}<p>{modal.route.name}. The contract is fixed to this route ID.</p>
 						{:else if modal.kind === 'close'}<p>Daleel removes the stored job body and records the closure reason in the customer audit trail.</p>
 						{:else if modal.kind === 'approve'}<p>Compare the approved and observed operator before changing this route.</p>
 						{:else if modal.kind === 'release'}<p>Daleel rechecks authority before sending each selected job.</p>
@@ -1119,12 +1151,25 @@
 						<label class="ops-field">Supplier name<input type="text" bind:value={formName} required maxlength="100" placeholder="Support triage" /></label>
 						<label class="ops-field">Route policy JSON<textarea class="code-text" bind:value={formPolicy} required spellcheck={false} maxlength="28000" placeholder="Paste the supplier’s connection policy" ></textarea></label>
 						<label class="ops-field">Supplier access token<input type="password" bind:value={formSecret} required minlength="16" maxlength="256" autocomplete="off" spellcheck={false} /><small>This token is stored encrypted and excluded from the console responses.</small></label>
+						<IntakeContractEditor bind:contract={formContract} disabled={busy !== null} />
 					{:else if modal.kind === 'enqueue'}
 						<div class="ops-dialog-grid">
 							<label class="ops-field">Job label<input type="text" bind:value={formSubject} required maxlength="160" placeholder="Support case #1042" /><small>Use a short case label without personal details.</small></label>
 							<label class="ops-field">Request ID<input type="text" bind:value={formRequestId} required maxlength="128" pattern="[A-Za-z0-9._:\-]+" spellcheck={false} /><small>Reuse this ID when creating the same job again.</small></label>
 						</div>
-						<label class="ops-field">Job body JSON<textarea class="code-text" bind:value={formPayload} required maxlength="65536" spellcheck={false} placeholder={'{"caseId":"1042","message":"Customer requested a replacement"}'} ></textarea></label>
+						{#if modal.route.intakeContract}
+							<details class="ops-intake-details" open><summary>Accepted payload fields</summary><IntakeContractFields contract={modal.route.intakeContract} /></details>
+						{/if}
+						<div class="ops-field">
+							<label for="ops-job-payload">Job body JSON</label>
+							<textarea id="ops-job-payload" class="code-text" bind:value={formPayload} required maxlength="65536" spellcheck={false}
+								placeholder={modal.route.intakeContract ? '{}' : '{"caseId":"1042","message":"Customer requested a replacement"}'}
+								aria-invalid={formPayloadError ? 'true' : undefined} aria-describedby={formPayloadError ? 'ops-payload-error' : undefined}
+								oninput={() => { formPayloadError = ''; }} ></textarea>
+							{#if formPayloadError}<p id="ops-payload-error" class="ops-intake-error" role="alert">{formPayloadError}</p>{/if}
+						</div>
+					{:else if modal.kind === 'intake-contract' && modal.route.intakeContract}
+						<IntakeContractFields contract={modal.route.intakeContract} digest={modal.route.intakeContractDigest} />
 					{:else if modal.kind === 'approve' && modal.route.review}
 						{@const review = modal.route.review}
 						{@const old = previousOperator(modal.route)}
@@ -1133,6 +1178,11 @@
 							<div><h3>Observed on finalized chain</h3><dl><div class="ops-kv"><dt>Owner</dt><dd><code>{review.owner}</code></dd></div><div class="ops-kv"><dt>Runtime key</dt><dd><code>{review.keyHex ?? 'Detached'}</code></dd></div></dl></div>
 						</div>
 						<div class="ops-item"><dl><div class="ops-kv"><dt>Allowed action</dt><dd><code>{modal.route.policy.action}</code></dd></div><div class="ops-kv"><dt>Finalized checkpoint</dt><dd><code title={review.checkpoint.hash}>#{review.checkpoint.height} · {shortened(review.checkpoint.hash)}</code></dd></div></dl></div>
+						<section class="ops-review-intake" aria-labelledby="ops-review-intake-title">
+							<h3 id="ops-review-intake-title">Buyer intake scope</h3>
+							{#if modal.route.intakeContract}<IntakeContractFields contract={modal.route.intakeContract} digest={review.intakeContractDigest ?? modal.route.intakeContractDigest} />
+							{:else}<p class="ops-copy">This route accepts any JSON payload.</p>{/if}
+						</section>
 						<label class="ops-field">Approval note<textarea bind:value={formNote} required maxlength="280" placeholder="Record how you verified the successor." ></textarea></label>
 						<label class="ops-confirm"><input type="checkbox" bind:checked={formConfirm} required /> I verified this operator and runtime key. Approve this binding for the specified action.</label>
 					{:else if modal.kind === 'pause'}
@@ -1218,7 +1268,7 @@
 					{#if modalError && !signedReconciliation}<div class="ops-alert is-error" role="alert"><div class="ops-alert-copy"><Icon name="review" size={15} /><p>{modalError}</p></div></div>{/if}
 				</div>
 				<footer class="ops-dialog-foot">
-					<button class="ops-button" type="button" disabled={busy !== null} onclick={() => dialog?.close()}>{modal.kind === 'job' && !showReconciliation ? 'Done' : 'Cancel'}</button>
+					<button class="ops-button" type="button" disabled={busy !== null} onclick={() => dialog?.close()}>{modal.kind === 'intake-contract' || modal.kind === 'job' && !showReconciliation ? 'Done' : 'Cancel'}</button>
 					{#if modal.kind === 'job' && canResolve && !routeRetired && selectedModalJob && eligible(selectedModalJob)}
 						<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => confirmCloseJob(selectedModalJob)}>Close without sending</button>
 					{:else if showSubmit}
