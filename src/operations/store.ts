@@ -545,8 +545,10 @@ export class OperationsStore {
     };
   }
 
-  getJob(id: string): OpsJob | undefined {
-    const row = this.database.prepare(`SELECT ${jobColumns} FROM ops_jobs WHERE id = ?`).get(id);
+  getJob(id: string, routeId?: string): OpsJob | undefined {
+    const row = routeId === undefined
+      ? this.database.prepare(`SELECT ${jobColumns} FROM ops_jobs WHERE id = ?`).get(id)
+      : this.database.prepare(`SELECT ${jobColumns} FROM ops_jobs WHERE id = ? AND route_id = ?`).get(id.toLowerCase(), routeId);
     return row && this.normalizeJob(row);
   }
 

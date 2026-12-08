@@ -13,7 +13,7 @@ import type { SignedHandoverEvidence } from './evidence.js';
 import { describeIntakeContract } from './intake-contract.js';
 import { SupplierRuntimeProbeError, verifySupplierRuntime } from './probe.js';
 import type { OperationsStore } from './store.js';
-import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsFleetSummary, OpsIntakeJobStatus, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot, OpsSuccessorCanary, OpsSuccessorEndpoint } from './types.js';
+import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot, OpsSuccessorCanary, OpsSuccessorEndpoint } from './types.js';
 
 export class OperationsError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
@@ -128,6 +128,10 @@ export class DaleelOperations {
   queue(query: OpsQueueQuery = {}): OpsQueuePage {
     if (query.routeId !== undefined) this.route(query.routeId);
     return this.options.store.queue(query);
+  }
+
+  job(routeId: string, jobId: string): OpsJob | undefined {
+    return this.options.store.getJob(jobId, routeId);
   }
 
   fleet(): OpsFleetSummary {

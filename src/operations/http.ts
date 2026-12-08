@@ -267,7 +267,7 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
       }
       if (path !== `${base}/snapshot` && path !== `${base}/action` && path !== `${base}/queue` &&
           path !== `${base}/evidence` && path !== `${base}/audit` && path !== `${base}/operator` &&
-          path !== `${base}/fleet`) throw new HttpInputError(404, 'NOT_FOUND');
+          path !== `${base}/fleet` && path !== `${base}/job`) throw new HttpInputError(404, 'NOT_FOUND');
       const { actor, identity, namedOperatorId } = accessOperator(request, sessions);
       const query = new URLSearchParams(queryStart === -1 ? '' : target.slice(queryStart + 1));
       if (path === `${base}/operator`) {
@@ -283,6 +283,16 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
       if (path === `${base}/queue`) {
         if (request.method !== 'GET') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
         return sendJson(response, 200, service.queue(parseQueueQuery(query)));
+      }
+      if (path === `${base}/job`) {
+        if (request.method !== 'GET') return rejectReadOnlyMethod(response);
+        validateParameters(query, ['routeId', 'jobId']);
+        const routeId = query.get('routeId');
+        const jobId = query.get('jobId');
+        if (!isContextValue(routeId) || jobId === null || !jobUuid.test(jobId)) invalidQuery();
+        const job = service.job(routeId, jobId);
+        if (!job) throw new OperationsError(404, 'JOB_NOT_FOUND', 'That job does not exist in the selected route.');
+        return sendJson(response, 200, job);
       }
       if (path === `${base}/audit`) {
         if (request.method !== 'GET') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');

@@ -142,6 +142,89 @@ test('intake status limits each caller to its own status metadata and indistingu
   }
 }));
 
+test('all named operators can read one exact job beyond the queue page with route isolation', () => inWorkspace(async (directory) => {
+  const path = join(directory, 'operations.sqlite');
+  let now = 1000;
+  const store = new OperationsStore(path, Buffer.alloc(32, 42), () => now);
+  const gateStore = new SqliteGateStore(':memory:');
+  const operators = ['admin', 'reviewer', 'dispatcher', 'observer'].map((role) => ({
+    id: role, role, token: `synthetic-job-read-${role}-operator-token`,
+  }));
+  const observer = operators.find(({ role }) => role === 'observer').token;
+  let server;
+  try {
+    makeRoute(store, routeA);
+    makeRoute(store, routeB);
+    const service = new DaleelOperations({
+      mode: 'testnet', tenantId: 'private-customer-tenant', store, gateStore, allowedSupplierOrigins: [supplierOrigin],
+      chain: { async read() { throw new Error('Job lookup must never read chain authority.'); } },
+    });
+    server = await listenOperationsHttp({ service, operators, intake: [{ token: tokenA, routeId: routeA }], port: 0 });
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const { id } = expect(await request(origin, 'intake', tokenA, ticket('private-source-request')), 201);
+    now++;
+    const { id: newest } = expect(await request(origin, 'intake', tokenA, ticket('newer-source-request')), 201);
+    const other = store.enqueue({ routeId: routeB, ...ticket('other-route-job') }, actor).job.id;
+    assert.deepEqual(expect(await request(origin, `queue?routeId=${routeA}&limit=1`, observer), 200).jobs.map((job) => job.id), [newest]);
+
+    const pathFor = (route, job) => `job?${new URLSearchParams({ routeId: route, jobId: job })}`;
+    const requestJob = (route, job, bearer = observer) => request(origin, pathFor(route, job), bearer);
+    const pathToJob = pathFor(routeA, id);
+    const expected = {
+      id, routeId: routeA, requestId: 'private-source-request', subject: 'Private ticket subject', status: 'queued',
+      createdAt: 1000, updatedAt: 1000, attempts: 0,
+    };
+
+    const writable = new DatabaseSync(path);
+    try {
+      writable.prepare("UPDATE ops_jobs SET payload = x'00' WHERE id = ?").run(id);
+      writable.prepare("UPDATE ops_jobs SET subject = x'00' WHERE id = ?").run(other);
+    } finally { writable.close(); }
+    assert.throws(() => store.getJob(other), { code: 'STORE_RECORD_UNREADABLE' });
+
+    for (const { token } of operators) {
+      const response = await requestJob(routeA, id.toUpperCase(), token);
+      assert.deepEqual(expect(response, 200), expected);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+    }
+    assert.deepEqual(service.job(routeA, id), expected);
+    assert.equal(service.job(routeA, other), undefined);
+    const missing = expect(await requestJob(routeA, randomUUID()), 404, 'JOB_NOT_FOUND');
+    assert.deepEqual(expect(await requestJob(routeA, other), 404, 'JOB_NOT_FOUND'), missing);
+    assert.deepEqual(expect(await requestJob(routeB, id), 404, 'JOB_NOT_FOUND'), missing);
+    assert.deepEqual(expect(await requestJob('unrecognized-route', id), 404, 'JOB_NOT_FOUND'), missing);
+    expect(await requestJob(routeA, id, tokenA), 401, 'UNAUTHORIZED');
+    expect(await request(origin, pathToJob), 401, 'UNAUTHORIZED');
+    for (const endpoint of [
+      'job', `job?routeId=${routeA}`, `job?jobId=${id}`, `job?routeId=&jobId=${id}`, `job?routeId=${routeA}&jobId=invalid`,
+      `${pathToJob}&jobId=${id}`, `${pathToJob}&routeId=${routeB}`, `${pathToJob}&summary=compact`,
+    ]) {
+      expect(await request(origin, endpoint, observer), 400, 'INVALID_QUERY');
+    }
+    const wrongMethod = await request(origin, pathToJob, observer, {}, 'POST');
+    expect(wrongMethod, 405, 'METHOD_NOT_ALLOWED');
+    assert.equal(wrongMethod.headers.get('allow'), 'GET');
+
+    now = 1500;
+    const claim = store.claim(id, actor);
+    const result = { status: 'uncertain', reason: 'DELIVERY_RECONCILIATION_REQUIRED', evidenceId: 'original-evidence' };
+    store.settle(id, claim.claimId, result, actor);
+    now = 2000;
+    store.resolve(id, 'completed', actor, 'Reviewed supplier outcome.', 'acknowledged-receipt-id');
+    assert.deepEqual(expect(await requestJob(routeA, id), 200), {
+      ...expected, status: 'delivered', attempts: 1, updatedAt: 2000, result,
+      resolution: { outcome: 'completed', note: 'Reviewed supplier outcome.', receiptId: 'acknowledged-receipt-id', resolvedAt: 2000 },
+    });
+  } finally {
+    try {
+      if (server) await new Promise((done, fail) => server.close((error) => error ? fail(error) : done()));
+    } finally {
+      gateStore.close();
+      store.close();
+    }
+  }
+}));
+
 test('draining and retired routes retain status reads for configured intake credentials across restarts', () => inWorkspace(async (directory) => {
   const file = join(directory, 'intake.json');
   const state = join(directory, 'state');
