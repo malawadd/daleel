@@ -47,6 +47,33 @@ The job-count regression test checks those plans, compares fleet and queue resul
 
 Operations saves the observed custody stop or local pause before converting existing jobs. The pause action acknowledges after its first bounded write. The service writes up to 64 jobs at a time, yields to incoming requests between transactions, and stops the old work when a new review or route version takes over. Each transaction stores its job state, queue counts, and encrypted audit entries together. During this transition, some existing rows can still appear queued under a route that has already stopped releases. New intake on that route writes its own held job and audits atomically. On restart, the service uses the saved hold condition to pick up remaining rows.
 
+### Run the hold benchmark locally
+
+From a release checkout with its normal project dependencies installed, build and run the benchmark with Node 24. The quick check uses 512 queued jobs and four signed first attempts per source. The full stress run uses 100,000 queued jobs and eight first attempts per source. Choose `--full` explicitly. Seeding the full queue commits one job at a time and can take several minutes before the timed pause begins.
+
+```sh
+npm run build
+node scripts/operations-hold-benchmark.mjs --quick
+node scripts/operations-hold-benchmark.mjs --full
+```
+
+The runner creates temporary SQLite databases and uses only loopback HTTP, synthetic signed Intercom and Dixa events, and generated local credentials. Operations runs in a separate process from the webhook listeners. A warm-up Intercom delivery adds one job before the pause. As Operations begins marking the backlog, the runner sends the Intercom burst to the paused route and the Dixa burst to an independent route. It records pause and fleet acknowledgement times and the time to finish marking the backlog. After replay and reopening SQLite, it checks exact job counts, one encrypted hold audit per held job, one queue audit per Dixa job, and one job per source event. It removes its temporary state after the run. This workload exercises both connector implementations without vendor accounts or public network access. You can repeat it from a compatible tagged checkout on the same host and runtime to compare runs under the same settings.
+
+One full run of the public runner used Node 24.22.3 and SQLite 3.54.1 on Windows with an Intel Core i7-8550U. Seeding took 12.1 minutes. The timed portion produced these results.
+
+| Measurement | Full run |
+| --- | ---: |
+| Pause API acknowledgement | 48.57 ms |
+| Fleet read | 77.21 ms |
+| Signed Intercom first attempts | 8 of 8, HTTP 202 in 56.26–88.28 ms |
+| Signed Dixa first attempts | 8 of 8, HTTP 200 in 61.56–94.02 ms |
+| Backlog materialization | 99.26 s over 1,563 batches |
+| Slowest hold batch | 2.13 s |
+
+All 16 signed replays kept their existing job IDs. Reopening the databases confirmed 100,009 held jobs, zero queued jobs on the paused route, one encrypted hold audit for each held job, and eight queued jobs with eight queue audits on the independent route.
+
+### Matched hold measurements
+
 A matched check replayed a synthetic route with 100,000 queued jobs from identical SQLite files. The Operations server and signed Intercom connector ran in separate processes on the same Node 24.22.3 and SQLite 3.54.1 Windows host. During the same pause, eight signed Intercom notifications arrived on the paused route, eight route-bound requests reached a different route, and a named observer requested the fleet. This measured local HTTP with full WAL transaction durability.
 
 | Measurement | Single transaction | Bounded hold |
@@ -60,4 +87,28 @@ A matched check replayed a synthetic route with 100,000 queued jobs from identic
 
 The connector allows 2.5 seconds for its Operations write within Intercom's five-second acknowledgement window. All retries retained one job each. The bounded run completed 1,563 batches and recorded exactly 100,009 held jobs and matching audits, including one warm-up and eight measured events. Its slowest individual batch was 2.18 seconds on this host. Batching trades total backlog completion time for availability of intake and reads, so a slow storage device can still cause retries. These are single matched local runs with small ticket metadata. [Intercom webhook delivery guidance](https://developers.intercom.com/docs/references/2.14/webhooks/webhook-models)
 
-A later matched repeat with Node 24.23.0 ran the single-transaction baseline and the current direct-loopback intake on identical regenerated 100,000-job databases. The pause response fell from 51.07 seconds to 28 ms. The eight signed Intercom events went from zero successful first attempts to eight, with successful responses in 28–989 ms. Intake on the other route took 17–971 ms and the fleet read took 43 ms. The background hold finished in 83.96 seconds and the reopened ledger contained exactly 100,009 held jobs and their encrypted hold audits. Concurrent traffic and storage timing still affect individual acknowledgements.
+A later matched repeat used copies of one regenerated fixture on the same host and runtime. The single-transaction baseline was `6fcb019` and the direct-loopback checkout was `ed94b57`. The second route received plain route-bound intake in this historical comparison. Both reopened with 100,009 distinct held jobs and matching encrypted hold audits.
+
+| Measurement | Single transaction | Direct loopback with bounded hold |
+| --- | ---: | ---: |
+| Pause API acknowledgement | 51.07 s | 28 ms |
+| Signed Intercom first-attempt successes | 0 of 8 | 8 of 8 |
+| Signed Intercom response time | 2.51–2.54 s, HTTP 503 | 28–989 ms, HTTP 202 |
+| Intake acknowledgement on the other route | 50.94–51.04 s | 17–971 ms |
+| Fleet read | 51.03 s | 43 ms |
+| All preexisting jobs recorded as held | 51.00 s | 83.96 s |
+
+An additional current-checkout run sent eight signed Intercom events and eight signed Dixa events. Each connector accepted seven on the first attempt and returned one `503` near its 2.5-second intake timeout. Both timed-out deliveries were already durable when replayed, and their replays retained the existing jobs.
+
+### Hold batch size
+
+One same-seed comparison with concurrent signed Intercom and Dixa input recorded all 16 first-attempt successes at both batch sizes.
+
+| Measurement | 32 jobs per transaction | 64 jobs per transaction |
+| --- | ---: | ---: |
+| Slowest first Intercom acknowledgement | 100 ms | 371 ms |
+| Slowest first Dixa acknowledgement | 104 ms | 368 ms |
+| Slowest hold transaction | 3.97 s | 5.57 s |
+| Time to finish the background hold | 115.82 s | 140.61 s |
+
+An instrumented second comparison captured the first 384 hold transactions at each size with WAL, `synchronous=FULL`, and SQLite’s 1,000-page autocheckpoint threshold. The 32-row trial’s slowest chunk spent 3.59 of 3.60 seconds in `COMMIT` and backfilled 1,065 WAL frames. The 64-row trial’s slowest chunk spent 1.55 of 1.57 seconds in an ordinary `COMMIT`. The first-attempt latency ordering reversed in that comparison, and median host CPU usage during the samples was 95% for 32 rows and 35% for 64. Longest delays occurred in `COMMIT` in both checkpoint cases. The latency reversal and different host loads make the batch-size effect inconclusive. Daleel uses 64 jobs per hold transaction. [SQLite WAL checkpoint and sync behavior](https://sqlite.org/wal.html#performance_considerations)
