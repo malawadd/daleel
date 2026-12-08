@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { createOperationsIntakeClient } from '../dist/index.js';
 import { MAX_JOB_BYTES } from '../dist/protocol.js';
+import { MAX_OPERATIONS_INTAKE_REQUEST_BYTES } from '../dist/operations/intake-contract.js';
 import { jobStatuses } from '../dist/operations/types.js';
 import { startDaleelOperations } from '../scripts/operations.mjs';
 
 const spec = JSON.parse(await readFile(new URL('../docs/operations-intake.openapi.json', import.meta.url), 'utf8'));
 const enqueuePath = '/v1/operations/intake';
 const statusPath = '/v1/operations/intake/status';
+const contractPath = '/v1/operations/intake/contract';
 const routeId = 'contracted-route';
 const intakeToken = 'synthetic-openapi-contracted-route-bearer';
 const uncontractedToken = 'synthetic-openapi-legacy-route-bearer';
@@ -37,9 +40,9 @@ function expectContract(operation, result, status, error) {
   for (const [name, field] of Object.entries(base.properties)) {
     const rules = { ...dereference(field), ...refinement?.properties?.[name] };
     const value = result.body[name];
-    if (rules.type === 'integer') assert(Number.isSafeInteger(value) && value >= rules.minimum);
-    else assert.equal(typeof value, rules.type);
-    if (rules.pattern) assert.match(value, new RegExp(rules.pattern));
+    if (rules.type === 'integer') assert(Number.isSafeInteger(value) && (rules.minimum === undefined || value >= rules.minimum));
+    else if (typeof rules.type === 'string') assert.equal(typeof value, rules.type);
+    if (rules.pattern && value !== null) assert.match(value, new RegExp(rules.pattern));
     if (rules.enum) assert(rules.enum.includes(value));
     if (Object.hasOwn(rules, 'const')) assert.equal(value, rules.const);
   }
@@ -50,21 +53,22 @@ function expectContract(operation, result, status, error) {
   return result.body;
 }
 
-test('the OpenAPI contract matches the real route-bound intake and status endpoints', async () => {
+test('the OpenAPI contract matches the real route-bound intake, status and contract endpoints', async () => {
   assert.match(spec.openapi, /^3\.1\./);
-  assert.deepEqual(Object.keys(spec.paths).sort(), [enqueuePath, statusPath]);
+  assert.deepEqual(Object.keys(spec.paths).sort(), [enqueuePath, contractPath, statusPath]);
   assert.deepEqual(spec.security, [{ routeIntakeBearer: [] }]);
   assert.equal(spec.components.securitySchemes.routeIntakeBearer.scheme, 'bearer');
   assert.deepEqual([...spec.components.schemas.JobState.enum].sort(), [...jobStatuses].sort());
   const post = spec.paths[enqueuePath].post;
   const get = spec.paths[statusPath].get;
+  const discovery = spec.paths[contractPath].get;
   const submission = dereference(post.requestBody.content['application/json'].schema);
   assert.deepEqual(submission.required, ['requestId', 'subject', 'payload']);
   assert.equal(get.parameters.length, 1);
   assert.equal(get.parameters[0].name, 'jobId');
   assert.equal(get.parameters[0].required, true);
   assert.match(post.requestBody.description, new RegExp(MAX_JOB_BYTES.toLocaleString('en-US')));
-  const totalBodyBytes = MAX_JOB_BYTES + 8192;
+  const totalBodyBytes = MAX_OPERATIONS_INTAKE_REQUEST_BYTES;
   assert.match(post.requestBody.description, new RegExp(totalBodyBytes.toLocaleString('en-US')));
 
   const temp = resolve(tmpdir());
@@ -97,9 +101,26 @@ test('the OpenAPI contract matches the real route-bound intake and status endpoi
       type: 'connect', name: 'Narrow sandbox route', supplierToken: offer.supplierToken, policy: { ...offer.policy, routeId },
       intakeContract: { version: 1, fields: [
         { name: 'ticketId', type: 'string', required: true, maxBytes: 16 },
-        { name: 'eventType', type: 'string', required: true, maxBytes: 32 },
+        { name: 'eventType', type: 'string', required: true },
       ] },
     });
+
+    const contract = { version: 1, fields: [
+      { name: 'eventType', type: 'string', required: true, maxBytes: 256 },
+      { name: 'ticketId', type: 'string', required: true, maxBytes: 16 },
+    ] };
+    const limits = { maxPayloadBytes: MAX_JOB_BYTES, maxRequestBytes: totalBodyBytes };
+    const contractDigest = `sha256:${createHash('sha256').update(JSON.stringify(contract), 'utf8').digest('hex')}`;
+    const discovered = { contract, contractDigest, ...limits };
+    const unrestricted = { contract: null, contractDigest: null, ...limits };
+    assert.deepEqual(expectContract(discovery, await request(contractPath), 200), discovered);
+    assert.deepEqual(expectContract(discovery, await request(contractPath, { token: uncontractedToken }), 200), unrestricted);
+    expectContract(discovery, await request(contractPath, { token: missingRouteToken }), 404, 'ROUTE_NOT_FOUND');
+    expectContract(discovery, await request(contractPath, { token: running.operatorToken }), 401, 'UNAUTHORIZED');
+    expectContract(discovery, await request(`${contractPath}?routeId=support-triage`), 400, 'INVALID_QUERY');
+    expectContract(discovery, await request(contractPath, { method: 'POST' }), 405, 'METHOD_NOT_ALLOWED');
+    const client = createOperationsIntakeClient({ origin: running.origin, intakeToken });
+    assert.deepEqual(await client.contract(), discovered);
 
     const fresh = expectContract(post, await submit(ticket), 201);
     const duplicate = expectContract(post, await submit({ ...ticket, subject: ` ${ticket.subject} `,
@@ -133,11 +154,13 @@ test('the OpenAPI contract matches the real route-bound intake and status endpoi
 
     await act({ type: 'drain-route', routeId, note: 'Pause new work during exit.' });
     expectContract(post, await submit({ ...ticket, requestId: 'new-on-drain' }), 410, 'ROUTE_DRAINING');
+    assert.deepEqual(expectContract(discovery, await request(contractPath), 200), discovered);
     await act({ type: 'resolve', jobId: fresh.id, resolution: 'closed', note: 'Buyer kept this ticket.' });
     await act({ type: 'retire-route', routeId, note: 'All work accounted for.' });
     expectContract(post, await submit({ ...ticket, requestId: 'new-after-retirement' }), 410, 'ROUTE_RETIRED');
     assert.deepEqual(expectContract(post, await submit(ticket), 200), { id: fresh.id, status: 'closed', duplicate: true });
     assert.equal(expectContract(get, await status(fresh.id), 200).status, 'closed');
+    assert.deepEqual(await client.contract(), discovered);
 
     const database = new DatabaseSync(join(directory, 'operations.sqlite'));
     try { database.prepare("UPDATE ops_jobs SET subject = x'00' WHERE id = ?").run(fresh.id); }

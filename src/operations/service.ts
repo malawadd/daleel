@@ -4,13 +4,14 @@ import { DaleelGate } from '../gate.js';
 import type { AuthorityInspection } from '../gate.js';
 import { sameAccount, supplierOrigin } from '../policy.js';
 import type { ReviewedApproval } from '../policy.js';
-import { createSupplierTransport, hasExactKeys, isAccessToken, isRecord, normalizeSupplierOrigin } from '../protocol.js';
+import { createSupplierTransport, hasExactKeys, isAccessToken, isRecord, MAX_JOB_BYTES, normalizeSupplierOrigin } from '../protocol.js';
 import { reconcileSupplierReceipt, SupplierReceiptReconciliationError } from '../reconciliation.js';
 import { dispatchStorageKey } from '../store.js';
 import type { SqliteGateStore } from '../store.js';
 import type { ChainReader, DispatchResult, SupplierTransport } from '../types.js';
 import type { SignedHandoverEvidence } from './evidence.js';
-import { describeIntakeContract } from './intake-contract.js';
+import { describeIntakeContract, MAX_OPERATIONS_INTAKE_REQUEST_BYTES } from './intake-contract.js';
+import type { OpsIntakeContractInfo } from './intake-contract.js';
 import { SupplierRuntimeProbeError, verifySupplierRuntime } from './probe.js';
 import type { OperationsStore } from './store.js';
 import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot, OpsSuccessorCanary, OpsSuccessorEndpoint } from './types.js';
@@ -145,6 +146,16 @@ export class DaleelOperations {
 
   jobByRequestId(routeId: string, requestId: string): OpsJob | undefined {
     return this.options.store.getJobByRequestId(routeId, requestId);
+  }
+
+  /** Use the route ID obtained from the authenticated intake binding. */
+  intakeContract(routeId: string): OpsIntakeContractInfo | undefined {
+    const route = this.options.store.getRoute(routeId);
+    if (!route) return;
+    const limits = { maxPayloadBytes: MAX_JOB_BYTES, maxRequestBytes: MAX_OPERATIONS_INTAKE_REQUEST_BYTES };
+    return route.intakeContract && route.intakeContractDigest
+      ? { contract: route.intakeContract, contractDigest: route.intakeContractDigest, ...limits }
+      : { contract: null, contractDigest: null, ...limits };
   }
 
   handoverEvidence(routeId: string, approvalEventId?: number): SignedHandoverEvidence {

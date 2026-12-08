@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { hasExactKeys, isRecord } from '../protocol.js';
+import { hasExactKeys, isRecord, MAX_JOB_BYTES } from '../protocol.js';
+
+export const MAX_OPERATIONS_INTAKE_REQUEST_BYTES = MAX_JOB_BYTES + 8192;
 
 const fieldTypes = ['string', 'number', 'boolean'] as const;
 const fieldName = /^[a-zA-Z][a-zA-Z0-9._-]{0,63}$/;
@@ -19,6 +21,14 @@ export interface OpsIntakeContract {
   version: 1;
   fields: OpsIntakeField[];
 }
+
+export type OpsIntakeContractInfo = {
+  maxPayloadBytes: number;
+  maxRequestBytes: number;
+} & (
+  | { contract: OpsIntakeContract; contractDigest: string }
+  | { contract: null; contractDigest: null }
+);
 
 export function parseIntakeContract(input: unknown): OpsIntakeContract {
   const invalid = () => new Error('An intake contract needs 1 to 64 distinct scalar fields with supported string limits.');

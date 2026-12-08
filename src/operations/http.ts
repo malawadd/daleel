@@ -4,6 +4,7 @@ import { Held } from '../authority.js';
 import { HttpInputError, accessTokenFrom, readJsonRequest, sendJson, tokensMatch } from '../http.js';
 import { hasExactKeys, isAccessToken, isContextValue, isRecord, MAX_JOB_BYTES } from '../protocol.js';
 import { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES } from '../types.js';
+import { MAX_OPERATIONS_INTAKE_REQUEST_BYTES } from './intake-contract.js';
 import { mayPerformOperationsAction, operationsOperatorIdentity, parseOperationsOperators, requireDistinctSuccessorOperators } from './operators.js';
 import type { OperationsOperatorCredential, OperationsOperatorIdentity } from './operators.js';
 import { OperationsError } from './service.js';
@@ -250,7 +251,7 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
       if (target === `${base}/intake`) {
         if (request.method !== 'POST') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
         const binding = accessIntake(request, intake);
-        const body = await readJsonRequest(request, MAX_JOB_BYTES + 8192);
+        const body = await readJsonRequest(request, MAX_OPERATIONS_INTAKE_REQUEST_BYTES);
         if (!isRecord(body) || !hasExactKeys(body, ['requestId', 'subject', 'payload']) ||
             typeof body.requestId !== 'string' || typeof body.subject !== 'string') return invalidAction();
         validatePayload(body.payload);
@@ -264,6 +265,14 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
         const status = service.intakeStatus(routeId, jobId);
         if (!status) throw new OperationsError(404, 'JOB_NOT_FOUND', 'No job matches that ID for this intake credential.');
         return sendJson(response, 200, status);
+      }
+      if (path === `${base}/intake/contract`) {
+        const { routeId } = accessIntake(request, intake);
+        if (request.method !== 'GET') return rejectReadOnlyMethod(response);
+        if (queryStart !== -1) invalidQuery();
+        const contract = service.intakeContract(routeId);
+        if (!contract) throw new OperationsError(404, 'ROUTE_NOT_FOUND', 'That supplier route does not exist.');
+        return sendJson(response, 200, contract);
       }
       if (path !== `${base}/snapshot` && path !== `${base}/action` && path !== `${base}/queue` &&
           path !== `${base}/evidence` && path !== `${base}/audit` && path !== `${base}/operator` &&

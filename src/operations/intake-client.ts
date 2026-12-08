@@ -1,4 +1,6 @@
 import { hasExactKeys, isAccessToken, isRecord, MAX_JOB_BYTES } from '../protocol.js';
+import { describeIntakeContract, MAX_OPERATIONS_INTAKE_REQUEST_BYTES } from './intake-contract.js';
+import type { OpsIntakeContractInfo } from './intake-contract.js';
 import { jobStatuses } from './types.js';
 import type { EnqueueJob, JobStatus, OpsIntakeJobStatus } from './types.js';
 
@@ -7,6 +9,7 @@ const loopbackOrigin = /^http:\/\/(?:127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?\/?$/i
 const jobUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const requestIdentifier = /^[a-zA-Z0-9._:-]{1,128}$/;
 const maxResponseBytes = 4096;
+const maxContractResponseBytes = 8192;
 const maxTimeoutMs = 30_000;
 const maxEpochMs = 8_640_000_000_000_000;
 
@@ -66,6 +69,7 @@ export interface OperationsIntakeAcknowledgment {
 export interface OperationsIntakeClient {
   enqueue(job: OperationsIntakeSubmission, options?: OperationsIntakeRequestOptions): Promise<OperationsIntakeAcknowledgment>;
   status(jobId: string, options?: OperationsIntakeRequestOptions): Promise<OpsIntakeJobStatus>;
+  contract(options?: OperationsIntakeRequestOptions): Promise<OpsIntakeContractInfo>;
 }
 
 function trustedOrigin(value: string): URL {
@@ -92,7 +96,7 @@ function serializeJob(job: OperationsIntakeSubmission): string {
     throw new OperationsIntakeClientError('INVALID_INPUT');
   }
   if (typeof serialized !== 'string') throw new OperationsIntakeClientError('INVALID_INPUT');
-  if (Buffer.byteLength(serialized, 'utf8') > MAX_JOB_BYTES + 8192) {
+  if (Buffer.byteLength(serialized, 'utf8') > MAX_OPERATIONS_INTAKE_REQUEST_BYTES) {
     throw new OperationsIntakeClientError('BODY_TOO_LARGE');
   }
   return serialized;
@@ -102,13 +106,30 @@ function responseStatusIsValid(value: unknown): value is JobStatus {
   return jobStatuses.some((status) => status === value);
 }
 
+function readIntakeContractInfo(data: unknown): OpsIntakeContractInfo | undefined {
+  if (!isRecord(data) || !hasExactKeys(data, ['contract', 'contractDigest', 'maxPayloadBytes', 'maxRequestBytes']) ||
+      data.maxPayloadBytes !== MAX_JOB_BYTES || data.maxRequestBytes !== MAX_OPERATIONS_INTAKE_REQUEST_BYTES) return;
+  const limits = { maxPayloadBytes: data.maxPayloadBytes, maxRequestBytes: data.maxRequestBytes };
+  if (data.contract === null) return data.contractDigest === null ? { contract: null, contractDigest: null, ...limits } : undefined;
+  if (!isRecord(data.contract) || !Array.isArray(data.contract.fields)) return;
+  const fields = data.contract.fields;
+  try {
+    const { intakeContract, intakeContractDigest } = describeIntakeContract(data.contract);
+    if (data.contractDigest !== intakeContractDigest || !intakeContract.fields.every((field, index) =>
+      field.name === fields[index].name && field.maxBytes === fields[index].maxBytes)) return;
+    return { contract: intakeContract, contractDigest: intakeContractDigest, ...limits };
+  } catch {
+    return undefined;
+  }
+}
+
 function discardBody(response: Response): void {
   void response.body?.cancel().catch(() => {});
 }
 
-async function boundedResponseJson(response: Response): Promise<unknown> {
+async function boundedResponseJson(response: Response, maxBytes: number): Promise<unknown> {
   const mediaType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-  if (mediaType !== 'application/json' || Number(response.headers.get('content-length')) > maxResponseBytes || !response.body) {
+  if (mediaType !== 'application/json' || Number(response.headers.get('content-length')) > maxBytes || !response.body) {
     discardBody(response);
     return undefined;
   }
@@ -120,7 +141,7 @@ async function boundedResponseJson(response: Response): Promise<unknown> {
       const result = await reader.read();
       if (result.done) break;
       size += result.value.byteLength;
-      if (size > maxResponseBytes) {
+      if (size > maxBytes) {
         void reader.cancel().catch(() => {});
         return undefined;
       }
@@ -161,8 +182,9 @@ export function createOperationsIntakeClient({
   }
   const intake = new URL('/v1/operations/intake', endpoint);
   const statusEndpoint = new URL('/v1/operations/intake/status', endpoint);
+  const contractEndpoint = new URL('/v1/operations/intake/contract', endpoint);
 
-  async function request(url: URL, body: string | undefined, signal?: AbortSignal) {
+  async function request(url: URL, body: string | undefined, signal?: AbortSignal, maxBytes = maxResponseBytes) {
     if (signal?.aborted) throw new OperationsIntakeClientError('ABORTED');
     const deadline = AbortSignal.timeout(timeoutMs);
     const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -179,7 +201,7 @@ export function createOperationsIntakeClient({
         discardBody(response);
         throw new OperationsIntakeClientError('REDIRECT_REJECTED', response.status);
       }
-      const data = await boundedResponseJson(response);
+      const data = await boundedResponseJson(response, maxBytes);
       if (!response.ok) throw responseError(response.status, data);
       return { data, status: response.status };
     } catch (error) {
@@ -218,6 +240,12 @@ export function createOperationsIntakeClient({
         throw new OperationsIntakeClientError('INVALID_RESPONSE', status);
       }
       return { id, status: data.status, updatedAt: data.updatedAt };
+    },
+    async contract({ signal } = {}) {
+      const { data, status } = await request(contractEndpoint, undefined, signal, maxContractResponseBytes);
+      const info = status === 200 ? readIntakeContractInfo(data) : undefined;
+      if (!info) throw new OperationsIntakeClientError('INVALID_RESPONSE', status);
+      return info;
     },
   };
 }

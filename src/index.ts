@@ -30,7 +30,7 @@ export type { OperationsOperatorCredential, OperationsOperatorIdentity, Operatio
 export { SupplierRuntimeProbeError, verifySupplierRuntime } from './operations/probe.js';
 export type { SupplierRuntimeProof, VerifySupplierRuntimeOptions } from './operations/probe.js';
 export { describeIntakeContract } from './operations/intake-contract.js';
-export type { OpsIntakeContract, OpsIntakeField, OpsIntakeFieldType } from './operations/intake-contract.js';
+export type { OpsIntakeContract, OpsIntakeContractInfo, OpsIntakeField, OpsIntakeFieldType } from './operations/intake-contract.js';
 export { createOperationsIntakeClient, OperationsIntakeClientError } from './operations/intake-client.js';
 export type {
   OperationsIntakeAcknowledgment, OperationsIntakeClient, OperationsIntakeClientErrorCode, OperationsIntakeClientOptions,

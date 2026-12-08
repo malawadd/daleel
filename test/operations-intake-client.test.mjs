@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { createOperationsIntakeClient, OperationsIntakeClientError } from '../dist/index.js';
+import { describeIntakeContract, MAX_OPERATIONS_INTAKE_REQUEST_BYTES } from '../dist/operations/intake-contract.js';
+import { MAX_JOB_BYTES } from '../dist/protocol.js';
 import { fixtureIntakeToken, startDaleelOperations } from '../scripts/operations.mjs';
 
 const syntheticToken = 'synthetic-route-level-client-token-secret';
@@ -166,6 +168,54 @@ test('client validates successful response shapes and caps both fixed-length and
     mode = 'bad-ack';
     await assert.rejects(client.enqueue(ticket), isError('INVALID_RESPONSE', 201));
   } finally { await endpoint.close(); }
+});
+
+test('contract discovery validates scope, digest, limits and the bounded response', async () => {
+  const fields = Array.from({ length: 64 }, (_, index) => ({
+    name: `f${String(index).padStart(2, '0')}${'x'.repeat(61)}`, type: 'string', required: false, maxBytes: 1024,
+  }));
+  const { intakeContract, intakeContractDigest } = describeIntakeContract({ version: 1, fields });
+  const contract = { contract: intakeContract, contractDigest: intakeContractDigest,
+    maxPayloadBytes: MAX_JOB_BYTES, maxRequestBytes: MAX_OPERATIONS_INTAKE_REQUEST_BYTES };
+  const valid = JSON.stringify(contract);
+  assert(Buffer.byteLength(valid) > 4096 && Buffer.byteLength(valid) <= 8192);
+  let body = valid;
+  let chunked = false;
+  const server = await openHandler((request, response) => {
+    assert.equal(request.method, 'GET');
+    assert.equal(request.url, '/v1/operations/intake/contract');
+    assert.equal(request.headers.authorization, `Bearer ${syntheticToken}`);
+    response.writeHead(200, { 'content-type': 'application/json',
+      ...(!chunked && { 'content-length': Buffer.byteLength(body) }) });
+    if (chunked) {
+      response.write(body.slice(0, 4096));
+      response.end(body.slice(4096));
+    } else response.end(body);
+  });
+  const client = createOperationsIntakeClient({ origin: server.origin, intakeToken: syntheticToken });
+  try {
+    assert.deepEqual(await client.contract(), contract);
+    for (const malformed of [
+      { ...contract, supplierToken: 'unexpected-private-supplier-token' },
+      { ...contract, contractDigest: `sha256:${'a'.repeat(64)}` },
+      { ...contract, maxPayloadBytes: MAX_JOB_BYTES - 1 },
+      { ...contract, contract: null },
+      { ...contract, contract: { version: 1, fields: [...intakeContract.fields].reverse() } },
+    ]) {
+      body = JSON.stringify(malformed);
+      await assert.rejects(client.contract(), isError('INVALID_RESPONSE', 200));
+    }
+    const unnormalized = { version: 1, fields: [{ name: 'name', type: 'string', required: true }] };
+    body = JSON.stringify({ ...contract, contract: unnormalized, contractDigest: describeIntakeContract(unnormalized).intakeContractDigest });
+    await assert.rejects(client.contract(), isError('INVALID_RESPONSE', 200));
+    body = valid.padEnd(8193, ' ');
+    await assert.rejects(client.contract(), isError('INVALID_RESPONSE', 200));
+    chunked = true;
+    await assert.rejects(client.contract(), isError('INVALID_RESPONSE', 200));
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(client.contract({ signal: controller.signal }), isError('ABORTED'));
+  } finally { await server.close(); }
 });
 
 test('client deadlines cover streamed bodies and caller cancellation remains private', async () => {

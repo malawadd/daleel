@@ -4,6 +4,12 @@ When connecting a supplier, the customer’s administrator can declare which fie
 
 A contract declares between 1 and 64 named fields. Each field specifies `string`, `number`, or `boolean` and whether it is required. String fields default to a maximum of 256 UTF-8 bytes. Set `maxBytes` between 1 and 1024 to choose a different limit for a string. Numeric values must be finite. The payload must be a single object with every required field and only the declared fields. The declared scope governs payload shape and size. The upstream request ID and the operator-visible subject keep their existing behavior.
 
+## Discover the configured contract
+
+Send `GET /v1/operations/intake/contract` with the same route-bound intake bearer used for POST intake. The response contains `contract`, `contractDigest`, `maxPayloadBytes` of 65,536, and `maxRequestBytes` of 73,728. The limits count UTF-8 bytes in the serialized JSON payload value and the entire request body, respectively. The response excludes route IDs, credentials, and job records.
+
+Both contract fields are `null` when the buyer left the route uncontracted. The bearer still provides discovery while a route drains or after it retires. If the configured route does not exist, Operations returns `404 ROUTE_NOT_FOUND`. The endpoint accepts no query string. [OpenAPI contract](operations-intake.openapi.json) · [TypeScript client](operations-intake-client.md#discover-the-route-contract)
+
 ## Zendesk metadata example
 
 Use this value for `intakeContract` when connecting a route that accepts metadata projected by the [Zendesk adapter](zendesk.md). The trigger format provides the two required fields. Native events can also carry the optional metadata.

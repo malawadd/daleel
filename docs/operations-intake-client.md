@@ -37,6 +37,10 @@ The client follows the configured origin only, rejects redirects, and validates 
 
 An intake acknowledgement records acceptance by the customer queue. A job may stay held while an operator verifies the supplier and decides whether to release it. When a status is `uncertain`, keep the existing job ID for reconciliation. [Intake status semantics](operations-intake-status.md)
 
+## Discover the route contract
+
+Call `await intake.contract()` to read `{ contract, contractDigest, maxPayloadBytes, maxRequestBytes }` before mapping source data to the buyer's route. A configured contract includes sorted field names, required flags, types, and byte limits for strings. Without a buyer-declared contract, both `contract` and `contractDigest` are `null`. Global byte limits still apply. The client verifies the normalized schema and its digest before returning it. `contract()` accepts the same optional cancellation signal as `status()`. [Route contract format](operations-intake-contracts.md)
+
 ## Run the Node example
 
 Start the local Operations fixture on port 4410. Pause the Support triage route using the operator console or operator API, then run the upstream example in a separate terminal.

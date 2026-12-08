@@ -3,7 +3,7 @@
   "info": {
     "title": "Daleel Operations intake API",
     "version": "1",
-    "description": "A source system can enqueue work and check its status. The intake bearer selects the buyer's supplier route. Enqueue acknowledges storage in the buyer's queue. Operators explicitly release selected jobs, and supplier delivery is tracked separately."
+    "description": "A source system can discover its intake contract, enqueue work, and check status. The intake bearer selects the buyer's supplier route. Enqueue acknowledges storage in the buyer's queue. Operators explicitly release selected jobs, and supplier delivery is tracked separately."
   },
   "servers": [
     {
@@ -13,6 +13,53 @@
   ],
   "security": [{ "routeIntakeBearer": [] }],
   "paths": {
+    "/v1/operations/intake/contract": {
+      "get": {
+        "operationId": "readOperationsIntakeContract",
+        "summary": "Discover the bearer’s intake contract",
+        "description": "Send the route-bound intake bearer and no query string. Returns the buyer’s normalized declared field schema and digest, or null for both on a route without a contract. The global UTF-8 byte limits apply in both cases. Discovery remains available for draining and retired routes while their intake credential is configured. No route, job, or supplier identifiers or credentials are returned.",
+        "responses": {
+          "200": {
+            "description": "Configured intake scope and maximum request sizes.",
+            "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IntakeContractInfo" } } }
+          },
+          "400": {
+            "description": "Contract discovery accepts no query parameters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/IntakeError" },
+                    { "properties": { "error": { "const": "INVALID_QUERY" } } }
+                  ]
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": {
+            "description": "The bearer’s provisioned route does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/IntakeError" },
+                    { "properties": { "error": { "const": "ROUTE_NOT_FOUND" } } }
+                  ]
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "The contract path accepts GET.",
+            "headers": { "Allow": { "schema": { "const": "GET" } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MethodError" } } }
+          },
+          "500": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/v1/operations/intake": {
       "post": {
         "operationId": "enqueueOperationsJob",
@@ -292,7 +339,7 @@
             "description": "Operator-visible label with at least one non-whitespace character. Operations limits it to 160 UTF-16 code units before trimming surrounding whitespace."
           },
           "payload": {
-            "description": "Any JSON value on a route without an intake contract. If the buyer configured an [intake contract](operations-intake-contracts.md), the payload must be an object with only the declared fields, their required values and types, and the route's UTF-8 byte limits. Ask the buyer for the specific route contract."
+            "description": "Any JSON value on a route without an intake contract. If the buyer configured an [intake contract](operations-intake-contracts.md), the payload must be an object with only the declared fields, their required values and types, and the route's UTF-8 byte limits. Use the route-bound intake contract endpoint to discover the constraints before submitting."
           }
         }
       },
@@ -315,6 +362,55 @@
           "status": { "$ref": "#/components/schemas/JobState" },
           "updatedAt": { "type": "integer", "format": "int64", "minimum": 0, "description": "Last Operations update in Unix milliseconds." }
         }
+      },
+      "IntakeContractInfo": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["contract", "contractDigest", "maxPayloadBytes", "maxRequestBytes"],
+        "properties": {
+          "contract": {
+            "oneOf": [{ "$ref": "#/components/schemas/NormalizedIntakeContract" }, { "type": "null" }]
+          },
+          "contractDigest": {
+            "type": ["string", "null"],
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "SHA-256 of the normalized contract JSON as UTF-8, or null when no contract is configured."
+          },
+          "maxPayloadBytes": { "type": "integer", "const": 65536, "description": "Maximum UTF-8 bytes of the serialized JSON payload value." },
+          "maxRequestBytes": { "type": "integer", "const": 73728, "description": "Maximum UTF-8 bytes of the complete POST request body." }
+        },
+        "if": { "properties": { "contract": { "type": "null" } } },
+        "then": { "properties": { "contractDigest": { "type": "null" } } },
+        "else": { "properties": { "contractDigest": { "type": "string" } } }
+      },
+      "NormalizedIntakeContract": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["version", "fields"],
+        "properties": {
+          "version": { "type": "integer", "const": 1 },
+          "fields": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "description": "Fields have distinct names and are sorted by name. String limits are explicit in the normalized response.",
+            "items": { "$ref": "#/components/schemas/NormalizedIntakeField" }
+          }
+        }
+      },
+      "NormalizedIntakeField": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "type", "required"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,63}$" },
+          "type": { "type": "string", "enum": ["string", "number", "boolean"] },
+          "required": { "type": "boolean" },
+          "maxBytes": { "type": "integer", "minimum": 1, "maximum": 1024, "description": "Maximum UTF-8 bytes in the decoded string value." }
+        },
+        "if": { "properties": { "type": { "const": "string" } } },
+        "then": { "required": ["maxBytes"] },
+        "else": { "not": { "required": ["maxBytes"] } }
       },
       "IntakeError": {
         "type": "object",
