@@ -47,13 +47,13 @@ try {
     import assert from 'node:assert/strict';
     import {
       attachRequestDrain, createLoopbackSupplierWorker, createOperationsIntakeClient, DaleelOperations, listenDixaWebhook,
-      listenIntercomWebhook, listenZendeskWebhook, preflightConcordiumSupplier,
+      listenIntercomWebhook, listenJiraWebhook, listenZendeskWebhook, preflightConcordiumSupplier,
       verifyHandoverEvidence, verifyHandoverEvidenceOnTestnet, verifySupplierReceipt,
     } from '@malawadd/daleel';
     import { verifyHandoverEvidenceWeb } from '@malawadd/daleel/evidence-web';
     for (const api of [
       attachRequestDrain, createLoopbackSupplierWorker, createOperationsIntakeClient, DaleelOperations, listenDixaWebhook,
-      listenIntercomWebhook, listenZendeskWebhook, preflightConcordiumSupplier,
+      listenIntercomWebhook, listenJiraWebhook, listenZendeskWebhook, preflightConcordiumSupplier,
       verifyHandoverEvidence, verifyHandoverEvidenceOnTestnet, verifyHandoverEvidenceWeb, verifySupplierReceipt,
     ]) {
       assert.equal(typeof api, 'function');
