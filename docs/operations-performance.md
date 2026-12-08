@@ -45,6 +45,23 @@ The job-count regression test checks those plans, compares fleet and queue resul
 
 ## Large route holds and webhook intake
 
+### Concurrent intake commits
+
+Operations groups ready intake requests in batches of up to 16 on the next event-loop turn. It responds only after the full SQLite commit. Each request keeps its own intake contract, held status, audit records, and exact request-ID deduplication. A database failure rolls back the batch. Operations admits up to 128 waiting requests and responds with retryable `503` at the bound. Retry with the original request ID. The job store still uses `synchronous=FULL`.
+
+Run `node scripts/operations-fleet-benchmark.mjs --quick --burst` from a built checkout. This measures 100 serial acknowledgements and 60 bursts of 16 authenticated HTTP writes across eight routes, with one fleet read per burst. Two passes used the same Node 24.23.0, SQLite 3.54.1, Windows host, and local disk. The baseline was `6ad5627`; the batch checkout was `6742061`. The order was batch, baseline, baseline, batch. Each run verified the final job count.
+
+| Local p95 | First comparison, baseline → batch | Reversed order, baseline → batch |
+| --- | ---: | ---: |
+| Concurrent intake acknowledgement | 338.40 → 38.54 ms | 145.37 → 35.55 ms |
+| Fleet read during a burst | 335.99 → 36.44 ms | 143.36 → 32.95 ms |
+| Whole 16-write burst and fleet read | 340.50 → 40.21 ms | 146.26 → 36.40 ms |
+| Serial intake acknowledgement | 63.64 → 4.73 ms | 4.55 → 3.98 ms |
+
+The serial baseline varied with disk activity. These local numbers cover authenticated intake through durable queue acceptance. Measure remote webhook and supplier delivery separately in the buyer’s deployment.
+
+### Background queue holds
+
 Operations saves the observed custody stop or local pause before converting existing jobs. The pause action acknowledges after its first bounded write. The service writes up to 64 jobs at a time, yields to incoming requests between transactions, and stops the old work when a new review or route version takes over. Each transaction stores its job state, queue counts, and encrypted audit entries together. During this transition, some existing rows can still appear queued under a route that has already stopped releases. New intake on that route writes its own held job and audits atomically. On restart, the service uses the saved hold condition to pick up remaining rows.
 
 ### Run the hold benchmark locally
