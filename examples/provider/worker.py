@@ -18,6 +18,9 @@ DIGEST_HEADER = "X-Daleel-Request-SHA256"
 MAX_BODY = 73_728
 SCOPE = ("tenantId", "routeId", "action", "requestId")
 HEX_DIGEST = re.compile(r"[a-f0-9]{64}")
+REFERENCE_FIELDS = ("ticketId", "conversationId", "issueId", "resourceId")
+SUPPORT_ID = re.compile(r"[A-Za-z0-9._:-]{1,96}")
+RESOURCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
 
 def canonical(data):
@@ -26,10 +29,12 @@ def canonical(data):
 
 def classify(job):
     if not isinstance(job, dict):
-        raise ValueError("A ticket or conversation ID is required")
-    reference = job.get("ticketId", job.get("conversationId"))
-    if not isinstance(reference, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,96}", reference):
-        raise ValueError("Invalid ticket or conversation ID")
+        raise ValueError("A work reference is required")
+    field = next((field for field in REFERENCE_FIELDS if field in job), None)
+    reference = job.get(field)
+    pattern = RESOURCE_ID if field == "resourceId" else SUPPORT_ID
+    if not isinstance(reference, str) or not pattern.fullmatch(reference):
+        raise ValueError("Invalid work reference")
     return "delivery" if job.get("category") == "delivery" else "general"
 
 

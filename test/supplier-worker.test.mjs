@@ -228,8 +228,11 @@ test('the Python worker commits once and the supplier recovers a lost acknowledg
     });
     assert.equal(stale.status, 404);
     await run({ ...context, requestId: 'legacy-ticket' }, ticket);
+    await run({ ...context, requestId: 'new-issue' }, { issueId: '685de91e-64ee-4dee-b76e-dc47a4f5655d', eventType: 'issue.created' });
+    await run({ ...context, requestId: 'standard-source' }, { sourceId: 'partner', resourceId: 'a'.repeat(128), eventType: 'task.ready' });
+    await assert.rejects(run({ ...context, requestId: 'oversize-reference' }, { resourceId: 'a'.repeat(129) }), /did not confirm/);
     assert.deepEqual(db.prepare('SELECT classification FROM completed ORDER BY classification').all().map(({ classification }) => classification),
-      ['delivery', 'general']);
+      ['delivery', 'general', 'general', 'general']);
   } finally {
     db.close();
   }
