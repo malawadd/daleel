@@ -2,13 +2,13 @@
 
 Daleel gives customers control over queued work when a third-party agent changes operators. It checks finalized Concordium ownership and runtime keys, holds work during a change, and lets a customer approve the new binding. The customer's selected jobs are then encrypted for the runtime key that proved control. The agent ID and supplier URL can stay the same through a handover.
 
-The full Operations workflow passed on Concordium Testnet agent **2006**. Two jobs remained held after transfer and through a restart. A stale review was rejected. After explicit successor approval, only one selected job went to the successor and received a receipt. [Public evidence](docs/operations-testnet-evidence.json) · [Transfer on CCDExplorer](https://ccdexplorer.io/testnet/transaction/85089015df99f57c7a1629592f0fb11b6af000fb7cac378e6e31d35c3b81f9c1)
+On Concordium Testnet agent **2006**, two jobs remained held after transfer and through a restart. After explicit approval, only the selected job went to the successor. On agent **2044**, Daleel recovered a signed receipt from the original supplier after the successor attached its key. The buyer verified the saved delivery without another execution. [Selected release evidence](docs/operations-testnet-evidence.json) · [Historical receipt evidence](docs/operations-historical-receipt-evidence.json)
 
 [Watch the Operations walkthrough](https://github.com/malawadd/daleel/releases/download/v0.2.0/Daleel-Operations-Walkthrough.mp4) · [Original Testnet walkthrough](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
 
 ## Run Daleel Operations
 
-Operations is the customer workspace. Connect a supplier, accept tickets from a route-bound intake, review an authority change, release or close queued jobs, and download signed handover evidence. The queue, reviews, and receipts survive restart. [Operations setup](docs/operations.md)
+Connect a supplier, accept work from a route-bound intake, review an authority change, and release or close selected jobs. Approvals and receipts survive restart. The console can export signed, redacted evidence for local verification at `/verify`. [Operations setup](docs/operations.md)
 
 Use Node.js 24. Install both workspaces, then start the production-built console with a fictional supplier and a local practice queue.
 
@@ -60,12 +60,14 @@ const result = await gate.dispatch(
 ```
 
 - [Node and Python quickstarts](examples/README.md) show direct SDK use and the authenticated local HTTP sidecar.
-- [Zendesk intake](docs/zendesk.md) queues signed ticket metadata through native events or a ticket-created trigger. The generic intake API accepts jobs from another source on a route-bound token.
+- [Typed intake client](docs/operations-intake-client.md) lets an upstream application queue jobs and check their status using its route credential.
+- [Zendesk intake](docs/zendesk.md) accepts signed Ticket Created events and scoped triggers. [Intercom intake](docs/intercom.md) accepts signed events for a dedicated ticket type.
 - [MCP example](examples/customer-mcp/README.md) puts Daleel inside a customer MCP tool and controls whether a supplier MCP tool executes.
+- [One-route pilot](docs/pilot.md) covers buyer-owned routing, separate operator roles, rollout acceptance, and fallback. [Market research](docs/market-research.md) compares alternative controls and identifies prospects to validate the fit.
+- [Private team console](docs/operations-oidc.md) maps authenticated identities to distinct Operations roles. [Two-person handover](docs/operations-two-person.md) can require a different operator for release.
 - [Supplier preflight](docs/mainnet-preflight.md) checks a public agent's registry attachment at one finalized Mainnet or Testnet checkpoint without credentials.
 - [Supplier protocol](docs/protocol.md) specifies the proof, encryption, local policy, and receipt handling.
 - [Testnet reproduction](docs/testnet.md) covers the actual custody transfer, key attachment, and finality checks.
-- [Market and pilot brief](docs/market-research.md) compares Daleel with current buyer workflows and identifies prospect companies to validate the fit.
 - [Submission brief](docs/submission.md) includes the demo script, public evidence, and a path to a pilot.
 
 ## Support boundary
