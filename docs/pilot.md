@@ -8,8 +8,8 @@ The first buyer is a support operations team that owns routing to an independent
 
 | Environment | What to demonstrate | Evidence boundary |
 | --- | --- | --- |
-| Local fixture | Exercise the queue, signed synthetic ingress, two-person approval and release, and a supplier handover from start to finish. | The fixture simulates finalized authority. Supplier proof, encryption, queue persistence, and local HTTP requests are real. |
-| Concordium Testnet | Enroll a supplier that implements the real protocol, uses an approved HTTPS origin, and has both its original enrollment and successor key attachment available in finalized history. | The public record for agent 2006 shows selected release after a real transfer and restart. The agent 2044 record shows historical receipt recovery after a lost reply. Neither validates a buyer's external helpdesk or vendor deployment. [Selected release](operations-testnet-evidence.json) · [Historical receipt](operations-historical-receipt-evidence.json) |
+| Local fixture | Exercise the practice console with one shared operator. Run the companion HTTP tests for signed source delivery and two named operators. | The fixture simulates finalized authority. Supplier proof, encryption, queue persistence, and local HTTP requests are real. |
+| Concordium Testnet | Enroll a supplier that implements the real protocol, uses an approved HTTPS origin, and has both its original enrollment and successor key attachment available in finalized history. | On agent 2045 a named dispatcher released one job after a real transfer, restart, and change of HTTPS supplier endpoint. A separate signed Dixa fixture run used the same Testnet agent and recovered one committed worker result. Vendor sandbox delivery is a separate test. [Two-endpoint handover](operations-endpoint-handover-evidence.json) · [Dixa rehearsal](operations-dixa-worker-evidence.json) |
 | Vendor sandbox | Use the buyer’s Zendesk sandbox, Intercom development workspace, or a dedicated Dixa test conversation tag to test the actual webhook, filtering, retries, and manual fallback. | The shipped connector tests use locally signed requests. Log the actual vendor setup and delivery outcome separately. [Zendesk](zendesk.md) · [Intercom](intercom.md) · [Dixa](dixa.md) |
 | Production evaluation | Determine whether the customer can support this boundary using its own operator identity, node access, hosting, data handling, and supplier agreement. | Current Mainnet support is read-only registry preflight. Keep real work on the existing route while evaluating production permissions, availability, and supplier enrollment separately. [Mainnet preflight](mainnet-preflight.md) |
 
@@ -29,14 +29,14 @@ Put the offer bearer, operator and intake credentials, webhook signing secret, I
 
 ## Rehearse and record acceptance
 
-For the zero-credential walkthrough, use `npm run operations:console` after [installing both workspaces](operations.md#run-the-local-workflow). The named two-person path and simulated signed webhooks are covered by the local HTTP regression tests. Run these from a built checkout to reproduce those checks.
+Start from a versioned source archive or checkout from [GitHub Releases](https://github.com/malawadd/daleel/releases). For the zero-credential walkthrough, use `npm run operations:console` after [installing both workspaces](operations.md#run-the-local-workflow). The walkthrough runs with one preconfigured operator. The named two-person path and simulated signed webhooks use separate local HTTP tests. To rehearse the named browser workflow with your own users, follow the [OIDC proxy setup](operations-oidc.md).
 
 ```powershell
 npm run build
 node --test test/operations-two-person.test.mjs test/zendesk-connector.test.mjs test/intercom-connector.test.mjs test/dixa-connector.test.mjs
 ```
 
-For the named Testnet and vendor sandbox path, use the proposed acceptance checks below. Use synthetic tickets and keep the buyer's staffed helpdesk assignment available. Record which checks use a vendor sandbox and which use a signed local fixture. To cross-check the recorded Testnet transitions from a built checkout, run `npm run operations:verify -- docs/operations-historical-receipt-evidence.json`. It reads public finalized chain data.
+For the named Testnet and vendor sandbox path, use the proposed acceptance checks below. Use synthetic tickets and keep the buyer's staffed helpdesk assignment available. Record which checks use a vendor sandbox and which use a signed local fixture. Run `npm run operations:verify -- docs/operations-endpoint-handover-evidence.json` from a built checkout to verify the recorded transitions against public finalized chain data.
 
 | Step | Run it | Pass condition |
 | --- | --- | --- |

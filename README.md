@@ -8,11 +8,13 @@ On agent **2045**, the buyer switched to a different HTTPS listener, verified th
 
 [Watch the buyer handover walkthrough](https://github.com/malawadd/daleel/releases/latest/download/Daleel-Buyer-Handover.mp4) · [Original Testnet walkthrough](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
 
+For the console, webhook connectors, and supplier examples, download the **source code archive** for your release or clone its tag. For embedding the TypeScript and Node API in an existing app, use the **SDK tarball** in the release assets. [Daleel releases](https://github.com/malawadd/daleel/releases)
+
 ## Run Daleel Operations
 
 Connect a supplier, accept work from a route-bound intake, review an authority change, and release or close selected jobs. Approvals and receipts survive restart. The console can export signed, redacted evidence for local verification at `/verify`. [Operations setup](docs/operations.md)
 
-Use Node.js 24. Install both workspaces, then start the production-built console with a fictional supplier and a local practice queue.
+Use Node.js 24. From the source checkout, install both workspaces, then start the production-built console with a fictional supplier, one shared practice operator, and a local queue.
 
 ```sh
 npm ci
@@ -20,7 +22,7 @@ npm ci --prefix demo-ui
 npm run operations:console
 ```
 
-Open the URL printed by the launcher, usually `http://127.0.0.1:3000/operations`. Run `node scripts/operations-console.mjs --ui-port 0` to reuse the compiled console on an available port.
+Open the URL printed by the launcher, usually `http://127.0.0.1:3000/operations`. Run `node scripts/operations-console.mjs --ui-port 0` to reuse the compiled console on an available port. Set up separate identities for the [private team console](docs/operations-oidc.md) or run the [named-operator rehearsal](docs/pilot.md#rehearse-and-record-acceptance) to verify independent approval and release.
 
 ## Run the original replay
 
