@@ -89,3 +89,9 @@ On December 8, 2026 UTC, the standalone HTTPS supplier listener used the current
 ```sh
 node scripts/operations-worker-verify.mjs
 ```
+
+A second Testnet rehearsal dropped the Python worker’s HTTP `204` after it had committed. The supplier checked completion with one `GET`, archived the receipt, and the buyer recorded one delivered job. The local logs contained one `POST` and one `GET`, and the database contained one committed result. Check that signed receipt against the finalized key with the same verifier. [Acknowledgement recovery evidence](../docs/operations-worker-acknowledgement-evidence.json)
+
+```sh
+node scripts/operations-worker-verify.mjs docs/operations-worker-acknowledgement-evidence.json
+```
