@@ -12,27 +12,28 @@ function failure(status: number, message: string) {
 	return json({ error: message }, { status, headers: noCache });
 }
 
-export const GET: RequestHandler = async ({ params, url, request, getClientAddress }) => {
-	if (!isOperationsReadAllowed(url, request.headers, getClientAddress)) return failure(403, 'Open the Daleel operations console on this computer.');
+export const GET: RequestHandler = async ({ params, url, request, getClientAddress, locals }) => {
+	if (!locals.operationsProxy && !isOperationsReadAllowed(url, request.headers, getClientAddress)) return failure(403, 'Open the Daleel operations console on this computer.');
+	const bearer = locals.operationsProxy?.bearer;
 	try {
 		if (params.resource === 'queue') {
-			return json(await readOperationsQueue(readQueueQuery(url.searchParams)), { headers: noCache });
+			return json(await readOperationsQueue(readQueueQuery(url.searchParams), bearer), { headers: noCache });
 		}
 		if (params.resource === 'audit') {
-			return json(await readOperationsAudit(readAuditQuery(url.searchParams)), { headers: noCache });
+			return json(await readOperationsAudit(readAuditQuery(url.searchParams), bearer), { headers: noCache });
 		}
 		if (params.resource === 'fleet') {
 			if (url.search) return failure(400, 'The supplier summary does not take filters.');
-			return json(await readOperationsFleet(), { headers: noCache });
+			return json(await readOperationsFleet(bearer), { headers: noCache });
 		}
 		if (params.resource === 'operator') {
 			if (url.search) return failure(400, 'Operator identity does not take filters.');
-			return json(await readOperationsOperator(), { headers: noCache });
+			return json(locals.operationsProxy?.identity ?? await readOperationsOperator(), { headers: noCache });
 		}
 		if (params.resource === 'evidence') {
 			const routeId = readEvidenceRoute(url.searchParams);
 			const filename = evidenceFilename(routeId);
-			return json(await readOperationsEvidence(routeId), { headers: { ...noCache, 'content-disposition': `attachment; filename="${filename}"` } });
+			return json(await readOperationsEvidence(routeId, bearer), { headers: { ...noCache, 'content-disposition': `attachment; filename="${filename}"` } });
 		}
 		return failure(404, 'Operations resource unavailable.');
 	} catch (cause) {

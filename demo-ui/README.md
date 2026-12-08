@@ -49,3 +49,5 @@ npm start
 ```
 
 `npm start` binds the built console to `127.0.0.1:3000` by default. Open that local address so the browser and SvelteKit use the same origin. The operations routes require a loopback client address and reject forwarded requests. Use the separate [SDK and private HTTP integrations](../README.md) to connect another application.
+
+For a private team deployment, configure an existing [OIDC proxy](../docs/operations-oidc.md). The console verifies each operator's signed identity and the backend applies their named permissions.

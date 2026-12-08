@@ -1,12 +1,14 @@
-// See https://svelte.dev/docs/kit/types#app.d.ts
-// for information about these interfaces
+import type { IncomingMessage } from 'node:http';
+import type { OperationsOperatorIdentity } from './lib/operations.js';
+
 declare global {
 	namespace App {
-		// interface Error {}
-		// interface Locals {}
-		// interface PageData {}
-		// interface PageState {}
-		// interface Platform {}
+		interface Locals {
+			operationsProxy?: { bearer: string; identity: OperationsOperatorIdentity };
+		}
+		interface Platform {
+			req?: IncomingMessage;
+		}
 	}
 }
 

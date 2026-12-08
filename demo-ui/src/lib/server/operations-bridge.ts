@@ -20,9 +20,13 @@ export function isLocalOperationsConsole(url: URL, headers: Headers, getClientAd
 }
 
 export function isOperationsReadAllowed(url: URL, headers: Headers, getClientAddress: () => string): boolean {
+	return isLocalOperationsConsole(url, headers, getClientAddress) && isSameOriginOperationsRead(headers, url.origin);
+}
+
+export function isSameOriginOperationsRead(headers: Headers, expectedOrigin: string): boolean {
 	const origin = headers.get('origin');
 	const site = headers.get('sec-fetch-site');
-	return isLocalOperationsConsole(url, headers, getClientAddress) && (origin === null || origin === url.origin) &&
+	return (origin === null || origin === expectedOrigin) &&
 		(site === null || site === 'same-origin' || site === 'none');
 }
 
@@ -49,8 +53,8 @@ export class OperationsBridgeError extends Error {
 	constructor(readonly status: number, message: string) { super(message); }
 }
 
-async function request(path: OperationsPath, query: URLSearchParams, action?: OpsAction): Promise<unknown> {
-	const token = await operationsToken();
+async function request(path: OperationsPath, query: URLSearchParams, bearer?: string, action?: OpsAction): Promise<unknown> {
+	const token = bearer ?? await operationsToken();
 	if (!/^[A-Za-z0-9._~-]{16,256}$/.test(token)) throw new Error('The operations bridge operator token is invalid.');
 	const response = await globalThis.fetch(bridgeUrl(path, query), {
 		method: action ? 'POST' : 'GET',
@@ -76,26 +80,26 @@ async function request(path: OperationsPath, query: URLSearchParams, action?: Op
 	return data;
 }
 
-export async function readOperationsOperator(): Promise<OperationsOperatorIdentity> {
-	const identity = await request('operator', new URLSearchParams());
+export async function readOperationsOperator(bearer?: string): Promise<OperationsOperatorIdentity> {
+	const identity = await request('operator', new URLSearchParams(), bearer);
 	if (!isOperationsOperatorIdentity(identity)) throw new Error('The operations bridge returned an invalid operator identity.');
 	return identity;
 }
 
-export async function readOperations(): Promise<OpsSnapshot> {
-	const snapshot = await request('snapshot', new URLSearchParams({ summary: 'compact' }));
+export async function readOperations(bearer?: string): Promise<OpsSnapshot> {
+	const snapshot = await request('snapshot', new URLSearchParams({ summary: 'compact' }), bearer);
 	if (!isOpsSnapshot(snapshot)) throw new Error('The operations bridge returned an invalid snapshot.');
 	return snapshot;
 }
 
-export async function readOperationsFleet(): Promise<OperationsFleetSummary> {
-	const fleet = await request('fleet', new URLSearchParams());
+export async function readOperationsFleet(bearer?: string): Promise<OperationsFleetSummary> {
+	const fleet = await request('fleet', new URLSearchParams(), bearer);
 	if (!isOperationsFleetSummary(fleet)) throw new Error('The operations bridge returned an invalid supplier summary.');
 	return fleet;
 }
 
-export async function writeOperations(action: OpsAction): Promise<OpsActionResult> {
-	const result = await request('action', new URLSearchParams({ summary: 'compact' }), action);
+export async function writeOperations(action: OpsAction, bearer?: string): Promise<OpsActionResult> {
+	const result = await request('action', new URLSearchParams({ summary: 'compact' }), bearer, action);
 	if (!isOpsActionResult(result)) throw new Error('The operations bridge returned an invalid action result.');
 	return result;
 }
@@ -140,30 +144,30 @@ function isContextId(value: string): boolean {
 	return /^[\x21-\x7e]{1,256}$/.test(value);
 }
 
-export async function readOperationsAudit({ routeId, jobId, limit, cursor }: OpsAuditQuery): Promise<OpsAuditPage> {
+export async function readOperationsAudit({ routeId, jobId, limit, cursor }: OpsAuditQuery, bearer?: string): Promise<OpsAuditPage> {
 	const query = new URLSearchParams();
 	if (routeId !== undefined) query.set('routeId', routeId);
 	if (jobId !== undefined) query.set('jobId', jobId);
 	if (limit !== undefined) query.set('limit', String(limit));
 	if (cursor !== undefined) query.set('cursor', cursor);
-	const page = await request('audit', query);
+	const page = await request('audit', query, bearer);
 	if (!isOpsAuditPage(page)) throw new Error('The operations bridge returned an invalid audit page.');
 	return page;
 }
 
-export async function readOperationsQueue({ routeId, status, limit, cursor }: OpsQueueQuery): Promise<OpsQueuePage> {
+export async function readOperationsQueue({ routeId, status, limit, cursor }: OpsQueueQuery, bearer?: string): Promise<OpsQueuePage> {
 	const query = new URLSearchParams();
 	if (routeId !== undefined) query.set('routeId', routeId);
 	if (status !== undefined) query.set('status', status);
 	if (limit !== undefined) query.set('limit', String(limit));
 	if (cursor !== undefined) query.set('cursor', cursor);
-	const page = await request('queue', query);
+	const page = await request('queue', query, bearer);
 	if (!isOpsQueuePage(page)) throw new Error('The operations bridge returned an invalid queue.');
 	return page;
 }
 
-export async function readOperationsEvidence(routeId: string): Promise<SignedHandoverEvidence> {
-	const envelope = await request('evidence', new URLSearchParams({ routeId }));
+export async function readOperationsEvidence(routeId: string, bearer?: string): Promise<SignedHandoverEvidence> {
+	const envelope = await request('evidence', new URLSearchParams({ routeId }), bearer);
 	if (!isOpsEvidenceEnvelope(envelope)) throw new Error('The operations bridge returned an invalid evidence envelope.');
 	return envelope;
 }
