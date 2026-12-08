@@ -72,6 +72,8 @@ The supplier can export an offer from its approved route file. The offer contain
 
 An Operations offer enrolls the original binding. The customer grants successor approval inside the console after observing the finalized change. On an older route that already has a static successor option, Operations still requires the customer's review before release.
 
+Use the [supplier runtime probe](operations-probe.md) to verify an offer before enrollment. Approval also verifies that the supplier endpoint controls the reviewed runtime key and checks the finalized binding again before recording the decision. This proof uses metadata and keeps queued job bodies inside the buyer's queue.
+
 ```powershell
 node --env-file=.env scripts/operations-offer.mjs --name "Support triage" `
   --policy .daleel-private/route-policy.json --out .daleel-private/connection-offer.json

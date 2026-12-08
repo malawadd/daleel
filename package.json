@@ -33,6 +33,7 @@
     "operations:verify": "node scripts/operations-verify.mjs",
     "operations:evidence": "node scripts/operations-evidence-verify.mjs",
     "operations:preflight": "node scripts/operations-preflight.mjs",
+    "operations:probe": "node scripts/operations-probe.mjs",
     "operations:state": "node scripts/operations-state.mjs",
     "supplier:receipt": "node scripts/supplier-receipt.mjs",
     "operations:zendesk": "node scripts/zendesk-webhook.mjs",

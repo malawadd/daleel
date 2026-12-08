@@ -3,12 +3,13 @@ import { Held } from '../authority.js';
 import { DaleelGate } from '../gate.js';
 import type { AuthorityInspection } from '../gate.js';
 import type { ReviewedApproval } from '../policy.js';
-import { createSupplierTransport, hasExactKeys, isAccessToken, isRecord, normalizeSupplierOrigin, verifySupplierProof } from '../protocol.js';
+import { createSupplierTransport, hasExactKeys, isAccessToken, isRecord, normalizeSupplierOrigin } from '../protocol.js';
 import { reconcileSupplierReceipt, SupplierReceiptReconciliationError } from '../reconciliation.js';
 import { dispatchStorageKey } from '../store.js';
 import type { SqliteGateStore } from '../store.js';
-import type { ChainReader, DispatchResult, ProofChallenge, SupplierTransport } from '../types.js';
+import type { ChainReader, DispatchResult, SupplierTransport } from '../types.js';
 import type { SignedHandoverEvidence } from './evidence.js';
+import { SupplierRuntimeProbeError, verifySupplierRuntime } from './probe.js';
 import type { OperationsStore } from './store.js';
 import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsAuditPage, OpsAuditQuery, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot } from './types.js';
 
@@ -129,6 +130,22 @@ export class DaleelOperations {
     return reviewPoint(route, await gate.inspect(route.id));
   }
 
+  private async verifiedRuntime(route: OpsRoute, transport: SupplierTransport, authority: () => Promise<AuthorityInspection>): Promise<AuthorityInspection> {
+    try {
+      const { confirmed } = await verifySupplierRuntime({ tenantId: this.options.tenantId, policy: route.policy, transport, authority });
+      return confirmed;
+    } catch (error) {
+      if (!(error instanceof SupplierRuntimeProbeError)) throw error;
+      const messages = {
+        SUPPLIER_KEY_MISSING: 'Wait for the supplier to attach a verified runtime key.',
+        SUPPLIER_PROOF_UNVERIFIED: 'The supplier could not prove control of the currently verified key. Check the endpoint and token.',
+        AUTHORITY_CHANGED: 'The supplier authority changed during the proof. Review the latest binding.',
+        POLICY_EXPIRED: 'This connection expired. Review a new supplier connection.',
+      };
+      throw new OperationsError(409, error.code, messages[error.code]);
+    }
+  }
+
   private holdQueue(routeId: string, actor: string, reason: string, review?: OpsReview): number {
     const history = reason === 'CHAIN_HISTORY_CATCHING_UP' ? review?.history : undefined;
     return this.options.store.holdQueued(routeId, {
@@ -150,20 +167,15 @@ export class DaleelOperations {
     let gate;
     try { gate = this.gate(draft, transport); }
     catch { throw new OperationsError(400, 'INVALID_CONNECTION', 'The supplier policy or enrollment checkpoint is invalid.'); }
-    const observed = await this.inspect(draft, gate);
-    if (!observed.keyHex) throw new OperationsError(409, 'SUPPLIER_KEY_MISSING', 'Connect once the supplier has attached a verified runtime key.');
-    const challenge: ProofChallenge = {
-      tenantId: this.options.tenantId, routeId: id, action: draft.policy.action, origin: draft.policy.origin,
-      chainId: draft.policy.chainId, tokenId: draft.policy.tokenId, owner: observed.owner,
-      custodyEpoch: observed.custodyEpoch, bindingRevision: observed.bindingRevision, requestId: `connect-${randomUUID()}`,
-      challengeId: randomUUID(), expiresAt: Date.now() + 15_000,
-    };
-    try { await verifySupplierProof(await transport.requestProof(challenge), challenge, observed.keyHex); }
-    catch { throw new OperationsError(409, 'SUPPLIER_PROOF_UNVERIFIED', 'The supplier could not prove control of the currently verified key. Check the endpoint and token.'); }
-    const confirmed = await this.inspect(draft, gate);
-    if (confirmed.id !== observed.id) throw new OperationsError(409, 'AUTHORITY_CHANGED', 'The supplier authority changed during connection. Review the offer again.');
+    const confirmed = await this.verifiedRuntime(draft, transport, async () => {
+      const point = await gate.inspect(id);
+      if (point.status === 'held' && point.keyHex) {
+        throw new OperationsError(409, 'AUTHORITY_CHANGED', 'The offer no longer matches the observed authority. Ask for a new offer.');
+      }
+      return point;
+    });
     const route = store.createRoute({ ...input, name }, actor);
-    store.saveReview(route.id, reviewPoint(route, { ...confirmed, routeId: route.id }), route.version, actor);
+    store.saveReview(route.id, reviewPoint(route, confirmed), route.version, actor);
     return `Connected ${route.name} after verifying its authority and supplier proof.`;
   }
 
@@ -212,11 +224,15 @@ export class DaleelOperations {
       throw new OperationsError(409, 'STALE_REVIEW', 'Inspect the latest finalized authority before approving a successor.');
     }
     const note = requiredText(input.note, 280, 'INVALID_NOTE', 'review reason');
-    const current = await this.observe(route, actor);
-    if (current.id !== reviewed.id) throw new OperationsError(409, 'STALE_REVIEW', 'The owner or runtime binding changed. Review the latest authority.');
+    const current = await this.verifiedRuntime(route, this.transport(route), async () => {
+      const observation = await this.observe(route, actor);
+      if (observation.id !== reviewed.id) {
+        throw new OperationsError(409, 'STALE_REVIEW', 'The owner or runtime binding changed. Review the latest authority.');
+      }
+      if (observation.status === 'ready') throw new OperationsError(409, 'ALREADY_APPROVED', 'The current owner and key are already approved.');
+      return { ...observation, routeId: route.id };
+    });
     if (!current.keyHex) throw new OperationsError(409, 'SUPPLIER_KEY_MISSING', 'Wait for the successor to attach a verified runtime key.');
-    if (current.status === 'ready') throw new OperationsError(409, 'ALREADY_APPROVED', 'The current owner and key are already approved.');
-    if (route.policy.expiresAt <= Date.now()) throw new OperationsError(409, 'POLICY_EXPIRED', 'This connection expired. Review a new supplier connection.');
     const approval: ReviewedApproval = {
       checkpoint: current.checkpoint, owner: current.owner, keyHex: current.keyHex,
       custodyEpoch: current.custodyEpoch, bindingRevision: current.bindingRevision,

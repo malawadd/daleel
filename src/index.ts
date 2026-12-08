@@ -26,6 +26,8 @@ export type { DaleelOperationsOptions } from './operations/service.js';
 export { createOperationsHttpHandler, listenOperationsHttp } from './operations/http.js';
 export type { OperationsHttpOptions, OperationsListenOptions } from './operations/http.js';
 export type { OperationsOperatorCredential, OperationsOperatorIdentity, OperationsOperatorRole, OperationsPermission } from './operations/operators.js';
+export { SupplierRuntimeProbeError, verifySupplierRuntime } from './operations/probe.js';
+export type { SupplierRuntimeProof, VerifySupplierRuntimeOptions } from './operations/probe.js';
 export type { ConnectRoute, EnqueueJob, FixtureStage, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSnapshot } from './operations/types.js';
 export {
   listenZendeskWebhook, ZENDESK_TICKET_CREATED_PATH, ZENDESK_TICKET_CREATED_TRIGGER_PATH, ZENDESK_TICKET_CREATED_TRIGGER_SCHEMA,

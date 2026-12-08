@@ -244,6 +244,28 @@ test('Operations reserves all successor approval decisions for the customer revi
   });
 });
 
+test('a successor must prove that its supplier endpoint controls the observed key before approval', async () => {
+  await withHarness(async ({ service, request, offer, store, move, useWrongSignature, wire }) => {
+    accepted(await request('action', operatorToken, offer(routeA)));
+    const { id } = accepted(await request('intake', intakeA, ticket('before-key-proof')), 201);
+    move(2);
+    await service.synchronize();
+    const input = { type: 'approve', routeId: routeA, reviewId: store.getRoute(routeA).review.id, note: 'Reviewed the new supplier' };
+    useWrongSignature(true);
+    const denied = await request('action', operatorToken, input);
+    assert.equal(denied.status, 409);
+    assert.equal(denied.value.error, 'SUPPLIER_PROOF_UNVERIFIED');
+    assert.equal(store.getRoute(routeA).policy.reviewedApproval, undefined);
+    assert.equal(store.getJob(id).status, 'held');
+    assert.equal(store.loads, 0);
+    useWrongSignature(false);
+    accepted(await request('action', operatorToken, input));
+    assert(store.getRoute(routeA).policy.reviewedApproval);
+    assert.equal(store.getJob(id).status, 'held');
+    assert.equal(wire.deliveries, 0);
+  });
+});
+
 test('an intake token can only enqueue on its configured route and cannot read, approve, or release', async () => {
   await withHarness(async ({ request, offer, store, wire }) => {
     accepted(await request('action', operatorToken, offer(routeA)));
