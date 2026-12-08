@@ -60,6 +60,12 @@ A single matched Edge run compared the first four-second polling implementation 
 
 An eight-job burst used one workspace read. With the notification path unavailable, the observed update took 4.48 seconds. The quiet sample excludes Testnet monitor activity. Background writes can wake waiting consoles, and the hosted OIDC gateway adds its own operator lookup. These results describe the test host and workload.
 
+## Authority checks across routes
+
+One monitor tick observes up to three independent routes at once. It saves each verified observation as it completes, and a failed lookup holds its own route. Each buyer and supplier continues making finalized checks for dispatch. An identical authority state leaves its current SQLite revision in place, and a writer with an older revision must read the current state again.
+
+Five local runs used twelve routes with real SQLite state. A synthetic reader delayed the first route by 360 ms and the others by 40 ms. Median time to record the first unrelated route’s hold fell from 421 ms with serial reads to 53 ms with three polling lanes. Median time to finish the complete tick fell from 891 ms to 373 ms. The artificial reader isolates scheduling and SQLite. Network and registry timings depend on the buyer’s node. Run `node --test test/operations-monitor-concurrency.test.mjs` from a built checkout to exercise independent holds, overlapping ticks, and shutdown.
+
 ## Large route holds and webhook intake
 
 ### Concurrent intake commits
