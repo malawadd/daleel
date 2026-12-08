@@ -13,6 +13,10 @@ export function isOperationsRequestId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(value);
 }
 
+export function isOperationsWorkspaceRevision(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 43 && /^[A-Za-z0-9_-]+$/.test(value);
+}
+
 export interface OpsReview {
   id: string;
   status: 'ready' | 'held';

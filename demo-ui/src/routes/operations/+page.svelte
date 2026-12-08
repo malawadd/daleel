@@ -14,6 +14,7 @@
 	import SuccessorEndpointReview from './SuccessorEndpointReview.svelte';
 	import './operations.css';
 	import { onMount, tick, untrack } from 'svelte';
+	import { isOperationsWorkspaceRevision } from '../../../../src/operations/types.js';
 	import {
 		actionPermission, activeOpsSupplierOrigin, canaryAllowsJob, canaryReleaseProblem, canarySelectionLimit, defaultOperationsRoute, describeReason,
 		intakePayloadIssue, isCompactSupplierReceipt, isOperationsFleetSummary, isOperationsLiveWorkspace, isOperationsOperatorIdentity,
@@ -30,6 +31,7 @@
 	type SelectedJob = Pick<OpsJob, 'id' | 'subject' | 'requestId'>;
 	type ReleaseItem = SelectedJob & { outsideView: boolean };
 	type ReconciliationMethod = 'signed' | 'manual';
+	type LiveUpdateMode = 'watch' | 'poll';
 	type DialogView =
 		| { kind: 'connect' }
 		| { kind: 'enqueue'; route: OpsRoute; practice?: boolean }
@@ -121,6 +123,11 @@
 		{ id: 'uncertain', label: 'Needs reconciliation', icon: 'review' }
 	] as const;
 	const batchLimit = 12;
+	const fallbackRefreshMs = 4_000;
+	const otherViewRefreshMs = 12_000;
+	const watchRetryMs = 20_000;
+	const workspaceRecheckMs = 24_000;
+	const changeRefreshMinMs = 1_000;
 	const dialogTitles: Record<DialogView['kind'], string> = {
 		connect: 'Connect supplier', enqueue: 'Queue job', approve: 'Review handover', 'source-setup': 'Source setup',
 		release: 'Release selected jobs', pause: 'Pause route', 'drain-route': 'Drain supplier route', 'retire-route': 'Retire supplier route',
@@ -129,7 +136,7 @@
 	};
 	let snapshotVersion = 0;
 	let liveRequest: AbortController | undefined;
-	let scheduleLivePoll: ((period: number | null) => void) | undefined;
+	let restartLiveUpdates: ((mode: LiveUpdateMode | null, refreshNow?: boolean) => void) | undefined;
 	let queueDirty = false;
 	let queueVersion = 0;
 	let queueRequest: AbortController | undefined;
@@ -142,10 +149,11 @@
 	let canaryJobRequest: AbortController | undefined;
 	let operatorVersion = 0;
 	let operatorRequest: AbortController | undefined;
+	let lastOperatorRead = 0;
 	let receiptFileVersion = 0;
 	const snapshot = $derived(override ?? data.snapshot);
-	const livePollPeriod = $derived(snapshot?.mode !== 'testnet' ? null :
-		(view === 'queue' || view === 'overview' ? 4_000 : 12_000));
+	const liveUpdateMode = $derived<LiveUpdateMode | null>(snapshot?.mode !== 'testnet' || busy || modal ? null :
+		(view === 'queue' || view === 'overview' ? 'watch' : 'poll'));
 	const operator = $derived(operatorOverride === undefined ? data.operator : operatorOverride);
 	const allowedActions = $derived(new Set(operator?.allowedActions ?? []));
 	const canRelease = $derived(allowedActions.has('release'));
@@ -607,8 +615,8 @@
 		}
 	}
 
-	async function refreshLiveSnapshot() {
-		if (snapshot?.mode !== 'testnet' || document.hidden || busy || modal || liveRequest) return;
+	async function refreshLiveSnapshot(signal: AbortSignal): Promise<boolean> {
+		if (signal.aborted || snapshot?.mode !== 'testnet' || document.hidden || busy || modal || liveRequest) return false;
 		const controller = new AbortController();
 		liveRequest = controller;
 		const expectedVersion = snapshotVersion;
@@ -623,21 +631,23 @@
 			params.set('routeId', requestedRoute);
 			if (requestedFilter !== 'all') params.set('status', requestedFilter);
 		}
-		const applies = () => !controller.signal.aborted && !document.hidden && snapshotVersion === expectedVersion && !busy && !modal;
+		const applies = () => !signal.aborted && !controller.signal.aborted && !document.hidden && snapshotVersion === expectedVersion && !busy && !modal;
 		try {
 			const response = await fetch(`/api/operations/live?${params}`, {
-				cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)])
+				cache: 'no-store', signal: AbortSignal.any([controller.signal, signal, AbortSignal.timeout(9000)])
 			});
 			if (!response.ok) throw new Error('Operations refresh failed.');
 			const latest: unknown = await response.json();
 			if (!isOperationsLiveWorkspace(latest)) throw new Error('Daleel returned an invalid workspace refresh.');
-			if (!applies()) return;
+			if (!applies()) return false;
+			let complete = true;
 			replaceSnapshot(latest.snapshot);
 			if (operatorVersion === expectedOperatorVersion && !operatorRequest) updateOperator(latest.operator);
 			if (view !== 'queue') queueDirty = true;
 			else if (requestedRoute && route?.id === requestedRoute && filter === requestedFilter && queueVersion === expectedQueueVersion && !queueRequest) {
 				queueDirty = false;
 				if (latest.queue) updateQueue(latest.queue, requestedRoute, requestedFilter, undefined, true);
+				else complete = false;
 			}
 			if (view !== 'overview') fleetDirty = true;
 			else if (requestedView === 'overview' && fleetVersion === expectedFleetVersion && !fleetRequest) {
@@ -645,16 +655,22 @@
 				if (latest.fleet) {
 					fleetOverride = latest.fleet;
 					fleetError = '';
-				} else fleetError = 'Daleel could not load supplier counts.';
+				} else {
+					fleetError = 'Daleel could not load supplier counts.';
+					complete = false;
+				}
 			}
+			return complete;
 		} catch {
 			if (applies()) liveRefreshFailed = true;
+			return false;
 		} finally {
 			if (liveRequest === controller) liveRequest = undefined;
 		}
 	}
 
 	function updateOperator(identity: OperationsOperatorIdentity | null) {
+		lastOperatorRead = performance.now();
 		if (identity?.id !== operator?.id || identity?.role !== operator?.role || !identity?.allowedActions.includes('release')) selected = [];
 		operatorOverride = identity;
 	}
@@ -683,44 +699,106 @@
 		}
 	}
 
+	async function waitForRefresh(ms: number, signal: AbortSignal) {
+		if (ms <= 0 || signal.aborted) return;
+		await new Promise<void>((resolve) => {
+			const finish = () => {
+				window.clearTimeout(timer);
+				signal.removeEventListener('abort', finish);
+				resolve();
+			};
+			const timer = window.setTimeout(finish, ms);
+			signal.addEventListener('abort', finish, { once: true });
+		});
+	}
+
+	async function workspaceChange(after: string | undefined, signal: AbortSignal): Promise<string> {
+		const query = after ? '?' + new URLSearchParams({ after }) : '';
+		const read = () => fetch('/api/operations/changes' + query, {
+			cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)])
+		});
+		// Keep one parked request per browser origin so other tabs retain connections for their actions.
+		const response = after && navigator.locks
+			? await navigator.locks.request('daleel-operations-watch', { ifAvailable: true }, (lock) => lock ? read() : null)
+			: await read();
+		if (!response) throw new Error('Another Operations tab is waiting for updates.');
+		if (!response.ok) {
+			if (!signal.aborted && (response.status === 401 || response.status === 403)) updateOperator(null);
+			throw new Error('Operations change notifications are unavailable.');
+		}
+		const hint: unknown = await response.json();
+		if (!hint || typeof hint !== 'object' || !('revision' in hint) || Object.keys(hint).length !== 1 ||
+			!isOperationsWorkspaceRevision(hint.revision)) throw new Error('Daleel returned an invalid change notification.');
+		return hint.revision;
+	}
+
+	async function followWorkspace(mode: LiveUpdateMode, signal: AbortSignal, refreshNow: boolean) {
+		if (mode === 'poll' && refreshNow) await refreshLiveSnapshot(signal);
+		let revision: string | undefined;
+		let retryWatchAt = 0;
+		let lastRefresh = -Infinity;
+		while (!signal.aborted) {
+			if (mode === 'poll' || performance.now() < retryWatchAt) {
+				await waitForRefresh(mode === 'poll' ? otherViewRefreshMs : fallbackRefreshMs, signal);
+				if (await refreshLiveSnapshot(signal)) lastRefresh = performance.now();
+				continue;
+			}
+			try {
+				let nextRevision = await workspaceChange(revision, signal);
+				const sinceRefresh = performance.now() - lastRefresh;
+				if (nextRevision === revision && sinceRefresh < workspaceRecheckMs) continue;
+				if (sinceRefresh < changeRefreshMinMs) {
+					await waitForRefresh(changeRefreshMinMs - sinceRefresh, signal);
+					if (signal.aborted) return;
+					// Read the newest hint before loading data so writes during the load still trigger a follow-up.
+					nextRevision = await workspaceChange(undefined, signal);
+				}
+				if (await refreshLiveSnapshot(signal)) {
+					revision = nextRevision;
+					lastRefresh = performance.now();
+				} else {
+					retryWatchAt = performance.now() + watchRetryMs;
+				}
+			} catch {
+				retryWatchAt = performance.now() + watchRetryMs;
+			}
+		}
+	}
+
 	$effect(() => {
-		const period = livePollPeriod;
-		untrack(() => scheduleLivePoll?.(period));
+		const mode = liveUpdateMode;
+		untrack(() => restartLiveUpdates?.(mode));
 	});
 
 	onMount(() => {
-		let pollTimer: number | undefined;
-		let unmounted = false;
-		const schedule = (period: number | null) => {
-			window.clearTimeout(pollTimer);
-			if (unmounted || period === null || document.hidden) return;
-			pollTimer = window.setTimeout(async () => {
-				await refreshLiveSnapshot();
-				schedule(livePollPeriod);
-			}, period);
+		let updates: AbortController | undefined;
+		const restart = (mode: LiveUpdateMode | null, refreshNow = false) => {
+			updates?.abort();
+			if (mode === null || document.hidden) return;
+			updates = new AbortController();
+			void followWorkspace(mode, updates.signal, refreshNow);
 		};
-		scheduleLivePoll = schedule;
-		schedule(livePollPeriod);
+		restartLiveUpdates = restart;
+		restart(liveUpdateMode);
+		lastOperatorRead = performance.now();
+		const operatorTimer = window.setInterval(() => {
+			if (liveUpdateMode && !document.hidden && performance.now() - lastOperatorRead >= 11_000) void refreshOperator();
+		}, 2_000);
 		const reviewTimer = window.setInterval(() => { if (!document.hidden) reviewClock = Date.now(); }, 4_000);
 		const workspaceVisible = () => {
 			if (document.hidden) {
-				schedule(null);
-				liveRequest?.abort();
-				liveRequest = undefined;
+				restart(null);
 				return;
 			}
 			reviewClock = Date.now();
-			if (snapshot?.mode === 'testnet') {
-				schedule(null);
-				void refreshLiveSnapshot().finally(() => schedule(livePollPeriod));
-			}
+			if (snapshot?.mode === 'testnet') restart(liveUpdateMode, true);
 			else if (snapshot) void refreshOperator();
 		};
 		document.addEventListener('visibilitychange', workspaceVisible);
 		return () => {
-			unmounted = true;
-			scheduleLivePoll = undefined;
-			window.clearTimeout(pollTimer);
+			restartLiveUpdates = undefined;
+			updates?.abort();
+			window.clearInterval(operatorTimer);
 			window.clearInterval(reviewTimer);
 			document.removeEventListener('visibilitychange', workspaceVisible);
 			liveRequest?.abort();

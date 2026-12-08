@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { requestOperationsLoopback } from '../../../../src/operations/loopback-http.js';
+import { isOperationsWorkspaceRevision } from '../../../../src/operations/types.js';
 import {
 	isJobStatus, isOperationsFleetSummary, isOperationsOperatorIdentity, isOperationsRequestId, isOpsActionResult, isOpsAuditPage, isOpsEvidenceEnvelope, isOpsJob, isOpsQueuePage, isOpsSnapshot,
 	type OperationsFleetSummary, type OperationsOperatorIdentity, type OpsAction, type OpsActionResult, type OpsAuditPage, type OpsAuditQuery, type OpsJob,
@@ -39,7 +40,7 @@ async function operationsToken(): Promise<string> {
 	return 'daleel-operations-local-fixture';
 }
 
-type OperationsPath = 'snapshot' | 'action' | 'queue' | 'job' | 'audit' | 'evidence' | 'fleet' | 'operator';
+type OperationsPath = 'snapshot' | 'action' | 'queue' | 'job' | 'audit' | 'evidence' | 'fleet' | 'operator' | 'changes';
 
 export function operationsLoopbackOrigin(): string {
 	const url = new URL(process.env.DALEEL_OPERATIONS_URL || 'http://127.0.0.1:4410');
@@ -104,6 +105,14 @@ export async function readOperationsWorkspace(bearer?: string, signal?: AbortSig
 	const snapshot = await request('snapshot', new URLSearchParams({ summary: 'workspace' }), bearer, undefined, signal);
 	if (!isOpsSnapshot(snapshot)) throw new Error('The operations bridge returned an invalid workspace.');
 	return snapshot;
+}
+
+export async function readWorkspaceChange(after: string | null, signal: AbortSignal, bearer?: string): Promise<string> {
+	const query = after === null ? new URLSearchParams() : new URLSearchParams({ after });
+	const change = await request('changes', query, bearer, undefined, signal);
+	if (!change || typeof change !== 'object' || !('revision' in change) || Object.keys(change).length !== 1 ||
+		!isOperationsWorkspaceRevision(change.revision)) throw new Error('The operations service returned an invalid change notification.');
+	return change.revision;
 }
 
 export async function readOperationsFleet(bearer?: string, signal?: AbortSignal): Promise<OperationsFleetSummary> {

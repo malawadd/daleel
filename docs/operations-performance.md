@@ -43,6 +43,23 @@ The stock fleet query plan reports `SCAN ops_jobs USING COVERING INDEX ops_jobs_
 
 The job-count regression test checks those plans, compares fleet and queue results through status changes and transaction rollback, kills a writer after one commit and during another transaction, and restores current and older paired backups. Older backups receive the count table on open and restored routes start paused.
 
+## Workspace updates
+
+Visible Testnet queue and overview tabs wait for a change on the authenticated Operations endpoint. The listener returns only an opaque revision and holds a request for at most about eight seconds. It accepts up to 32 parked reads and checks both SQLite ledgers every 250 ms through one sampler while any are waiting. The revision combines each connection’s local row-change counter with its view of other connections’ commits. A new listener starts with a fresh revision namespace. Either ledger can wake a browser, including after a harmless write or an authority-monitor observation. Every workspace read and action still checks operator access, and release still goes through the existing authority and supplier proof checks. [SQLite local change counter](https://sqlite.org/c3ref/total_changes.html) · [SQLite external change detection](https://sqlite.org/pragma.html#pragma_data_version)
+
+The console takes a revision before its first catch-up read and uses the same authenticated, scoped workspace read when it sees a change. During a burst it leaves at least one second between completed refreshes and captures the newest revision before fetching. It also refreshes operator permissions roughly every 12 seconds and rereads the workspace periodically even during quiet periods. Hidden tabs and open dialogs pause updates. The four-second foreground poll remains available when the notification path fails. Browsers that support Web Locks only park one request per origin, so additional tabs can use timed polling without exhausting the browser’s HTTP connections. [Web Locks API](https://w3c.github.io/web-locks/)
+
+A single matched Edge run compared the first four-second polling implementation (`e762aaa`) with change notifications. Both production SvelteKit builds used one named operator, 64 initial durable jobs, and the same Testnet-shaped local fixture with 75 ms added per bridged read. Idle counts cover 26.5 seconds after initial page loading. Byte totals count completed uncompressed backend response bodies.
+
+| Measurement | Four-second poll | Change notifications |
+| --- | ---: | ---: |
+| Private Operations requests while idle | 18 | 8 |
+| Workspace snapshot reads while idle | 6 | 1 |
+| Response body bytes while idle | 49,578 | 8,873 |
+| Committed job to visible queue row | 4.03 s | 1.42 s |
+
+An eight-job burst used one workspace read. With the notification path unavailable, the observed update took 4.48 seconds. The quiet sample excludes Testnet monitor activity. Background writes can wake waiting consoles, and the hosted OIDC gateway adds its own operator lookup. These results describe the test host and workload.
+
 ## Large route holds and webhook intake
 
 ### Concurrent intake commits

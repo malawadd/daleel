@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { AuthorityState } from './policy.js';
+import { prepareSqliteGeneration } from './sqlite-generation.js';
 import type { Checkpoint, DispatchRequest, DispatchResult, ProofChallenge, SupplierSendAttempt } from './types.js';
 
 export function dispatchStorageKey(tenantId: string, { routeId, action, requestId }: DispatchRequest): string {
@@ -8,6 +9,7 @@ export function dispatchStorageKey(tenantId: string, { routeId, action, requestI
 
 export class SqliteGateStore {
   private readonly database: DatabaseSync;
+  private readonly readGeneration: () => string;
 
   constructor(path: string) {
     this.database = new DatabaseSync(path);
@@ -36,11 +38,14 @@ export class SqliteGateStore {
           this.database.exec('ALTER TABLE daleel_send_attempt ADD COLUMN canary_approval_event_id INTEGER CHECK (canary_approval_event_id > 0)');
         }
       });
+      this.readGeneration = prepareSqliteGeneration(this.database);
     } catch (error) {
       this.database.close();
       throw error;
     }
   }
+
+  databaseGeneration(): string { return this.readGeneration(); }
 
   private write<T>(operation: () => T): T {
     this.database.exec('BEGIN IMMEDIATE');

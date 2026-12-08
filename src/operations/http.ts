@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, RequestListener, Server, ServerResponse } from 'node:http';
+import type { Socket } from 'node:net';
 import { Held } from '../authority.js';
 import { attachRequestDrain, type DrainingHttpServer } from '../http-drain.js';
 import { HttpInputError, accessTokenFrom, readJsonRequest, sendJson, tokensMatch } from '../http.js';
@@ -11,8 +12,9 @@ import type { OperationsOperatorCredential, OperationsOperatorIdentity } from '.
 import { OperationsError } from './service.js';
 import type { DaleelOperations } from './service.js';
 import { OperationsStoreError } from './store.js';
-import { isOperationsRequestId, jobStatuses } from './types.js';
+import { isOperationsRequestId, isOperationsWorkspaceRevision, jobStatuses } from './types.js';
 import type { JobStatus, OpsAction, OpsAuditQuery, OpsQueueQuery } from './types.js';
+import { OperationsWorkspaceChanges } from './workspace-changes.js';
 
 const base = '/v1/operations';
 const jobUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -237,8 +239,11 @@ function rejectReadOnlyMethod(response: ServerResponse): void {
   response.end(JSON.stringify({ error: 'METHOD_NOT_ALLOWED', message: 'Read this endpoint with GET.' }));
 }
 
-export function createOperationsHttpHandler({ service, operatorToken, operators, intake = [] }: OperationsHttpOptions): RequestListener {
+export function createOperationsHttpHandler(
+  { service, operatorToken, operators, intake = [] }: OperationsHttpOptions, shutdown?: AbortSignal,
+): RequestListener {
   const sessions = configureOperatorSessions(service.requiresDistinctSuccessorReleaser, operatorToken, operators);
+  const workspaceChanges = new OperationsWorkspaceChanges(() => service.workspaceGeneration());
   const tokens = [...sessions.map(({ token }) => token), ...intake.map(({ token }) => token)];
   if (intake.some((binding) => !isAccessToken(binding.token) || !isContextValue(binding.routeId)) ||
       new Set(tokens).size !== tokens.length) {
@@ -277,9 +282,34 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
       }
       if (path !== `${base}/snapshot` && path !== `${base}/action` && path !== `${base}/queue` &&
           path !== `${base}/evidence` && path !== `${base}/audit` && path !== `${base}/operator` &&
-          path !== `${base}/fleet` && path !== `${base}/job`) throw new HttpInputError(404, 'NOT_FOUND');
+          path !== `${base}/fleet` && path !== `${base}/job` && path !== `${base}/changes`) throw new HttpInputError(404, 'NOT_FOUND');
       const { actor, identity, namedOperatorId } = accessOperator(request, sessions);
       const query = new URLSearchParams(queryStart === -1 ? '' : target.slice(queryStart + 1));
+      if (path === `${base}/changes`) {
+        if (request.method !== 'GET') return rejectReadOnlyMethod(response);
+        validateParameters(query, ['after']);
+        const after = query.get('after');
+        if (after !== null && !isOperationsWorkspaceRevision(after)) invalidQuery();
+        const disconnect = new AbortController();
+        const close = () => disconnect.abort();
+        response.once('close', close);
+        if (response.destroyed) close();
+        try {
+          const signal = shutdown ? AbortSignal.any([disconnect.signal, shutdown]) : disconnect.signal;
+          const revision = await workspaceChanges.wait(after ?? undefined, signal);
+          if (!revision) throw new OperationsError(429, 'WORKSPACE_WATCH_BUSY', 'Too many workspaces are waiting for updates.');
+          if (!response.destroyed) return sendJson(response, 200, { revision });
+          return;
+        } catch (error) {
+          if (shutdown?.aborted && !response.destroyed) {
+            response.setHeader('connection', 'close');
+            throw new OperationsError(503, 'OPERATIONS_UNAVAILABLE', 'The Operations service is shutting down.');
+          }
+          throw error;
+        } finally {
+          response.off('close', close);
+        }
+      }
       if (path === `${base}/operator`) {
         if (request.method !== 'GET') return rejectReadOnlyMethod(response);
         validateParameters(query, []);
@@ -348,8 +378,26 @@ export async function listenOperationsHttp({ host = '127.0.0.1', port = 4410, ..
   if ((host !== '127.0.0.1' && host !== '::1') || !Number.isSafeInteger(port) || port < 0 || port > 65535) {
     throw new Error('Operations requires a literal loopback address and a valid port');
   }
-  const server = attachRequestDrain(createServer({ requestTimeout: 20_000, headersTimeout: 5_000 }), createOperationsHttpHandler(options),
+  const watchShutdown = new AbortController();
+  const server = attachRequestDrain(createServer({ requestTimeout: 20_000, headersTimeout: 5_000 }), createOperationsHttpHandler(options, watchShutdown.signal),
     { error: 'OPERATIONS_UNAVAILABLE', message: 'The Operations service is shutting down.' });
+  const sockets = new Set<Socket>();
+  server.on('connection', (socket) => {
+    if (watchShutdown.signal.aborted) {
+      socket.destroy();
+      return;
+    }
+    sockets.add(socket);
+    socket.once('close', () => { sockets.delete(socket); });
+  });
+  const closeAfterHandlers = server.closeAfterHandlers.bind(server);
+  server.closeAfterHandlers = () => {
+    const closed = closeAfterHandlers();
+    watchShutdown.abort();
+    // An unused speculative connection has no accepted request to drain.
+    for (const socket of sockets) if (socket.bytesRead === 0) socket.destroy();
+    return closed;
+  };
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => { server.off('error', reject); resolve(); });

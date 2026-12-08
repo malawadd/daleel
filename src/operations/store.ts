@@ -3,6 +3,7 @@ import { DatabaseSync, type SQLOutputValue, type StatementSync } from 'node:sqli
 import { supplierOrigin } from '../policy.js';
 import type { ReviewedApproval, RoutePolicy } from '../policy.js';
 import { MAX_JOB_BYTES } from '../protocol.js';
+import { prepareSqliteGeneration } from '../sqlite-generation.js';
 import type { DispatchResult } from '../types.js';
 import { createHandoverEvidenceSigner } from './evidence.js';
 import type { HandoverEvidenceJob, HandoverEvidenceSigner, SignedHandoverEvidence } from './evidence.js';
@@ -259,6 +260,7 @@ function sameBinding(approval: Pick<ReviewedApproval, 'owner' | 'keyHex' | 'cust
 
 export class OperationsStore {
   private readonly database: DatabaseSync;
+  private readonly readGeneration: () => string;
   private readonly crypto: StoreCrypto;
   private readonly evidenceSigner: HandoverEvidenceSigner;
   private readonly insertAudit: StatementSync;
@@ -310,11 +312,14 @@ export class OperationsStore {
         INSERT INTO ops_audit (at, kind, actor, route_id, job_id, details) VALUES (?, ?, ?, ?, ?, x'')
       `);
       this.updateAuditDetails = this.database.prepare('UPDATE ops_audit SET details = ? WHERE id = ?');
+      this.readGeneration = prepareSqliteGeneration(this.database);
     } catch (error) {
       this.database.close();
       throw error;
     }
   }
+
+  databaseGeneration(): string { return this.readGeneration(); }
 
   private transaction<T>(apply: () => T, readOnly = false): T {
     this.database.exec(readOnly ? 'BEGIN DEFERRED' : 'BEGIN IMMEDIATE');

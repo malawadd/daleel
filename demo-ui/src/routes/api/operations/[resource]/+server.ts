@@ -1,8 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { evidenceFilename, type OperationsLiveWorkspace } from '../../../../lib/operations.js';
+import { isOperationsWorkspaceRevision } from '../../../../../../src/operations/types.js';
 import {
 	isOperationsReadAllowed, OperationsBridgeError, readAuditQuery, readEvidenceQuery, readJobQuery, readLiveWorkspaceQuery,
-	readOperationsWorkspace, readOperationsAudit, readOperationsEvidence, readOperationsFleet, readOperationsJob, readOperationsOperator, readOperationsQueue, readQueueQuery
+	readOperationsWorkspace, readOperationsAudit, readOperationsEvidence, readOperationsFleet, readOperationsJob, readOperationsOperator, readOperationsQueue, readQueueQuery, readWorkspaceChange
 } from '../../../../lib/server/operations-bridge.js';
 import type { RequestHandler } from './$types';
 
@@ -16,6 +17,15 @@ export const GET: RequestHandler = async ({ params, url, request, getClientAddre
 	if (!locals.operationsProxy && !isOperationsReadAllowed(url, request.headers, getClientAddress)) return failure(403, 'Open the Daleel operations console on this computer.');
 	const bearer = locals.operationsProxy?.bearer;
 	try {
+		if (params.resource === 'changes') {
+			const { searchParams } = url;
+			const after = searchParams.get('after');
+			if (searchParams.size > 0 && (searchParams.size !== 1 || !isOperationsWorkspaceRevision(after))) {
+				return failure(400, 'Use one valid workspace revision.');
+			}
+			const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]);
+			return json({ revision: await readWorkspaceChange(after, signal, bearer) }, { headers: noCache });
+		}
 		if (params.resource === 'live') {
 			const scope = readLiveWorkspaceQuery(url.searchParams);
 			const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5_000)]);

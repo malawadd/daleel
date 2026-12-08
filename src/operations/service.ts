@@ -124,6 +124,10 @@ export class DaleelOperations {
     return this.options.requireDistinctSuccessorReleaser === true;
   }
 
+  workspaceGeneration(): string {
+    return `${this.options.store.databaseGeneration()}|${this.options.gateStore.databaseGeneration()}`;
+  }
+
   snapshot(summary: boolean | 'workspace' = false): OpsSnapshot {
     const { mode, fixture, store, requireVerifiedSuccessorCanary } = this.options;
     const routes = store.listRoutes();
