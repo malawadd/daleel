@@ -15,7 +15,7 @@
 		| { kind: 'connect' }
 		| { kind: 'enqueue' | 'pause' | 'approve'; route: OpsRoute }
 		| { kind: 'release'; route: OpsRoute; jobIds: string[] }
-		| { kind: 'job'; job: OpsJob };
+		| { kind: 'job' | 'close'; job: OpsJob };
 
 	let { data }: PageProps = $props();
 	let override = $state<OpsSnapshot | null>(null);
@@ -47,6 +47,7 @@
 	let formConfirm = $state(false);
 	let formResolution = $state<JobResolution>('completed');
 	let formReceipt = $state('');
+	let closeReason = $state<HTMLTextAreaElement>();
 
 	const views: { id: View; label: string; icon: 'queue' | 'routes' | 'log' }[] = [
 		{ id: 'queue', label: 'Delivery queue', icon: 'queue' },
@@ -88,8 +89,9 @@
 	}));
 	const latestJobs = $derived(visibleJobs.filter(eligible));
 	const selectedVisible = $derived(latestJobs.filter((job) => selected.includes(job.id)).length);
-	const selectedModalJob = $derived(modal?.kind === 'job'
-		? routeJobs.find((job) => modal?.kind === 'job' && job.id === modal.job.id) ?? modal.job : undefined);
+	const summaryCount = $derived(search.trim() ? routeJobs.length : matchingTotal ?? routeJobs.length);
+	const modalJob = $derived(modal?.kind === 'job' || modal?.kind === 'close' ? modal.job : undefined);
+	const selectedModalJob = $derived(modalJob && (routeJobs.find((job) => job.id === modalJob.id) ?? modalJob));
 	const displayedActivity = $derived(snapshot?.audit ?? []);
 	const visibleView = $derived(views.find((item) => item.id === view)?.label ?? 'Delivery queue');
 	const fixtureNext = $derived(snapshot?.fixtureStage === 'original' ? 'Simulate transfer' :
@@ -250,6 +252,15 @@
 		formPayload = '';
 	}
 
+	async function confirmCloseJob(job: OpsJob) {
+		formNote = '';
+		formConfirm = false;
+		modalError = '';
+		modal = { kind: 'close', job };
+		await tick();
+		closeReason?.focus();
+	}
+
 	async function perform(action: OpsAction | 'refresh', fromModal = false): Promise<boolean> {
 		if (busy) return false;
 		const previousRoute = route?.id;
@@ -280,6 +291,7 @@
 				notice = payload.message;
 				if (action.type === 'connect') chooseRoute(action.policy.routeId);
 				if (action.type === 'release') selected = selected.filter((id) => !action.jobIds.includes(id));
+				if (action.type === 'resolve') selected = selected.filter((id) => id !== action.jobId);
 			} else {
 				throw new Error('Daleel returned an invalid response.');
 			}
@@ -331,6 +343,12 @@
 					break;
 				case 'release':
 					action = { type: 'release', routeId: modal.route.id, jobIds: modal.jobIds };
+					break;
+				case 'close':
+					if (!selectedModalJob || !eligible(selectedModalJob) || !formConfirm || !formNote.trim()) {
+						throw new Error('Enter a reason and confirm that this job should close without sending.');
+					}
+					action = { type: 'resolve', jobId: modal.job.id, resolution: 'closed', note: formNote.trim() };
 					break;
 				case 'job':
 					if (selectedModalJob?.status !== 'uncertain' || !formConfirm) throw new Error('Confirm that you verified the delivery with the supplier.');
@@ -459,7 +477,7 @@
 								<div class="ops-filter-tabs" aria-label="Filter jobs by status">
 									{#each filters as item (item.id)}
 										{@const count = item.id === 'all' ? total : counts?.[item.id]}
-										<button type="button" aria-pressed={filter === item.id} aria-label={count == null ? item.label : `${item.label}, ${count} jobs`} onclick={() => { filter = item.id; }}>{item.label}{#if count != null}<span class="ops-filter-count">{count}</span>{/if}</button>
+										<button type="button" aria-pressed={filter === item.id} aria-label={count == null ? item.label : `${item.label}, ${count} ${count === 1 ? 'job' : 'jobs'}`} onclick={() => { filter = item.id; }}>{item.label}{#if count != null}<span class="ops-filter-count">{count}</span>{/if}</button>
 									{/each}
 								</div>
 								<label class="ops-search"><Icon name="search" size={14} /><input type="search" aria-label="Search loaded jobs" placeholder="Search loaded jobs" bind:value={search} /></label>
@@ -496,7 +514,7 @@
 							{#if queueError}<p class="ops-queue-error" role="alert">{queueError}</p>{/if}
 							<div class="ops-panel-foot">
 								<div class="ops-queue-summary" aria-live="polite">
-									{#if queue}<span class="ops-count">{visibleJobs.length} of {search.trim() ? `${routeJobs.length} loaded` : matchingTotal ?? routeJobs.length} jobs</span>{/if}
+									{#if queue}<span class="ops-count">{visibleJobs.length} of {summaryCount}{search.trim() ? ' loaded' : ''} {summaryCount === 1 ? 'job' : 'jobs'}</span>{/if}
 									{#if selected.length}<span class="ops-count">{selected.length} selected{selected.length > selectedVisible ? ` · ${selected.length - selectedVisible} outside this view` : ''}</span>{/if}
 								</div>
 								{#if queueError}<button class="ops-button tiny" type="button" onclick={() => loadJobs(route.id, filter)}>Refresh jobs <Icon name="refresh" size={13} /></button>
@@ -610,9 +628,10 @@
 			<form onsubmit={submitModal}>
 				<header class="ops-dialog-head">
 					<div>
-						<h2 id="ops-dialog-heading">{modal.kind === 'connect' ? 'Connect supplier' : modal.kind === 'enqueue' ? 'Queue job' : modal.kind === 'approve' ? 'Review handover' : modal.kind === 'release' ? 'Release selected jobs' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : 'Job details'}</h2>
+						<h2 id="ops-dialog-heading">{modal.kind === 'connect' ? 'Connect supplier' : modal.kind === 'enqueue' ? 'Queue job' : modal.kind === 'approve' ? 'Review handover' : modal.kind === 'release' ? 'Release selected jobs' : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close without sending' : 'Job details'}</h2>
 						{#if modal.kind === 'connect'}<p>Use the connection policy and token shared by the supplier.</p>
 						{:else if modal.kind === 'enqueue'}<p>Queue a job for {modal.route.name}. The body is encrypted in local storage.</p>
+						{:else if modal.kind === 'close'}<p>Daleel removes the stored job body and records the closure reason in the customer audit trail.</p>
 						{:else if modal.kind === 'approve'}<p>Compare the approved and observed operator before changing this route.</p>
 						{:else if modal.kind === 'release'}<p>Daleel rechecks authority before sending each selected job.</p>
 						{:else if modal.kind === 'pause'}<p>{modal.route.name}. This action is recorded in the audit trail.</p>
@@ -649,6 +668,13 @@
 							<div class="ops-kv"><dt>Supplier origin</dt><dd><code>{modal.route.policy.origin}</code></dd></div>
 							<div class="ops-kv"><dt>Selected jobs</dt><dd>{modal.jobIds.length}</dd></div>
 						</dl></div>
+					{:else if modal.kind === 'close' && selectedModalJob}
+						<div class="ops-item"><dl>
+							<div class="ops-kv"><dt>Job</dt><dd>{selectedModalJob.subject}</dd></div>
+							<div class="ops-kv"><dt>Request ID</dt><dd><code>{selectedModalJob.requestId}</code></dd></div>
+						</dl></div>
+						<label class="ops-field">Closure reason<textarea bind:this={closeReason} bind:value={formNote} required maxlength="280" placeholder="Why should this request be closed?" ></textarea></label>
+						<label class="ops-confirm"><input type="checkbox" bind:checked={formConfirm} required /> I confirm this job should close without sending it to the supplier.</label>
 					{:else if modal.kind === 'job' && selectedModalJob}
 						{@const job = selectedModalJob}
 						{@const receipt = rowReceipt(job)}
@@ -672,10 +698,12 @@
 					{#if modalError}<div class="ops-alert is-error" role="alert"><div class="ops-alert-copy"><Icon name="review" size={15} /><p>{modalError}</p></div></div>{/if}
 				</div>
 				<footer class="ops-dialog-foot">
-					<button class="ops-button" type="button" disabled={busy !== null} onclick={() => dialog?.close()}>{modal.kind === 'job' && selectedModalJob?.status !== 'uncertain' ? 'Close' : 'Cancel'}</button>
-					{#if modal.kind !== 'job' || selectedModalJob?.status === 'uncertain'}
-						<button class="ops-button primary" type="submit" disabled={busy !== null || ((modal.kind === 'approve' || modal.kind === 'job') && !formConfirm)}>
-							{busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? `Release ${modal.jobIds.length} ${modal.jobIds.length === 1 ? 'job' : 'jobs'}` : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : 'Record resolution'}
+					<button class="ops-button" type="button" disabled={busy !== null} onclick={() => dialog?.close()}>{modal.kind === 'job' && selectedModalJob?.status !== 'uncertain' ? 'Done' : 'Cancel'}</button>
+					{#if modal.kind === 'job' && selectedModalJob && eligible(selectedModalJob)}
+						<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => confirmCloseJob(selectedModalJob)}>Close without sending</button>
+					{:else if modal.kind !== 'job' || selectedModalJob?.status === 'uncertain'}
+						<button class="ops-button" class:primary={modal.kind !== 'close'} class:o-warning={modal.kind === 'close'} type="submit" disabled={busy !== null || ((modal.kind === 'approve' || modal.kind === 'job' || modal.kind === 'close') && !formConfirm) || (modal.kind === 'close' && !formNote.trim())}>
+							{busy ? 'Saving…' : modal.kind === 'connect' ? 'Connect route' : modal.kind === 'enqueue' ? 'Save to queue' : modal.kind === 'approve' ? 'Approve this binding' : modal.kind === 'release' ? `Release ${modal.jobIds.length} ${modal.jobIds.length === 1 ? 'job' : 'jobs'}` : modal.kind === 'pause' ? (modal.route.paused ? 'Resume route' : 'Pause route') : modal.kind === 'close' ? 'Close job' : 'Record resolution'}
 						</button>
 					{/if}
 				</footer>
