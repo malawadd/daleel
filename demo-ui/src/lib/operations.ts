@@ -92,8 +92,9 @@ export function isOpsEvidenceEnvelope(value: unknown): value is SignedHandoverEv
 		['publicKey', 'fingerprint', 'body', 'signature'].every((key) => typeof value[key] === 'string' && value[key].length > 0);
 }
 
-export function evidenceFilename(routeId: string): string {
-	return `daleel-handover-${routeId.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64)}.json`;
+export function evidenceFilename(routeId: string, approvalEventId?: number): string {
+	const route = routeId.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64);
+	return `daleel-handover-${route}${approvalEventId === undefined ? '' : `-approval-${approvalEventId}`}.json`;
 }
 
 export function isOpsAction(value: unknown): value is OpsAction {

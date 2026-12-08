@@ -170,6 +170,8 @@ button.ops-job-title:hover { color: var(--ops-brand); text-decoration: underline
 .ops-audit-icon { display: grid; place-content: center; width: 1.45rem; height: 1.45rem; border-radius: .36rem; color: #3f674e; background: #edf3e8; }
 .ops-audit-list strong { color: var(--ops-ink); font-size: .77rem; font-weight: 800; }
 .ops-audit-list p { margin-top: .13rem; color: var(--ops-muted); font-size: .7rem; line-height: 1.38; overflow-wrap: anywhere; }
+.ops-audit-list .ops-evidence-download { margin-top: .42rem; }
+.ops-audit-list .ops-evidence-error { color: #814739; }
 .ops-audit-list time { color: var(--ops-muted); font-size: .68rem; text-align: right; }
 .ops-job-history { border: 1px solid var(--ops-border); border-radius: .48rem; background: #f6f8f0; }
 .ops-job-history summary { padding: .53rem .65rem; color: var(--ops-ink); cursor: pointer; font-size: .76rem; font-weight: 810; }

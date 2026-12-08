@@ -132,12 +132,24 @@ export function readAuditQuery(query: URLSearchParams): OpsAuditQuery {
 	return { ...options, jobId };
 }
 
-export function readEvidenceRoute(query: URLSearchParams): string {
+type EvidenceQuery = { routeId: string; approvalEventId?: number };
+
+export function readEvidenceQuery(query: URLSearchParams): EvidenceQuery {
+	const allowed = ['routeId', 'approvalEventId'];
+	if ([...query.keys()].some((name) => !allowed.includes(name) || query.getAll(name).length !== 1)) {
+		throw new OperationsBridgeError(400, 'Use each evidence filter once.');
+	}
 	const routeId = query.get('routeId');
-	if ([...query.keys()].length !== 1 || routeId === null || !isContextId(routeId)) {
+	if (routeId === null || !isContextId(routeId)) {
 		throw new OperationsBridgeError(400, 'Select one supplier route.');
 	}
-	return routeId;
+	const selected = query.get('approvalEventId');
+	if (selected === null) return { routeId };
+	const approvalEventId = Number(selected);
+	if (!/^[1-9][0-9]{0,15}$/.test(selected) || !Number.isSafeInteger(approvalEventId)) {
+		throw new OperationsBridgeError(400, 'Select a valid approval event.');
+	}
+	return { routeId, approvalEventId };
 }
 
 function isContextId(value: string): boolean {
@@ -166,8 +178,10 @@ export async function readOperationsQueue({ routeId, status, limit, cursor }: Op
 	return page;
 }
 
-export async function readOperationsEvidence(routeId: string, bearer?: string): Promise<SignedHandoverEvidence> {
-	const envelope = await request('evidence', new URLSearchParams({ routeId }), bearer);
+export async function readOperationsEvidence({ routeId, approvalEventId }: EvidenceQuery, bearer?: string): Promise<SignedHandoverEvidence> {
+	const query = new URLSearchParams({ routeId });
+	if (approvalEventId !== undefined) query.set('approvalEventId', String(approvalEventId));
+	const envelope = await request('evidence', query, bearer);
 	if (!isOpsEvidenceEnvelope(envelope)) throw new Error('The operations bridge returned an invalid evidence envelope.');
 	return envelope;
 }

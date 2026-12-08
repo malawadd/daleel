@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { evidenceFilename } from '../../../../lib/operations.js';
 import {
-	isOperationsReadAllowed, OperationsBridgeError, readAuditQuery, readEvidenceRoute, readOperationsAudit,
+	isOperationsReadAllowed, OperationsBridgeError, readAuditQuery, readEvidenceQuery, readOperationsAudit,
 	readOperationsEvidence, readOperationsFleet, readOperationsOperator, readOperationsQueue, readQueueQuery
 } from '../../../../lib/server/operations-bridge.js';
 import type { RequestHandler } from './$types';
@@ -31,9 +31,9 @@ export const GET: RequestHandler = async ({ params, url, request, getClientAddre
 			return json(locals.operationsProxy?.identity ?? await readOperationsOperator(), { headers: noCache });
 		}
 		if (params.resource === 'evidence') {
-			const routeId = readEvidenceRoute(url.searchParams);
-			const filename = evidenceFilename(routeId);
-			return json(await readOperationsEvidence(routeId, bearer), { headers: { ...noCache, 'content-disposition': `attachment; filename="${filename}"` } });
+			const query = readEvidenceQuery(url.searchParams);
+			const filename = evidenceFilename(query.routeId, query.approvalEventId);
+			return json(await readOperationsEvidence(query, bearer), { headers: { ...noCache, 'content-disposition': `attachment; filename="${filename}"` } });
 		}
 		return failure(404, 'Operations resource unavailable.');
 	} catch (cause) {

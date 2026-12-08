@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import AuditEvents from './AuditEvents.svelte';
+	import EvidenceDownload from './EvidenceDownload.svelte';
 	import FleetOverview from './FleetOverview.svelte';
 	import Icon from './Icon.svelte';
 	import IntakeContractEditor from './IntakeContractEditor.svelte';
@@ -11,7 +12,7 @@
 	import './operations.css';
 	import { onMount, tick, untrack } from 'svelte';
 	import {
-		actionPermission, activeOpsSupplierOrigin, defaultOperationsRoute, describeReason, evidenceFilename, intakePayloadIssue, isCompactSupplierReceipt, isOperationsFleetSummary, isOperationsOperatorIdentity,
+		actionPermission, activeOpsSupplierOrigin, defaultOperationsRoute, describeReason, intakePayloadIssue, isCompactSupplierReceipt, isOperationsFleetSummary, isOperationsOperatorIdentity,
 		isOpsActionResult, isOpsAuditPage, isOpsIntakeContract, isOpsQueuePage, isOpsSnapshot, jobLabels, MAX_SIGNED_SUPPLIER_RECEIPT_BYTES, operatorRoleLabels,
 		observedOwnershipTransfer, parseSuccessorOrigin, readWorkspaceScope, routeLabels, routeState, shortened, successorEndpointStatus, timeText, twoPersonReleaseBlock, workspaceHref,
 		type JobResolution, type OperationsFleetSummary, type OperationsOperatorIdentity, type OperationsView,
@@ -60,8 +61,6 @@
 	let jobHistoryError = $state('');
 	let jobHistoryHeading = $state<HTMLElement>();
 	let evidenceRouteId = $state('');
-	let evidenceBusy = $state(false);
-	let evidenceError = $state('');
 	let liveRefreshFailed = $state(false);
 	let modal = $state<DialogView | null>(null);
 	let dialog = $state<HTMLDialogElement>();
@@ -199,7 +198,6 @@
 		routeId = id;
 		selected = [];
 		search = '';
-		evidenceError = '';
 	}
 
 	$effect(() => {
@@ -213,7 +211,6 @@
 				filter = scope.filter;
 			} else if (scope.view === 'activity' && activityRouteId !== scope.routeId) {
 				activityRouteId = scope.routeId;
-				evidenceError = '';
 			}
 		});
 	});
@@ -498,28 +495,6 @@
 				jobHistoryRequest = undefined;
 				jobHistoryBusy = false;
 			}
-		}
-	}
-
-	async function downloadEvidence(item: OpsRoute) {
-		if (evidenceBusy) return;
-		evidenceError = '';
-		evidenceBusy = true;
-		try {
-			const response = await fetch(`/api/operations/evidence?${new URLSearchParams({ routeId: item.id })}`, {
-				cache: 'no-store', signal: AbortSignal.timeout(9000)
-			});
-			if (!response.ok) throw await responseError(response, 'Daleel could not export the handover evidence.');
-			const download = document.createElement('a');
-			const url = URL.createObjectURL(await response.blob());
-			download.href = url;
-			download.download = evidenceFilename(item.id);
-			download.click();
-			window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-		} catch (failure) {
-			if (item.id === evidenceRoute?.id) evidenceError = failure instanceof Error ? failure.message : 'Evidence export failed.';
-		} finally {
-			evidenceBusy = false;
 		}
 	}
 
@@ -1195,7 +1170,7 @@
 						</p>
 					</div>
 					{#if displayedActivity?.events.length}
-						<AuditEvents events={displayedActivity.events} {routeNames} />
+						<AuditEvents events={displayedActivity.events} {routeNames} exportApprovals />
 					{:else if displayedActivity && !activityBusy && !activityError}
 						<div class="ops-empty"><span><Icon name="log" /></span><strong>No recorded activity{activityRouteId ? ' on this route' : ''}</strong></div>
 					{/if}
@@ -1215,16 +1190,15 @@
 							<section class="ops-panel ops-side-card" aria-labelledby="evidence-heading">
 								<h2 id="evidence-heading">Handover evidence</h2>
 								{#if activityRouteId}<p class="ops-copy">{evidenceRoute.name}</p>
-								{:else}<div class="ops-select"><label for="ops-evidence-route">Evidence supplier</label><select id="ops-evidence-route" value={evidenceRoute.id} disabled={evidenceBusy} onchange={(event) => { evidenceRouteId = event.currentTarget.value; evidenceError = ''; }}>
+								{:else}<div class="ops-select"><label for="ops-evidence-route">Evidence supplier</label><select id="ops-evidence-route" value={evidenceRoute.id} onchange={(event) => { evidenceRouteId = event.currentTarget.value; }}>
 									{#each snapshot.routes as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
 								</select></div>{/if}
 								{#if evidenceRoute.policy.reviewedApproval}
 									<p class="ops-copy">Download the signed record of the latest approved handover for this route.</p>
 									<div class="ops-inline">
-										<button class="ops-button tiny" type="button" disabled={evidenceBusy} onclick={() => downloadEvidence(evidenceRoute)}><Icon name="download" size={14} /> {evidenceBusy ? 'Preparing evidence…' : 'Download signed evidence'}</button>
+										{#key evidenceRoute.id}<EvidenceDownload routeId={evidenceRoute.id} />{/key}
 										<a class="ops-button tiny" href="/verify">Verify an export <Icon name="chevron" size={13} /></a>
 									</div>
-									{#if evidenceError}<p class="ops-evidence-error" role="alert">{evidenceError}</p>{/if}
 								{:else}<p class="ops-copy">Signed evidence becomes available after the first approved handover.</p>{/if}
 							</section>
 						{/if}

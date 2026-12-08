@@ -1,8 +1,11 @@
 <script lang="ts">
 	import { auditTitle, shortened, timeText, type OpsAuditEvent } from '../../lib/operations.js';
+	import EvidenceDownload from './EvidenceDownload.svelte';
 	import Icon from './Icon.svelte';
 
-	let { events, routeNames }: { events: OpsAuditEvent[]; routeNames?: ReadonlyMap<string, string> } = $props();
+	let { events, routeNames, exportApprovals = false }: {
+		events: OpsAuditEvent[]; routeNames?: ReadonlyMap<string, string>; exportApprovals?: boolean;
+	} = $props();
 </script>
 
 <ol class="ops-audit-list" role="list">
@@ -20,6 +23,9 @@
 				{/if}
 				{#if event.intakeContractDigest}<p>Intake contract <code title={event.intakeContractDigest}>{shortened(event.intakeContractDigest, 15, 8)}</code></p>{/if}
 				{#if event.evidenceId}<p>Decision <code title={event.evidenceId}>{shortened(event.evidenceId)}</code></p>{/if}
+				{#if exportApprovals && event.type === 'successor_approved' && event.approval && event.id > 0}
+					<EvidenceDownload routeId={event.routeId} approvalEventId={event.id} />
+				{/if}
 			</div>
 			<time datetime={new Date(event.at).toISOString()}>{timeText(event.at)}</time>
 		</li>
