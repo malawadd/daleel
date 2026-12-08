@@ -130,7 +130,11 @@ export class DaleelOperations {
   }
 
   private holdQueue(routeId: string, actor: string, reason: string, review?: OpsReview): number {
-    return this.options.store.holdQueued(routeId, { status: 'held', reason, evidenceId: randomUUID(), checkpoint: review?.checkpoint }, actor);
+    const history = reason === 'CHAIN_HISTORY_CATCHING_UP' ? review?.history : undefined;
+    return this.options.store.holdQueued(routeId, {
+      status: 'held', reason, evidenceId: randomUUID(), checkpoint: history?.checkpoint ?? review?.checkpoint,
+      ...(history && { historyTarget: history.target }),
+    }, actor);
   }
 
   private async connect(input: ConnectRoute, actor: string): Promise<string> {
@@ -171,8 +175,11 @@ export class DaleelOperations {
     catch (error) {
       if (store.getRoute(route.id)?.version === route.version) {
         const reason = error instanceof Held ? error.reason : 'ROUTE_UNAVAILABLE';
-        if (route.review) store.saveReview(route.id, { ...route.review, status: 'held', reason }, route.version, actor);
-        this.holdQueue(route.id, actor, reason);
+        const history = error instanceof Held && error.checkpoint && error.target
+          ? { checkpoint: error.checkpoint, target: error.target } : undefined;
+        const held = route.review && { ...route.review, status: 'held' as const, reason, history };
+        if (held) store.saveReview(route.id, held, route.version, actor);
+        this.holdQueue(route.id, actor, reason, held);
       }
       throw error;
     }

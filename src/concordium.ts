@@ -10,7 +10,7 @@ import {
   TESTNET_REGISTRY_MODULE, accountAliasEqual, authorityEvent, committedLogs, tokenToHex,
 } from './concordium/abi.js';
 import { FinalizedCache, NodeRequestBudget, nodeBudget } from './concordium/requests.js';
-import type { AuthorityEvent, ChainReader, ChainSnapshot, Checkpoint } from './types.js';
+import type { AuthorityEvent, ChainReader, ChainSnapshot, Checkpoint, IncrementalChainRead } from './types.js';
 
 export { TESTNET_CHAIN_ID, accountAliasEqual };
 
@@ -166,6 +166,8 @@ function checkpoint(block: BlockInfo): Checkpoint {
 export interface ConcordiumTestnetOptions {
   /** Maximum gap the reader will reconcile in a single call. No history is skipped. */
   maxHistoryBlocks?: number;
+  /** Maximum finalized blocks read per incremental step. Defaults to 64 or the history limit if smaller. */
+  replayBatchBlocks?: number;
   /** Customer-operated Concordium Testnet gRPC endpoint. TLS and all chain pins are still required. */
   endpoint?: { host: string; port: number };
 }
@@ -187,9 +189,24 @@ class FinalizedRegistryReader {
   async readTestnet(tokenId: string, maxHistory: bigint, after?: Checkpoint, until?: Checkpoint): Promise<ChainSnapshot> {
     const tokenHex = tokenToHex(tokenId);
     const end = await this.#end(until);
+    const start = after ? await this.#verifiedBlock(after) : undefined;
+    return this.#chainSnapshot(tokenHex, end, maxHistory, start);
+  }
+
+  async readIncremental(tokenId: string, after: Checkpoint, batch: bigint): Promise<IncrementalChainRead> {
+    const tokenHex = tokenToHex(tokenId);
+    const [head, start] = await Promise.all([this.#end(), this.#verifiedBlock(after)]);
+    const distance = head.blockHeight - start.blockHeight;
+    if (distance < 0n) throw new Error('Finalized head is behind the saved checkpoint');
+    const end = distance <= batch ? head : await this.#blockAtHeight(start.blockHeight + batch);
+    const snapshot = await this.#chainSnapshot(tokenHex, end, batch, start);
+    return { snapshot, head: checkpoint(head) };
+  }
+
+  async #chainSnapshot(tokenHex: string, end: BlockInfo, maxHistory: bigint, start?: BlockInfo): Promise<ChainSnapshot> {
     const [state, history] = await Promise.all([
       this.#cachedSnapshot(tokenHex, end),
-      after ? this.#history(tokenHex, await this.#verifiedBlock(after), end, maxHistory) : Promise.resolve([]),
+      start ? this.#history(tokenHex, start, end, maxHistory) : Promise.resolve([]),
     ]);
     if (state.owner === null) throw new Error('Invalid agent record');
     return { checkpoint: checkpoint(end), owner: state.owner, active: state.active, keyHex: state.keyHex, events: history };
@@ -388,18 +405,27 @@ class FinalizedRegistryReader {
 export class ConcordiumTestnetReader implements ChainReader {
   readonly chainId = TESTNET_CHAIN_ID;
   readonly #maxHistory: bigint;
+  readonly #replayBatch: bigint;
   readonly #reader: FinalizedRegistryReader;
 
-  constructor({ maxHistoryBlocks = 512, endpoint }: ConcordiumTestnetOptions = {}) {
+  constructor({ maxHistoryBlocks = 512, replayBatchBlocks = Math.min(64, maxHistoryBlocks), endpoint }: ConcordiumTestnetOptions = {}) {
     if (!Number.isSafeInteger(maxHistoryBlocks) || maxHistoryBlocks < 1 || maxHistoryBlocks > 10_000) {
       throw new Error('maxHistoryBlocks must be an integer from 1 to 10000');
     }
     this.#maxHistory = BigInt(maxHistoryBlocks);
+    if (!Number.isSafeInteger(replayBatchBlocks) || replayBatchBlocks < 1 || replayBatchBlocks > Math.min(512, maxHistoryBlocks)) {
+      throw new Error('replayBatchBlocks must be from 1 through 512 and within maxHistoryBlocks');
+    }
+    this.#replayBatch = BigInt(replayBatchBlocks);
     this.#reader = new FinalizedRegistryReader(networks.testnet, endpoint);
   }
 
   read(tokenId: string, after?: Checkpoint, until?: Checkpoint): Promise<ChainSnapshot> {
     return this.#reader.readTestnet(tokenId, this.#maxHistory, after, until);
+  }
+
+  readIncremental(tokenId: string, after: Checkpoint): Promise<IncrementalChainRead> {
+    return this.#reader.readIncremental(tokenId, after, this.#replayBatch);
   }
 }
 

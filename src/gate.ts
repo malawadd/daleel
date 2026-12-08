@@ -28,7 +28,7 @@ export interface DaleelGateOptions {
 
 export type AuthorityStatus = { routeId: string; checkpoint?: Checkpoint } & (
   | { status: 'ready' }
-  | { status: 'held'; reason: string }
+  | { status: 'held'; reason: string; historyTarget?: Checkpoint }
 );
 
 export interface AuthorityInspection {
@@ -128,7 +128,8 @@ export class DaleelGate {
         results.push({ routeId: policy.routeId, status: 'ready', checkpoint: state.checkpoint });
       } catch (error) {
         results.push(error instanceof Held
-          ? { routeId: policy.routeId, status: 'held', reason: error.reason, checkpoint: error.checkpoint }
+          ? { routeId: policy.routeId, status: 'held', reason: error.reason, checkpoint: error.checkpoint,
+            ...(error.target && { historyTarget: error.target }) }
           : { routeId: policy.routeId, status: 'held', reason: 'LOCAL_STATE_UNAVAILABLE' });
       }
     }
@@ -216,7 +217,8 @@ export class DaleelGate {
         }
       }
       return error instanceof Held
-        ? { evidenceId, checkpoint: error.checkpoint ?? checkpoint, status: 'held', reason: error.reason }
+        ? { evidenceId, checkpoint: error.checkpoint ?? checkpoint, status: 'held', reason: error.reason,
+          ...(error.target && { historyTarget: error.target }) }
         : { evidenceId, checkpoint, status: 'held', reason: 'LOCAL_STATE_UNAVAILABLE' };
     }
   }

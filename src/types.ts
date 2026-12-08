@@ -22,6 +22,13 @@ export interface ChainReader {
   readonly chainId?: string;
   /** Includes ordered finalized events strictly after `after`, up to the returned snapshot. */
   read(tokenId: string, after?: Checkpoint, until?: Checkpoint): Promise<ChainSnapshot>;
+  /** Read one bounded contiguous segment toward a head observed on the same trusted chain. */
+  readIncremental?(tokenId: string, after: Checkpoint): Promise<IncrementalChainRead>;
+}
+
+export interface IncrementalChainRead {
+  snapshot: ChainSnapshot;
+  head: Checkpoint;
 }
 
 export interface DispatchRequest {
@@ -67,5 +74,5 @@ interface Evidence {
 
 export type DispatchResult = Evidence & (
   | { status: 'delivered'; receiptId: string; receiptSource?: 'supplier_signature' }
-  | { status: 'held' | 'denied' | 'uncertain'; reason: string }
+  | { status: 'held' | 'denied' | 'uncertain'; reason: string; historyTarget?: Checkpoint }
 );

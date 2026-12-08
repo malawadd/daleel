@@ -4,11 +4,17 @@ interface Request {
   start(): void;
 }
 
+const defaultSpacingMs = 25;
+const maxSpacingMs = 500;
+const quietPeriodMs = 60_000;
+
 export class NodeRequestBudget {
   readonly #ready: Request[] = [];
   #active = 0;
   #nextStart = 0;
   #notBefore = 0;
+  #spacing = defaultSpacingMs;
+  #recoverAt = 0;
   #timer: NodeJS.Timeout | undefined;
 
   async run<T>(task: () => Promise<T>): Promise<T> {
@@ -16,9 +22,13 @@ export class NodeRequestBudget {
       try {
         return await this.#schedule(task);
       } catch (error) {
-        if (!isRateLimited(error) || attempt >= 3) throw error;
+        if (!isRateLimited(error)) throw error;
+        const now = Date.now();
+        if (now >= this.#notBefore) this.#spacing = Math.min(maxSpacingMs, this.#spacing * 2);
+        this.#recoverAt = now + quietPeriodMs;
         const backoff = 500 * 2 ** attempt;
-        this.#notBefore = Math.max(this.#notBefore, Date.now() + backoff);
+        this.#notBefore = Math.max(this.#notBefore, now + backoff);
+        if (attempt >= 3) throw error;
         // Retried requests take a fresh position behind work that is already queued.
         await delay(backoff);
       }
@@ -39,7 +49,8 @@ export class NodeRequestBudget {
 
   #drain(): void {
     if (this.#active >= 4 || !this.#ready.length || this.#timer) return;
-    const wait = Math.max(this.#nextStart, this.#notBefore) - Date.now();
+    const now = Date.now();
+    const wait = Math.max(this.#nextStart, this.#notBefore) - now;
     if (wait > 0) {
       this.#timer = setTimeout(() => {
         this.#timer = undefined;
@@ -49,8 +60,12 @@ export class NodeRequestBudget {
     }
     const current = this.#ready.shift();
     if (!current) return;
+    if (now >= this.#recoverAt && this.#spacing > defaultSpacingMs) {
+      this.#spacing = Math.max(defaultSpacingMs, this.#spacing / 2);
+      this.#recoverAt = now + quietPeriodMs;
+    }
     this.#active++;
-    this.#nextStart = Date.now() + 25;
+    this.#nextStart = now + this.#spacing;
     current.start();
     this.#drain();
   }

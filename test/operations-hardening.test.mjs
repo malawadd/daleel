@@ -138,7 +138,7 @@ async function withHarness(run) {
       });
       return { status: response.status, value: await response.json() };
     }
-    await run({ service, store, request, offer, successor, wire, receipts,
+    await run({ service, store, request, offer, successor, wire, receipts, chain, history,
       move(next) { position = next; }, useWrongSignature(next) { wrongSignature = next; },
       loseNextDeliveryReply() { loseDeliveryReply = true; },
       exportReceipt(routeId, requestId) { return supplierDeliveries.exportReceipt({ tenantId, routeId, requestId, action: 'classify' }); },
@@ -162,6 +162,30 @@ function accepted(response, status = 200) {
   assert.equal(response.status, status, JSON.stringify(response.value));
   return response.value;
 }
+
+test('Operations exposes the verified catch-up checkpoint without opening a partially replayed route', async () => {
+  await withHarness(async ({ service, request, store, offer, move, chain, history, wire }) => {
+    accepted(await request('action', operatorToken, offer(routeA)));
+    const { id } = accepted(await request('intake', intakeA, ticket('during-replay')), 201);
+    move(2);
+    chain.readIncremental = async (token, after) => ({
+      snapshot: await chain.read(token, after, history[after.hash === history[0].checkpoint.hash ? 1 : 2].checkpoint),
+      head: history[2].checkpoint,
+    });
+    await service.synchronize();
+    const { review } = store.getRoute(routeA);
+    assert.equal(review.reason, 'CHAIN_HISTORY_CATCHING_UP');
+    assert.deepEqual(review.history, { checkpoint: history[1].checkpoint, target: history[2].checkpoint });
+    const waiting = store.getJob(id);
+    assert.equal(waiting.status, 'held');
+    assert.deepEqual(waiting.result.historyTarget, history[2].checkpoint);
+    assert.equal(wire.deliveries, 0);
+    await service.synchronize();
+    assert.equal(store.getRoute(routeA).review.history, undefined);
+    assert.equal(store.getRoute(routeA).review.status, 'held');
+    assert.equal(store.loads, 0);
+  });
+});
 
 test('customer verifies a lost signed reply after a handover without touching the payload or supplier', async () => {
   await withHarness(async ({ service, request, offer, store, wire, receipts, loseNextDeliveryReply, exportReceipt, move }) => {

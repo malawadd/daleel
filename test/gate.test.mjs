@@ -26,11 +26,12 @@ const turns = [
   { checkpoint: checkpoint(12), owner: newOwner, active: true, keyHex: newHex, events: [rebind] },
 ];
 
-function harness({ steps = turns, store = new SqliteGateStore(':memory:'), policyChanges = {}, deliver, chainId } = {}) {
+function harness({ steps = turns, store = new SqliteGateStore(':memory:'), policyChanges = {}, deliver, chainId, replayBatch } = {}) {
   let position = 0;
   let out = false;
   const receipts = [];
   const proofs = new Map();
+  const replayStarts = [];
   const chain = {
     chainId,
     async read(tokenId, after, until) {
@@ -43,6 +44,15 @@ function harness({ steps = turns, store = new SqliteGateStore(':memory:'), polic
       return { ...steps[at], events: steps.slice(prior + 1, at + 1).flatMap((step) => step.events) };
     },
   };
+  if (replayBatch) {
+    chain.readIncremental = async (tokenId, after) => {
+      if (out) throw new Error('Chain unavailable');
+      const previous = steps.findIndex((step) => step.checkpoint.hash === after.hash);
+      const end = Math.min(previous + replayBatch, position);
+      replayStarts.push(after.height);
+      return { snapshot: await chain.read(tokenId, after, steps[end].checkpoint), head: steps[position].checkpoint };
+    };
+  }
   const transport = {
     async requestProof(challenge) {
       const { proof, recipientKey } = await issueSupplierProof(challenge, challenge.owner === oldOwner ? outgoing : successor);
@@ -66,7 +76,7 @@ function harness({ steps = turns, store = new SqliteGateStore(':memory:'), polic
     policy: { ...policy, ...(approval === true ? { successor: { owner: newOwner, keyHex: newHex, expiresAt: timeMs + 60_000 } } : approval ? { successor: approval } : {}) },
     transport,
   }] });
-  return { store, receipts, makeGate, move(next) { position = next; }, setOut(next) { out = next; } };
+  return { store, receipts, replayStarts, chain, makeGate, move(next) { position = next; }, setOut(next) { out = next; } };
 }
 
 const request = (requestId) => ({ routeId: 'support', action: 'triage', requestId });
@@ -112,6 +122,69 @@ test('a missed checkpoint replays the transfer while an A to B to A round-trip n
   assert.equal(result.status, 'held');
   assert.equal(h.receipts.length, 0);
   h.store.close();
+});
+
+test('incremental history persists stale intermediate cursors across a restart and releases only at the observed head', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'daleel-cold-replay-'));
+  const filename = join(directory, 'gate.sqlite');
+  const steps = Array.from({ length: 551 }, (_, i) => ({
+    checkpoint: { ...checkpoint(10 + i), timeMs: timeMs - (550 - i) * 1000 },
+    owner: i < 250 ? oldOwner : newOwner,
+    active: true,
+    keyHex: i < 250 ? oldHex : i < 505 ? null : newHex,
+    events: i === 250 ? [firstTransfer] : i === 505 ? [rebind] : [],
+  }));
+  let active = new SqliteGateStore(filename);
+  const make = () => harness({ steps, store: active, replayBatch: 64,
+    policyChanges: { enrollment: { owner: oldOwner, keyHex: oldHex, checkpoint: steps[0].checkpoint } } });
+  try {
+    const first = make();
+    first.move(550);
+    const blocked = await first.makeGate('cold-route', true).dispatch(request('still-held'), () => assert.fail('Partial replay loaded a job'));
+    assert.equal(blocked.reason, 'CHAIN_HISTORY_CATCHING_UP');
+    assert.equal(blocked.checkpoint.height, '74');
+    assert.equal(blocked.historyTarget.height, '560');
+    active.close();
+    active = new SqliteGateStore(filename);
+
+    const resumed = make();
+    resumed.move(550);
+    const gate = resumed.makeGate('cold-route', true);
+    for (let i = 1; i <= 7; i++) {
+      const [held] = await gate.synchronize();
+      assert.equal(held.reason, 'CHAIN_HISTORY_CATCHING_UP');
+      assert.equal(held.checkpoint.height, String(10 + 64 * (i + 1)));
+    }
+    assert.equal(resumed.replayStarts[0], '74');
+    assert.equal(resumed.receipts.length, 0);
+    const final = await gate.dispatch(request('still-held'), () => ({ fixture: true }));
+    assert.equal(final.status, 'delivered');
+    assert.equal(final.checkpoint.height, '560');
+    assert.equal(resumed.receipts.length, 1);
+  } finally {
+    active.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('an inconsistent incremental head never opens the route or advances the cursor', async () => {
+  const h = harness({ replayBatch: 2 });
+  try {
+    const read = h.chain.readIncremental;
+    h.move(2);
+    h.chain.readIncremental = async (...args) => {
+      const range = await read(...args);
+      return { ...range, head: { ...range.head, hash: 'f'.repeat(64) } };
+    };
+    const gate = h.makeGate('same-height-divergence', true);
+    assert.equal((await gate.dispatch(request('invalid-head'), () => assert.fail())).reason, 'CHAIN_HISTORY_UNVERIFIED');
+    h.chain.readIncremental = read;
+    const [ready] = await gate.synchronize();
+    assert.equal(ready.status, 'ready');
+    assert.deepEqual(h.replayStarts, ['10', '10']);
+  } finally {
+    h.store.close();
+  }
 });
 
 test('an old key rebound to the same owner requires explicit reenrollment', async () => {

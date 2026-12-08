@@ -18,6 +18,7 @@ export interface OpsReview {
   keyHex: string | null;
   custodyEpoch: string;
   bindingRevision: string;
+  history?: { checkpoint: Checkpoint; target: Checkpoint };
 }
 
 export interface OpsRoute {

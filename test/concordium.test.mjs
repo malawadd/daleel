@@ -130,3 +130,11 @@ test('accepts configured DNS and IP targets while rejecting URL, credentials, an
   }
   assert.throws(() => new ConcordiumTestnetReader({ endpoint: { host: 'grpc.example', port: 65536 } }), /host and port/);
 });
+
+test('validates the incremental replay budget against the explicit history limit', () => {
+  assert.doesNotThrow(() => new ConcordiumTestnetReader({ maxHistoryBlocks: 8 }));
+  for (const options of [{ replayBatchBlocks: 0 }, { replayBatchBlocks: 513, maxHistoryBlocks: 1000 },
+    { replayBatchBlocks: 64, maxHistoryBlocks: 32 }]) {
+    assert.throws(() => new ConcordiumTestnetReader(options), /replayBatchBlocks/);
+  }
+});

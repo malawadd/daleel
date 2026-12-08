@@ -114,7 +114,7 @@ npm run operations:evidence -- ./daleel-handover.json --fingerprint sha256:<fing
 
 The verifier checks exact signed bytes and a supplied pin. With an embedded key alone it verifies file integrity under the key carried in the file. The signature authenticates the customer's report of observed chain state and local decisions. Independently check the block and authority on Concordium for ledger assurance.
 
-The live monitor checks finalized authority using a 20-second default interval. `DALEEL_OPERATIONS_MONITOR_MS` can be set from 15000 through 120000. A release independently checks current finalized state and obtains a new supplier proof. For known Testnet receipts, see the [public evidence and cold-history behavior](testnet.md).
+The live monitor checks finalized authority using a 20-second default interval. `DALEEL_OPERATIONS_MONITOR_MS` can be set from 15000 through 120000. When catching up, the route review records the verified checkpoint and observed target in its `history` field while delivery stays held. A release independently checks current finalized state and obtains a new supplier proof. For known Testnet receipts, see the [public evidence and cold-history behavior](testnet.md).
 
 Run `npm run operations:verify` to check the recorded transfer, binding and delivery checkpoints directly against the public Testnet node. The verifier uses public, read-only node calls.
 
