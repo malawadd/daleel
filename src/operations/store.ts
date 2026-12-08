@@ -805,26 +805,32 @@ export class OperationsStore {
     return jobs;
   }
 
-  handoverEvidence(routeId: string, mode: OpsMode): SignedHandoverEvidence {
+  handoverEvidence(routeId: string, mode: OpsMode, approvalEventId?: number): SignedHandoverEvidence {
+    if (approvalEventId !== undefined && (!Number.isSafeInteger(approvalEventId) || approvalEventId < 1)) {
+      throw new OperationsStoreError('HANDOVER_APPROVAL_NOT_FOUND');
+    }
     return this.transaction(() => {
       const route = this.getRoute(routeId);
       if (!route) throw new OperationsStoreError('ROUTE_NOT_FOUND');
       const approvals = this.database.prepare(`
-        SELECT * FROM ops_audit WHERE route_id = ? AND kind = 'successor_approved' ORDER BY id DESC LIMIT 2
-      `).all(routeId).map((row) => this.normalizeAudit(row));
-      const [approvalEvent, priorEvent] = approvals;
+        SELECT * FROM ops_audit WHERE route_id = ? AND kind = 'successor_approved' AND id <= ? ORDER BY id DESC LIMIT 2
+      `).all(routeId, approvalEventId ?? Number.MAX_SAFE_INTEGER);
+      if (approvalEventId !== undefined && approvals[0]?.id !== approvalEventId) {
+        throw new OperationsStoreError('HANDOVER_APPROVAL_NOT_FOUND');
+      }
+      const [approvalEvent, priorEvent] = approvals.map((row) => this.normalizeAudit(row));
       if (!approvalEvent) throw new OperationsStoreError('NO_HANDOVER_EVIDENCE');
       const approval = approvalEvent.approval;
       if (!approval || (priorEvent && !priorEvent.approval)) throw new OperationsStoreError('STORE_RECORD_UNREADABLE');
       const { owner, keyHex, checkpoint } = priorEvent?.approval ?? route.policy.enrollment;
       const rows = this.database.prepare(`
         SELECT * FROM ops_audit WHERE route_id = ? AND id > ? AND kind IN (
-          'authority_observed', 'route_paused', 'route_resumed', 'release_started', 'job_held',
+          'successor_approved', 'authority_observed', 'route_paused', 'route_resumed', 'release_started', 'job_held',
           'job_delivered', 'job_uncertain', 'job_resolved', 'job_closed'
         ) ORDER BY id LIMIT ?
       `).all(routeId, approvalEvent.id, EVIDENCE_TIMELINE_LIMIT + 1);
       const candidates = rows.map((row) => this.normalizeAudit(row));
-      const boundary = candidates.findIndex((event) => event.at >= approval.expiresAt ||
+      const boundary = candidates.findIndex((event) => event.type === 'successor_approved' || event.at >= approval.expiresAt ||
         (event.type === 'authority_observed' && !sameBinding(approval, event.observation)));
       const events = candidates.slice(0, boundary === -1 ? EVIDENCE_TIMELINE_LIMIT : boundary);
       const capped = boundary === -1 && rows.length > EVIDENCE_TIMELINE_LIMIT;

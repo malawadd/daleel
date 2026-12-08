@@ -214,6 +214,7 @@ test('changed supplier origin and bearer preserve the buyer queue, replay fence,
   assert.deepEqual(original.executions.map(({ context }) => context.requestId), ['original-lost-reply']);
   const evidence = verifyHandoverEvidence(await app.request('reviewer', `evidence?routeId=${routeId}`));
   assert.equal(evidence.route.origin, successor.origin);
+  const firstReceipt = result.snapshot.jobs.find(({ id }) => id === heldJob).result.receiptId;
   const audit = await app.request('reviewer', `audit?routeId=${routeId}`);
   assert.deepEqual(audit.events.find(({ type }) => type === 'successor_approved').supplierEndpoint,
     { fromOrigin: original.origin, toOrigin: successor.origin });
@@ -223,7 +224,37 @@ test('changed supplier origin and bearer preserve the buyer queue, replay fence,
   const renewed = (await app.approve(rotated)).snapshot.routes[0];
   assert.equal(renewed.policy.reviewedApproval.origin, successor.origin);
   assert.equal(store.getSupplierToken(routeId), successor.token);
-  assert.equal((await app.release(deferredJob)).snapshot.jobs.find(({ id }) => id === deferredJob).status, 'delivered');
+  const deferredResult = (await app.release(deferredJob)).snapshot.jobs.find(({ id }) => id === deferredJob);
+  assert.equal(deferredResult.status, 'delivered');
+
+  const path = `evidence?routeId=${routeId}`;
+  const latest = verifyHandoverEvidence(await app.request('reviewer', path));
+  const first = verifyHandoverEvidence(await app.request('reviewer', `${path}&approvalEventId=${evidence.approval.eventId}`));
+  assert.notEqual(latest.approval.eventId, first.approval.eventId);
+  assert.equal(first.approval.eventId, evidence.approval.eventId);
+  assert.deepEqual(latest.approval.previousBinding, {
+    source: 'prior_approval', owner: first.approval.binding.owner, keyHex: first.approval.binding.keyHex,
+    checkpoint: first.approval.binding.checkpoint,
+  });
+  assert(first.timeline.throughEventId < latest.approval.eventId);
+  assert.deepEqual(first.timeline.events.flatMap(({ supplierReceiptId }) => supplierReceiptId ?? []), [firstReceipt]);
+  assert.deepEqual(latest.timeline.events.flatMap(({ supplierReceiptId }) => supplierReceiptId ?? []), [deferredResult.result.receiptId]);
+  assert(!first.timeline.events.some(({ jobId }) => jobId === oldJob || jobId === deferredJob));
+
+  const nonApprovalId = audit.events.find(({ type }) => type === 'successor_endpoint_staged').id;
+  for (const id of [nonApprovalId, 99_999]) {
+    await app.request('reviewer', `${path}&approvalEventId=${id}`, undefined, 404, 'HANDOVER_APPROVAL_NOT_FOUND');
+  }
+  const otherRoute = 'other-route';
+  store.createRoute({ name: otherRoute, supplierToken: secret(), policy: {
+    ...store.getRoute(routeId).policy, routeId: otherRoute, reviewedApproval: undefined,
+  } }, 'fixture-operator');
+  await app.request('reviewer', `evidence?routeId=${otherRoute}&approvalEventId=${evidence.approval.eventId}`,
+    undefined, 404, 'HANDOVER_APPROVAL_NOT_FOUND');
+  await app.request('integration', `${path}&approvalEventId=${evidence.approval.eventId}`, undefined, 401, 'UNAUTHORIZED');
+  for (const invalid of ['', '01', '-1', '1.0', '9007199254740992', '1&approvalEventId=2', `1&routeId=${routeId}`]) {
+    await app.request('reviewer', `${path}&approvalEventId=${invalid}`, undefined, 400, 'INVALID_QUERY');
+  }
 });
 
 test('replaced, canceled, and expired endpoint proposals never authorize a supplier or reuse a staged secret', async (t) => {

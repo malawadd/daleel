@@ -134,8 +134,8 @@ export class DaleelOperations {
     return this.options.store.intakeStatus(routeId, jobId);
   }
 
-  handoverEvidence(routeId: string): SignedHandoverEvidence {
-    return this.options.store.handoverEvidence(routeId, this.options.mode);
+  handoverEvidence(routeId: string, approvalEventId?: number): SignedHandoverEvidence {
+    return this.options.store.handoverEvidence(routeId, this.options.mode, approvalEventId);
   }
 
   audit(query: OpsAuditQuery = {}): OpsAuditPage {

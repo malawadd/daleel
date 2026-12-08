@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHandoverEvidenceSigner, verifyHandoverEvidence } from '../dist/operations/evidence.js';
+import { OperationsStore } from '../dist/operations/store.js';
 
 const storageKey = Buffer.alloc(32, 11);
 const storeSalt = Buffer.alloc(32, 12);
@@ -170,4 +171,86 @@ test('marks bounded event exports as incomplete', () => {
   })));
   assert.equal(document.timeline.events.length, 500);
   assert.equal(document.timeline.truncated, true);
+});
+
+test('historical store evidence uses the selected destination and stops at reapproval, changed binding, or expiry', () => {
+  let now = 1000;
+  const store = new OperationsStore(':memory:', storageKey, () => now);
+  const routeId = 'customer-route';
+  const enrolled = { owner: 'enrolled-owner', keyHex: 'c'.repeat(64), checkpoint: { ...chainCheckpoint, height: '441' } };
+  const actor = 'buyer-admin';
+  const createRoute = (id) => store.createRoute({ name: id, policy: {
+    routeId: id, action: 'order.submit', chainId: 'concordium-testnet', tokenId: '77',
+    origin: 'https://enrolled.example', enrollment: enrolled, expiresAt: 20_000,
+  }, supplierToken: 'internal-supplier-token' }, actor);
+  const saveReview = (id, current) => {
+    const route = store.getRoute(id);
+    const review = { ...current, id: `review-${now++}`, status: 'held', observedAt: now };
+    assert(store.saveReview(id, review, route.version, actor));
+    return review;
+  };
+  const approve = (id, current, candidateOrigin) => {
+    const review = saveReview(id, current);
+    let route = store.getRoute(id);
+    let endpointId;
+    if (candidateOrigin) {
+      endpointId = `staged-${now++}`;
+      assert(store.stageSuccessorEndpoint(id, route.version, review.id, {
+        id: endpointId, origin: candidateOrigin, stagedAt: now, expiresAt: now + 100,
+        owner: current.owner, keyHex: current.keyHex, custodyEpoch: current.custodyEpoch, bindingRevision: current.bindingRevision,
+      }, 'private-staged-bearer', actor, 'Private staging reason'));
+      route = store.getRoute(id);
+    }
+    assert(store.approve(id, route.version, current, actor, 'Private approval reason', undefined, endpointId));
+    return store.listAudit().find((event) => event.type === 'successor_approved' && event.routeId === id).id;
+  };
+  const delivered = (id, requestId, receiptId) => {
+    const { job: queued } = store.enqueue({ routeId: id, requestId, subject: 'Private work', payload: {} }, actor);
+    const claim = store.claim(queued.id, actor);
+    assert(claim);
+    assert.equal(store.settle(queued.id, claim.claimId, {
+      status: 'delivered', receiptId, evidenceId: `evidence-${now++}`, checkpoint: chainCheckpoint,
+    }, actor).status, 'delivered');
+  };
+  const receipts = (document) => document.timeline.events.flatMap(({ supplierReceiptId }) => supplierReceiptId ?? []);
+  try {
+    createRoute(routeId);
+    createRoute('unrelated-route');
+    const selected = { ...binding, origin: 'https://first-successor.example' };
+    const first = approve(routeId, selected, selected.origin);
+    delivered(routeId, 'private-request-one', 'first-receipt');
+    const foreign = approve('unrelated-route', { ...binding, owner: 'foreign-owner', keyHex: 'e'.repeat(64) });
+    const renewedBinding = { ...selected, checkpoint: { height: '443', hash: 'f'.repeat(64), timeMs: 955 } };
+    const renewed = approve(routeId, renewedBinding);
+    delivered(routeId, 'private-request-two', 'renewed-receipt');
+    const changed = { ...binding, owner: 'next-owner', bindingRevision: 'new-binding', custodyEpoch: 'new-transfer',
+      keyHex: 'd'.repeat(64), origin: 'https://later-successor.example', checkpoint: { height: '444', hash: '9'.repeat(64), timeMs: 960 } };
+    saveReview(routeId, changed);
+    delivered(routeId, 'private-request-blocked', 'after-change-receipt');
+    const latest = approve(routeId, changed, changed.origin);
+    delivered(routeId, 'private-request-three', 'latest-receipt');
+    now = changed.expiresAt;
+    delivered(routeId, 'private-request-expired', 'after-expiration-receipt');
+
+    const historical = verifyHandoverEvidence(store.handoverEvidence(routeId, 'testnet', first));
+    const middle = verifyHandoverEvidence(store.handoverEvidence(routeId, 'testnet', renewed));
+    const current = verifyHandoverEvidence(store.handoverEvidence(routeId, 'testnet'));
+    assert.equal(historical.route.origin, selected.origin);
+    assert.equal(middle.route.origin, selected.origin);
+    assert.equal(current.route.origin, changed.origin);
+    assert.equal(current.approval.eventId, latest);
+    assert.deepEqual(historical.approval.previousBinding, { ...enrolled, source: 'enrollment' });
+    assert.deepEqual(middle.approval.previousBinding, {
+      source: 'prior_approval', owner: selected.owner, keyHex: selected.keyHex, checkpoint: selected.checkpoint,
+    });
+    assert.deepEqual(current.approval.previousBinding, {
+      source: 'prior_approval', owner: renewedBinding.owner, keyHex: renewedBinding.keyHex, checkpoint: renewedBinding.checkpoint,
+    });
+    assert.deepEqual(receipts(historical), ['first-receipt']);
+    assert.deepEqual(receipts(middle), ['renewed-receipt']);
+    assert.deepEqual(receipts(current), ['latest-receipt']);
+    assert.equal(historical.timeline.truncated, false);
+    assert.throws(() => store.handoverEvidence(routeId, 'testnet', foreign), { code: 'HANDOVER_APPROVAL_NOT_FOUND' });
+    assert.throws(() => store.handoverEvidence(routeId, 'testnet', NaN), { code: 'HANDOVER_APPROVAL_NOT_FOUND' });
+  } finally { store.close(); }
 });

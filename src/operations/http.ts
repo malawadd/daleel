@@ -188,6 +188,7 @@ function sendError(response: ServerResponse, error: unknown): void {
       INVALID_LIMIT: [400, 'The page size must be from 1 to 100.'],
       INVALID_QUEUE_STATUS: [400, 'Choose a supported queue status.'],
       INVALID_CURSOR: [400, 'The cursor is invalid for the current filters.'],
+      HANDOVER_APPROVAL_NOT_FOUND: [404, 'No handover approval matches that event ID on this route.'],
       NO_HANDOVER_EVIDENCE: [409, 'Approve a handover on this route before exporting evidence.'],
     };
     const known = codes[error.code];
@@ -289,10 +290,13 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
       }
       if (path === `${base}/evidence`) {
         if (request.method !== 'GET') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
-        validateParameters(query, ['routeId']);
+        validateParameters(query, ['routeId', 'approvalEventId']);
         const routeId = query.get('routeId');
         if (!isContextValue(routeId)) invalidQuery();
-        return sendJson(response, 200, service.handoverEvidence(routeId));
+        const selected = query.get('approvalEventId');
+        const approvalEventId = selected === null ? undefined : Number(selected);
+        if (selected !== null && (!/^[1-9][0-9]{0,15}$/.test(selected) || !Number.isSafeInteger(approvalEventId))) invalidQuery();
+        return sendJson(response, 200, service.handoverEvidence(routeId, approvalEventId));
       }
       validateParameters(query, ['summary']);
       const summary = query.get('summary');
