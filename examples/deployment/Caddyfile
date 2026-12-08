@@ -1,0 +1,61 @@
+{$DALEEL_SOURCE_SITE:localhost} {
+	@zendesk {
+		method POST
+		path /webhooks/zendesk/ticket-created /webhooks/zendesk/trigger/ticket-created
+	}
+	handle @zendesk {
+		reverse_proxy {$DALEEL_ZENDESK_UPSTREAM:127.0.0.1:4412}
+	}
+
+	@intercom {
+		method POST
+		path /webhooks/intercom/ticket-created
+	}
+	handle @intercom {
+		reverse_proxy {$DALEEL_INTERCOM_UPSTREAM:127.0.0.1:4413}
+	}
+
+	@dixa {
+		method POST
+		path /webhooks/dixa/tag-added
+	}
+	handle @dixa {
+		reverse_proxy {$DALEEL_DIXA_UPSTREAM:127.0.0.1:4414}
+	}
+
+	@linear {
+		method POST
+		path /webhooks/linear/issue-created
+	}
+	handle @linear {
+		reverse_proxy {$DALEEL_LINEAR_UPSTREAM:127.0.0.1:4416}
+	}
+
+	@jira {
+		method POST
+		path /webhooks/jira/issue-created
+	}
+	handle @jira {
+		reverse_proxy {$DALEEL_JIRA_UPSTREAM:127.0.0.1:4417}
+	}
+
+	@salesforce {
+		method POST
+		path /webhooks/salesforce/case-created
+	}
+	handle @salesforce {
+		reverse_proxy {$DALEEL_SALESFORCE_UPSTREAM:127.0.0.1:4418}
+	}
+
+	@standard {
+		method POST
+		path /webhooks/standard-webhooks
+	}
+	handle @standard {
+		reverse_proxy {$DALEEL_STANDARD_WEBHOOKS_UPSTREAM:127.0.0.1:4419}
+	}
+
+	handle {
+		respond 404
+	}
+}

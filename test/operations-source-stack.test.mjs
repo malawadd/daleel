@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { connect } from 'node:http2';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,13 +44,82 @@ function send(url, body, headers) {
     signal: AbortSignal.timeout(5000) });
 }
 
+async function throughCaddy(onCleanup, directory, jira, salesforce) {
+  const pocket = createServer().listen(0, '127.0.0.1');
+  await once(pocket, 'listening');
+  const port = pocket.address().port;
+  await new Promise((done) => pocket.close(done));
+  const caddyfile = join(directory, 'Caddyfile');
+  const storage = join(directory, 'caddy-storage');
+  const example = fileURLToPath(new URL('../examples/deployment/Caddyfile', import.meta.url));
+  const quotedPath = (path) => JSON.stringify(path.replaceAll('\\', '/'));
+  await writeFile(caddyfile, `{
+    admin off
+    skip_install_trust
+    auto_https disable_redirects
+    local_certs
+    storage file_system {
+      root ${quotedPath(storage)}
+    }
+  }
+  import ${quotedPath(example)}
+  `);
+  const upstream = (source) => new URL(source.url).host;
+  const child = spawn(process.env.DALEEL_TEST_CADDY, ['run', '--config', caddyfile, '--adapter', 'caddyfile'], {
+    env: { ...process.env, APPDATA: directory, LOCALAPPDATA: directory, XDG_DATA_HOME: directory, XDG_CONFIG_HOME: directory,
+      DALEEL_SOURCE_SITE: `localhost:${port}`, DALEEL_JIRA_UPSTREAM: upstream(jira), DALEEL_SALESFORCE_UPSTREAM: upstream(salesforce) },
+    windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  const closed = once(child, 'close');
+  let logs = '';
+  child.stderr.setEncoding('utf8').on('data', (data) => { if (logs.length < 32 * 1024) logs += data; });
+  let connection;
+  onCleanup(async () => {
+    connection?.destroy();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  });
+  const authority = `https://localhost:${port}`;
+  for (let attempt = 0; attempt < 80 && !connection; attempt++) {
+    if (child.exitCode !== null) assert.fail(logs);
+    let candidate;
+    try {
+      const ca = await readFile(join(storage, 'pki', 'authorities', 'local', 'root.crt'));
+      candidate = connect(authority, { ca });
+      await once(candidate, 'connect', { signal: AbortSignal.timeout(250) });
+      connection = candidate;
+    } catch {
+      candidate?.on('error', () => {});
+      candidate?.destroy();
+      await delay(75);
+    }
+  }
+  assert(connection?.alpnProtocol === 'h2', logs);
+  return async (path, method, body, headers = {}) => {
+    const stream = connection.request({ ':path': path, ':method': method, ...headers }, { endStream: !body });
+    stream.setTimeout(5000, () => stream.destroy(new Error('Caddy response deadline exceeded')));
+    const response = once(stream, 'response');
+    const content = (async () => {
+      const chunks = [];
+      for await (const chunk of stream) chunks.push(chunk);
+      return Buffer.concat(chunks).toString('utf8');
+    })();
+    if (body) stream.end(body);
+    const [[metadata], raw] = await Promise.all([response, content]);
+    return { status: metadata[':status'], raw };
+  };
+}
+
 test('source stack verifies route binding, launches independent adapters, and closes their sockets', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'daleel-source-stack-'));
   const store = new OperationsStore(':memory:', Buffer.alloc(32, 88));
   const gateStore = new SqliteGateStore(':memory:');
-  let listener, started;
+  let listener, started, stopProxy;
   t.after(async () => {
-    try { await started?.stop(); }
+    try {
+      await stopProxy?.();
+      await started?.stop();
+    }
     finally {
       await listener?.closeAfterHandlers();
       gateStore.close();
@@ -93,12 +163,28 @@ test('source stack verifies route binding, launches independent adapters, and cl
   const [jira, salesforce] = JSON.parse(line).sources;
   assert.deepEqual([jira.routeId, salesforce.routeId], ['jira-pilot', 'sf-pilot']);
   const jiraBody = JSON.stringify({ timestamp: Date.now(), webhookEvent: 'jira:issue_created',
-    issue: { id: '5158', fields: { project: { id: '76603' } } } });
+    issue: { id: '5158', fields: { project: { id: '76603' }, description: 'Synthetic résumé مرحبا' } } }, null, 2);
   const jiraHeaders = { 'x-hub-signature': 'sha256=' + createHmac('sha256', jiraSecret).update(jiraBody).digest('hex') };
   const salesforceBody = JSON.stringify({ schema: 'daleel.salesforce.case-created.v1', orgId: organization, recordTypeId: recordType, caseId });
   const salesforceHeaders = { authorization: `Bearer ${flowSecret}` };
-  const deliveries = await Promise.all([send(jira.url, jiraBody, jiraHeaders), send(salesforce.url, salesforceBody, salesforceHeaders)]);
-  for (const delivery of deliveries) assert.deepEqual(await delivery.json(), { accepted: true, duplicate: false });
+  if (process.env.DALEEL_TEST_CADDY) {
+    const proxy = await throughCaddy((close) => { stopProxy = close; }, directory, jira, salesforce);
+    for (const [source, body, headers] of [[jira, jiraBody, jiraHeaders], [salesforce, salesforceBody, salesforceHeaders]]) {
+      const path = new URL(source.url).pathname;
+      const result = await proxy(path, 'POST', body, { 'content-type': 'application/json', ...headers });
+      assert.equal(result.status, 200);
+      assert.deepEqual(JSON.parse(result.raw), { accepted: true, duplicate: false });
+    }
+    for (const path of ['/operations', '/mcp', '/v1/operations/intake', '/webhooks/jira/issue-created']) {
+      const refused = await proxy(path, 'GET');
+      assert.equal(refused.status, 404, path);
+    }
+    await stopProxy();
+    stopProxy = undefined;
+  } else {
+    const deliveries = await Promise.all([send(jira.url, jiraBody, jiraHeaders), send(salesforce.url, salesforceBody, salesforceHeaders)]);
+    for (const delivery of deliveries) assert.deepEqual(await delivery.json(), { accepted: true, duplicate: false });
+  }
   assert.equal(service.jobByRequestId('jira-pilot', 'jira:76603:5158').status, 'queued');
   assert.equal(service.jobByRequestId('sf-pilot', `salesforce:${organization}:${caseId}`).status, 'queued');
 
