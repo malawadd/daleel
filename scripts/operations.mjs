@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
@@ -7,6 +7,7 @@ import {
 } from '@malawadd/daleel';
 import { isAccessToken, normalizeSupplierOrigin } from '../dist/protocol.js';
 import { startOperationsFixture } from '../examples/operations/fixture.mjs';
+import { finishOperationsState, lockOperationsState, prepareOperationsState, readOperationsStorageKey } from './operations-state.mjs';
 
 export const fixtureOperatorToken = 'daleel-operations-local-fixture';
 export const fixtureIntakeToken = 'daleel-operations-fixture-intake';
@@ -21,35 +22,22 @@ function validToken(value, name, minimum = 32) {
   return value;
 }
 
-function readStorageKey(value) {
-  if (!/^[a-fA-F0-9]{64}$/.test(value ?? '')) throw new Error('DALEEL_OPERATIONS_STORAGE_KEY must be a 32-byte hexadecimal key.');
-  return Buffer.from(value, 'hex');
-}
-
-async function getFixtureStorageKey(directory, supplied) {
-  if (supplied !== undefined) return readStorageKey(supplied);
+async function getFixtureStorageKey(directory) {
   const file = join(directory, 'fixture-storage.key');
-  const candidate = randomBytes(32).toString('hex');
+  let value;
   try {
-    await writeFile(file, `${candidate}\n`, { flag: 'wx', mode: 0o600 });
+    value = (await readFile(file, 'utf8')).trim();
   } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
+    if (error.code !== 'ENOENT') throw error;
+    const hasQueue = await lstat(join(directory, 'operations.sqlite')).then(() => true, (error) => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    });
+    if (hasQueue) throw new Error('The saved fixture storage key is missing. Supply its existing key or use a separate directory.');
+    value = randomBytes(32).toString('hex');
+    await writeFile(file, `${value}\n`, { flag: 'wx', mode: 0o600, flush: true });
   }
-  return readStorageKey((await readFile(file, 'utf8')).trim());
-}
-
-async function bindProfile(directory, profile, tenantId) {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const path = join(directory, 'profile.json');
-  try {
-    await writeFile(path, `${JSON.stringify({ profile, tenantId })}\n`, { flag: 'wx', mode: 0o600 });
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    const saved = JSON.parse(await readFile(path, 'utf8'));
-    if (saved.profile !== profile || saved.tenantId !== tenantId) {
-      throw new Error('This Operations directory belongs to a different profile or tenant. Choose a separate directory.');
-    }
-  }
+  return readOperationsStorageKey({ DALEEL_OPERATIONS_STORAGE_KEY: value });
 }
 
 function testnetOrigins(value) {
@@ -110,9 +98,8 @@ export async function startDaleelOperations({ profile, directory, port, supplier
     throw new Error('DALEEL_OPERATIONS_MONITOR_MS must be from 15000 through 120000.');
   }
 
-  await bindProfile(directory, profile, tenantId);
-  const storageKey = local ? await getFixtureStorageKey(directory, env.DALEEL_OPERATIONS_STORAGE_KEY)
-    : readStorageKey(env.DALEEL_OPERATIONS_STORAGE_KEY);
+  let stateLock;
+  let storageKey;
   let fixture;
   let server;
   let gateStore;
@@ -128,26 +115,36 @@ export async function startDaleelOperations({ profile, directory, port, supplier
     } finally {
       try { await fixture?.close(); }
       finally {
-        gateStore?.close();
-        store?.close();
+        try { gateStore?.close(); }
+        finally {
+          try { store?.close(); }
+          finally { stateLock?.close(); }
+        }
       }
     }
   })();
 
   try {
+    storageKey = await readOperationsStorageKey(env, { optional: local });
+    stateLock = await lockOperationsState(directory, { create: true });
+    directory = stateLock.directory;
+    storageKey ??= await getFixtureStorageKey(directory);
+    const state = await prepareOperationsState(directory, { profile, tenantId }, storageKey);
+    store = new OperationsStore(join(directory, 'operations.sqlite'), storageKey);
+    gateStore = new SqliteGateStore(join(directory, 'authorization.sqlite'));
+    await finishOperationsState(directory, state);
     fixture = local ? await startOperationsFixture({ directory, supplierPort, tenantId }) : undefined;
     const chain = fixture?.chain ?? new ConcordiumTestnetReader({
       ...(env.DALEEL_GRPC_HOST || env.DALEEL_GRPC_PORT ? {
         endpoint: { host: env.DALEEL_GRPC_HOST || 'grpc.testnet.concordium.com', port: portNumber(env.DALEEL_GRPC_PORT ?? 20000, 'Concordium gRPC port') },
       } : {}),
     });
-    store = new OperationsStore(join(directory, 'operations.sqlite'), storageKey);
-    gateStore = new SqliteGateStore(join(directory, 'authorization.sqlite'));
     const service = new DaleelOperations({
       mode: profile, tenantId, chain, store, gateStore,
       allowedSupplierOrigins: fixture ? [fixture.origin] : permittedOrigins,
       ...(fixture && { fixture: { stage: fixture.stage, advance: fixture.advance }, maxCheckpointAgeMs: Number.MAX_SAFE_INTEGER }),
     });
+    service.recoverInterruptedDeliveries('operations-startup');
     if (fixture && !(await service.snapshot()).routes.some(({ id }) => id === fixture.offer.policy.routeId)) {
       await service.act({ type: 'connect', ...fixture.offer }, 'fixture-operator');
     }
@@ -163,6 +160,8 @@ export async function startDaleelOperations({ profile, directory, port, supplier
   } catch (error) {
     await close();
     throw error;
+  } finally {
+    storageKey?.fill(0);
   }
 }
 

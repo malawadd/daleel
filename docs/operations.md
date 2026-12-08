@@ -51,6 +51,7 @@ Use a private environment file or your deployment's secret store. Supply these s
 | `DALEEL_OPERATIONS_TENANT_ID` | Customer tenant identifier provisioned with the supplier. |
 | `DALEEL_OPERATIONS_TOKEN` | Dedicated URL-safe operator secret of at least 32 characters. Use the same secret on the SvelteKit server. |
 | `DALEEL_OPERATIONS_STORAGE_KEY` | Random 32-byte key encoded as 64 hexadecimal characters. Keep the key with your secret backups so queued work can be restored. |
+| `DALEEL_OPERATIONS_STORAGE_KEY_FILE` | Alternative to the inline key. Use a private file containing the same 64-character value and configure just one key source. |
 | `DALEEL_OPERATIONS_SUPPLIER_ORIGINS` | Comma-separated trusted HTTPS origins. Example `https://supplier.example.com`. |
 | `DALEEL_OPERATIONS_DIR` | Optional private state directory. The default is `.daleel-private/operations-testnet`. |
 | `DALEEL_OPERATIONS_INTAKE_FILE` | Optional private file containing an array of `{ "routeId": "support-triage", "token": "..." }`. Give each upstream connector a distinct random token. |
@@ -92,6 +93,8 @@ The operator API can page through the whole queue using `GET /v1/operations/queu
 `GET /v1/operations/audit` retrieves the operator's local activity history. Filter by `routeId`, `jobId`, or both. The response lists newest records first and returns a `nextCursor` for older records under the same filters. The default page size is 30 and `limit` may be 1 to 100. Job payloads and subject fields stay out of activity responses. Operator notes are included here for local investigation. For sharing evidence outside the operator console, use the signed, redacted export.
 
 ## Recovery and evidence
+
+Use the [paired backup and restore procedure](operations-recovery.md) to keep the queue and authorization ledgers consistent. Restored deployments start with paused supplier routes.
 
 Operations encrypts queued payloads and supplier tokens at rest. It shares authorized supplier trust between the queued operation and the existing final dispatch gate so a reviewed approval remains bounded to the observed owner, runtime key, custody revision and attachment revision. An approval expires and never triggers automatic delivery. Jobs whose completion is uncertain remain in review. Confirm the supplier outcome before recording its receipt or closing the job.
 
