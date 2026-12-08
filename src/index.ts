@@ -30,6 +30,11 @@ export { SupplierRuntimeProbeError, verifySupplierRuntime } from './operations/p
 export type { SupplierRuntimeProof, VerifySupplierRuntimeOptions } from './operations/probe.js';
 export { describeIntakeContract } from './operations/intake-contract.js';
 export type { OpsIntakeContract, OpsIntakeField, OpsIntakeFieldType } from './operations/intake-contract.js';
+export { createOperationsIntakeClient, OperationsIntakeClientError } from './operations/intake-client.js';
+export type {
+  OperationsIntakeAcknowledgment, OperationsIntakeClient, OperationsIntakeClientErrorCode, OperationsIntakeClientOptions,
+  OperationsIntakeRequestOptions, OperationsIntakeSubmission,
+} from './operations/intake-client.js';
 export type { ConnectRoute, EnqueueJob, FixtureStage, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsAuditQuery, OpsFleetRoute, OpsFleetSummary, OpsIntakeJobStatus, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsRouteLifecycle, OpsSnapshot } from './operations/types.js';
 export {
   listenZendeskWebhook, ZENDESK_TICKET_CREATED_PATH, ZENDESK_TICKET_CREATED_TRIGGER_PATH, ZENDESK_TICKET_CREATED_TRIGGER_SCHEMA,
