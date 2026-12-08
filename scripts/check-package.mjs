@@ -12,6 +12,10 @@ const run = promisify(execFile);
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const npm = process.env.npm_execpath;
 if (!npm) throw new Error('Run npm run test:pack');
+if (process.argv.length > 3 || (process.argv[2] && !process.argv[2].endsWith('.tgz'))) {
+  throw new Error('Usage: npm run test:pack -- [local-package.tgz]');
+}
+const candidate = process.argv[2] ? resolve(process.argv[2]) : undefined;
 const temporaryRoot = resolve(tmpdir());
 const consumer = await mkdtemp(join(temporaryRoot, 'daleel-package-'));
 let bridge;
@@ -26,8 +30,10 @@ async function checkClient(file, executable, args, env) {
 }
 
 try {
-  const { stdout } = await run(process.execPath, [npm, 'pack', '--json', '--pack-destination', consumer], { cwd: repository, timeout: 120_000 });
+  const packArgs = candidate ? ['--dry-run', '--ignore-scripts', candidate] : ['--pack-destination', consumer];
+  const { stdout } = await run(process.execPath, [npm, 'pack', '--json', ...packArgs], { cwd: repository, timeout: 120_000 });
   const [artifact] = JSON.parse(stdout);
+  assert.equal(artifact.name, '@malawadd/daleel');
   const files = artifact.files.map(({ path }) => path);
   assert.ok(files.includes('dist/index.js') && files.includes('dist/index.d.ts') && files.includes('LICENSE'));
   assert.ok(files.includes('dist/evidence-web.js') && files.includes('dist/evidence-web.d.ts'));
@@ -35,17 +41,20 @@ try {
   await writeFile(join(consumer, 'package.json'), JSON.stringify({
     type: 'module', private: true, overrides: { '@concordium/web-sdk': { uuid: '11.1.1' } },
   }));
-  await run(process.execPath, [npm, 'install', '--ignore-scripts', '--no-fund', '--no-audit', join(consumer, artifact.filename)], { cwd: consumer, timeout: 120_000 });
+  const archive = candidate ?? join(consumer, artifact.filename);
+  await run(process.execPath, [npm, 'install', '--ignore-scripts', '--no-fund', '--no-audit', archive], { cwd: consumer, timeout: 120_000 });
   await run(process.execPath, ['--input-type=module', '--eval', `
     import assert from 'node:assert/strict';
     import {
-      createOperationsIntakeClient, DaleelOperations, listenIntercomWebhook, listenZendeskWebhook,
-      preflightConcordiumSupplier, verifyHandoverEvidence, verifyHandoverEvidenceOnTestnet,
+      createLoopbackSupplierWorker, createOperationsIntakeClient, DaleelOperations, listenDixaWebhook,
+      listenIntercomWebhook, listenZendeskWebhook, preflightConcordiumSupplier,
+      verifyHandoverEvidence, verifyHandoverEvidenceOnTestnet, verifySupplierReceipt,
     } from '@malawadd/daleel';
     import { verifyHandoverEvidenceWeb } from '@malawadd/daleel/evidence-web';
     for (const api of [
-      createOperationsIntakeClient, DaleelOperations, listenIntercomWebhook, listenZendeskWebhook,
-      preflightConcordiumSupplier, verifyHandoverEvidence, verifyHandoverEvidenceOnTestnet, verifyHandoverEvidenceWeb,
+      createLoopbackSupplierWorker, createOperationsIntakeClient, DaleelOperations, listenDixaWebhook,
+      listenIntercomWebhook, listenZendeskWebhook, preflightConcordiumSupplier,
+      verifyHandoverEvidence, verifyHandoverEvidenceOnTestnet, verifyHandoverEvidenceWeb, verifySupplierReceipt,
     ]) {
       assert.equal(typeof api, 'function');
     }

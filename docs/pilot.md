@@ -33,7 +33,7 @@ For the zero-credential walkthrough, use `npm run operations:console` after [ins
 
 ```powershell
 npm run build
-node --test test/operations-two-person.test.mjs test/zendesk-connector.test.mjs test/intercom-connector.test.mjs
+node --test test/operations-two-person.test.mjs test/zendesk-connector.test.mjs test/intercom-connector.test.mjs test/dixa-connector.test.mjs
 ```
 
 For the named Testnet and vendor sandbox path, use the proposed acceptance checks below. Use synthetic tickets and keep the buyer's staffed helpdesk assignment available. Record which checks use a vendor sandbox and which use a signed local fixture. To cross-check the recorded Testnet transitions from a built checkout, run `npm run operations:verify -- docs/operations-historical-receipt-evidence.json`. It reads public finalized chain data.

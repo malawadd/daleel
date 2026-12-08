@@ -16,7 +16,9 @@ When an external support agent changes operators, pending customer work needs a 
 
 On Testnet agent **2045**, two independent local HTTPS listeners handled the outgoing and successor operators. The buyer held two jobs through restart, removed the old endpoint, and proved the replacement before approving it. A separate named dispatcher released one job and received its signed receipt. The other job stayed held. Daleel also recovered the original supplier’s lost reply from its archived signature without another execution. [Two-endpoint Testnet record](operations-endpoint-handover-evidence.json)
 
-Buyers can connect signed Zendesk or Intercom events, use the route-bound intake client, or embed the gate in an existing dispatcher. An evidence recipient can verify a redacted export locally and independently corroborate its recorded owner and runtime key at finalized Testnet checkpoints. [Intake client](operations-intake-client.md) · [Zendesk](zendesk.md) · [Intercom](intercom.md) · [Evidence verification](verify-handover.md)
+Buyers can connect signed Zendesk, Intercom, or Dixa events, use the route-bound HTTP client, or call the same intake tools from an MCP host. The supplier can wrap an existing service and sign a receipt after that service confirms completion. A separate Testnet rehearsal ran the standalone HTTPS supplier and a Python worker, inspected one committed result, and verified the receipt with the finalized runtime key. [Buyer integrations](../README.md#integrate) · [Standalone supplier rehearsal](operations-provider-worker-evidence.json)
+
+An evidence recipient can verify a redacted export locally and independently corroborate its recorded owner and runtime key at finalized Testnet checkpoints. [Evidence verification](verify-handover.md)
 
 ## Concordium integration
 
@@ -28,16 +30,16 @@ Daleel uses the CIS-8004 Agent Registry for transferable agent identity and CIS-
 
 | Time | Show |
 | --- | --- |
-| 0–15 s | Show two support jobs on the buyer’s existing route while the outgoing supplier is authorized. |
-| 15–35 s | Simulate finalized transfer in the local console. Show both holds and the newly attached successor key. |
-| 35–55 s | Stage the successor endpoint and review the exact binding and intake scope. Approve and show both jobs still held. |
-| 55–75 s | Use a separate dispatcher to send one selected job. Open its signed receipt and show the second job held. |
-| 75–90 s | Show the signed export and real Testnet proof, then point to the route intake SDK and the one-route buyer pilot. |
+| 0–15 s | Open the local practice console and queue two synthetic support jobs on its connected supplier route. |
+| 15–35 s | Choose the fixture transfer. Show both jobs held and attach the successor key. |
+| 35–55 s | Review the new binding and approve it. Both jobs remain held. |
+| 55–75 s | Release one selected job. Open its signed receipt and show the second job held. |
+| 75–90 s | Open the signed export. Link to the Testnet evidence for the separate HTTPS origin and named dispatcher. |
 
-Point out the console's local fixture badge during the guided walkthrough. The public Testnet verification independently reads the registry and key history for the live rehearsal. A judge can run the full console without wallet credentials through `npm run operations:console`.
+Use `npm run operations:console` for the zero-credential practice walkthrough. It reproduces the handover against synthetic authority with one local supplier address and a shared fixture operator. The Testnet rehearsal separately covers a new HTTPS origin and named reviewer and dispatcher. [Testnet endpoint handover](operations-successor-endpoint.md#testnet-rehearsal)
 
 ## Path to mainnet and first users
 
-Start with a staging support-metadata route controlled by the buyer. Gainsight and Upwork are research leads because they publicly used third-party automation. Concentrix is an integration prospect, and R Digital is a prospective registry integration reviewer. Rehearse alongside the buyer’s staffed helpdesk, measure installation time, time from finalized reassignment to a verified receipt, and ambiguous outcomes. Compare with the buyer's existing credential rotation and vendor notice process. Pilot participation remains unconfirmed. [Buyer research](market-research.md) · [Pilot runbook](pilot.md)
+Start with one buyer-controlled support metadata route. Dott’s published Dixa and Ada workflow gives a European lead with a documented signed intake surface. Cebu Pacific’s Customer Care team is an APAC lead with a documented Salesforce fallback. R Digital is a prospective Concordium integration reviewer. Measure installation time, time from finalized reassignment to a verified receipt, and ambiguous outcomes alongside the buyer’s staffed helpdesk. Pilot participation remains unconfirmed. [Buyer and partner research](adoption-research.md) · [Pilot runbook](pilot.md)
 
-The Mainnet preflight checks a prospective supplier's registry attachment using a pinned deployment and trusted TLS node. Before carrying production data, exercise a real enrolled Mainnet supplier, enable redundant node access, integrate operator identity, and rehearse key recovery, uncertain receipt handling, and backups. Keep customer policy and work in the customer's environment. [Mainnet supplier preflight](mainnet-preflight.md)
+Mainnet support currently checks a prospective supplier’s registry attachment through read-only preflight. A production rollout would need a Mainnet delivery profile, a rehearsal with an enrolled supplier, redundant node access, and the buyer’s identity and recovery procedures. [Mainnet supplier preflight](mainnet-preflight.md)
