@@ -1,0 +1,40 @@
+{
+  "verifiedAt": "2026-12-08T21:40:38.137Z",
+  "tokenId": "2045",
+  "chainId": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+  "enrollmentCheckpoint": {
+    "height": "51853427",
+    "hash": "6586d881ef287076111589080e6ff226f72f533efc2e27147be90dba0df1c893",
+    "timeMs": 1796766027033
+  },
+  "deliveryCheckpoint": {
+    "height": "51853431",
+    "hash": "c9fc4d8c31cc59fd17dc9c1605411faa49272c29f970f391ce5f22211b25accb",
+    "timeMs": 1796766035033
+  },
+  "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+  "keyHex": "58056fe46cc67e96777ed100c9944bc6b099c191c296cfb47bda7fbf269e7de9",
+  "receiptId": "c3ef42ac-e7b5-454c-b9bc-0531cd8f3efb",
+  "challenge": {
+    "routeId": "support-worker-probe",
+    "action": "classify-ticket",
+    "requestId": "worker-testnet-confirmation",
+    "tenantId": "daleel-provider-probe",
+    "origin": "https://127.0.0.1:59454",
+    "chainId": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+    "tokenId": "2045",
+    "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+    "custodyEpoch": "enrollment:6586d881ef287076111589080e6ff226f72f533efc2e27147be90dba0df1c893",
+    "bindingRevision": "enrollment:6586d881ef287076111589080e6ff226f72f533efc2e27147be90dba0df1c893",
+    "challengeId": "3b30af83-ee46-4684-b4ab-dc69fa1b56fc",
+    "expiresAt": 1796766051729
+  },
+  "envelopeSha256": "cd70c37b251c039926ca3140fe4a6881aed6effd9ba0f48ae98ffdbe85c21c44",
+  "signedReceipt": "eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiZGFsZWVsLXN1cHBsaWVyLXJlY2VpcHQrandzIn0.eyJ2ZXJzaW9uIjoxLCJjaGFsbGVuZ2UiOnsidGVuYW50SWQiOiJkYWxlZWwtcHJvdmlkZXItcHJvYmUiLCJyb3V0ZUlkIjoic3VwcG9ydC13b3JrZXItcHJvYmUiLCJhY3Rpb24iOiJjbGFzc2lmeS10aWNrZXQiLCJyZXF1ZXN0SWQiOiJ3b3JrZXItdGVzdG5ldC1jb25maXJtYXRpb24iLCJvcmlnaW4iOiJodHRwczovLzEyNy4wLjAuMTo1OTQ1NCIsImNoYWluSWQiOiJjY2Q6NDIyMTMzMmQzNGUxNjk0MTY4YzJhMGMwYjNmZDBmMjciLCJ0b2tlbklkIjoiMjA0NSIsIm93bmVyIjoiNDR2S1NEbXlFR2E2N1RTWWllVWhScjc5d3JMeHRETlBBNEY0WnFaWmIzNWJIQnBLQVkiLCJjdXN0b2R5RXBvY2giOiJlbnJvbGxtZW50OjY1ODZkODgxZWYyODcwNzYxMTE1ODkwODBlNmZmMjI2ZjcyZjUzM2VmYzJlMjcxNDdiZTkwZGJhMGRmMWM4OTMiLCJiaW5kaW5nUmV2aXNpb24iOiJlbnJvbGxtZW50OjY1ODZkODgxZWYyODcwNzYxMTE1ODkwODBlNmZmMjI2ZjcyZjUzM2VmYzJlMjcxNDdiZTkwZGJhMGRmMWM4OTMiLCJjaGFsbGVuZ2VJZCI6IjNiMzBhZjgzLWVlNDYtNDY4NC1iNGFiLWRjNjlmYTFiNTZmYyIsImV4cGlyZXNBdCI6MTc5Njc2NjA1MTcyOX0sImVudmVsb3BlU2hhMjU2IjoiY2Q3MGMzN2IyNTFjMDM5OTI2Y2EzMTQwZmU0YTY4ODFhZWQ2ZWZmZDliYTBmNDhhZTk4ZmZkYmU4NWMyMWM0NCIsInJlY2VpcHRJZCI6ImMzZWY0MmFjLWU3YjUtNDU0Yy1iOWJjLTA1MzFjZDhmM2VmYiJ9.v7Uv7SB248kmFHHNjbXXSnq-91qJC0ridYh9IPKq5w0J_SYLp-XfE6l9yD4ZiXzmqrvD3F0n49gz88Qkt6xKAQ",
+  "localObservations": {
+    "classification": "delivery",
+    "committedWorkerRows": 1,
+    "duplicateReturnedSameJob": true,
+    "contractDigest": "sha256:c5633be88eb68447b17a6ee86ba3d7574f2a7ece2e410f706982e21b2319bb78"
+  }
+}
