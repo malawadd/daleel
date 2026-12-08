@@ -323,9 +323,11 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
       }
       validateParameters(query, ['summary']);
       const summary = query.get('summary');
-      if (summary !== null && summary !== 'compact') invalidQuery();
+      if (summary !== null && summary !== 'compact' && !(summary === 'workspace' && path === `${base}/snapshot`)) invalidQuery();
       const compact = summary === 'compact';
-      if (path === `${base}/snapshot` && request.method === 'GET') return sendJson(response, 200, service.snapshot(compact));
+      if (path === `${base}/snapshot` && request.method === 'GET') {
+        return sendJson(response, 200, service.snapshot(summary === 'workspace' ? 'workspace' : compact));
+      }
       if (path !== `${base}/action` || request.method !== 'POST') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
       const action = parseAction(await readJsonRequest(request, MAX_JOB_BYTES + 8192));
       if (!mayPerformOperationsAction(identity.role, action)) {

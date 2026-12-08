@@ -129,6 +129,7 @@
 	};
 	let snapshotVersion = 0;
 	let liveRequest: AbortController | undefined;
+	let scheduleLivePoll: ((period: number | null) => void) | undefined;
 	let queueDirty = false;
 	let queueVersion = 0;
 	let queueRequest: AbortController | undefined;
@@ -143,6 +144,8 @@
 	let operatorRequest: AbortController | undefined;
 	let receiptFileVersion = 0;
 	const snapshot = $derived(override ?? data.snapshot);
+	const livePollPeriod = $derived(snapshot?.mode !== 'testnet' ? null :
+		(view === 'queue' || view === 'overview' ? 4_000 : 12_000));
 	const operator = $derived(operatorOverride === undefined ? data.operator : operatorOverride);
 	const allowedActions = $derived(new Set(operator?.allowedActions ?? []));
 	const canRelease = $derived(allowedActions.has('release'));
@@ -680,21 +683,45 @@
 		}
 	}
 
+	$effect(() => {
+		const period = livePollPeriod;
+		untrack(() => scheduleLivePoll?.(period));
+	});
+
 	onMount(() => {
-		const interval = window.setInterval(() => { reviewClock = Date.now(); void refreshLiveSnapshot(); }, 12_000);
+		let pollTimer: number | undefined;
+		let unmounted = false;
+		const schedule = (period: number | null) => {
+			window.clearTimeout(pollTimer);
+			if (unmounted || period === null || document.hidden) return;
+			pollTimer = window.setTimeout(async () => {
+				await refreshLiveSnapshot();
+				schedule(livePollPeriod);
+			}, period);
+		};
+		scheduleLivePoll = schedule;
+		schedule(livePollPeriod);
+		const reviewTimer = window.setInterval(() => { if (!document.hidden) reviewClock = Date.now(); }, 4_000);
 		const workspaceVisible = () => {
 			if (document.hidden) {
+				schedule(null);
 				liveRequest?.abort();
 				liveRequest = undefined;
 				return;
 			}
 			reviewClock = Date.now();
-			if (snapshot?.mode === 'testnet') void refreshLiveSnapshot();
+			if (snapshot?.mode === 'testnet') {
+				schedule(null);
+				void refreshLiveSnapshot().finally(() => schedule(livePollPeriod));
+			}
 			else if (snapshot) void refreshOperator();
 		};
 		document.addEventListener('visibilitychange', workspaceVisible);
 		return () => {
-			window.clearInterval(interval);
+			unmounted = true;
+			scheduleLivePoll = undefined;
+			window.clearTimeout(pollTimer);
+			window.clearInterval(reviewTimer);
 			document.removeEventListener('visibilitychange', workspaceVisible);
 			liveRequest?.abort();
 			queueRequest?.abort();
@@ -804,6 +831,7 @@
 		}
 		const previousRoute = route?.id;
 		snapshotVersion++;
+		liveRequest?.abort();
 		const refresh = action === 'refresh';
 		busy = refresh ? 'refresh' : action.type;
 		error = '';

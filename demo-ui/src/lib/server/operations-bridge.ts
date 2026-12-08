@@ -58,9 +58,10 @@ export class OperationsBridgeError extends Error {
 	constructor(readonly status: number, message: string) { super(message); }
 }
 
-async function request(path: OperationsPath, query: URLSearchParams, bearer?: string, action?: OpsAction): Promise<unknown> {
+async function request(path: OperationsPath, query: URLSearchParams, bearer?: string, action?: OpsAction, signal?: AbortSignal): Promise<unknown> {
 	const token = bearer ?? await operationsToken();
 	if (!/^[A-Za-z0-9._~-]{16,256}$/.test(token)) throw new Error('The operations bridge operator token is invalid.');
+	const timeout = AbortSignal.timeout(path === 'operator' ? 8000 : 70_000);
 	const response = await requestOperationsLoopback(bridgeUrl(path, query), {
 		method: action ? 'POST' : 'GET',
 		headers: {
@@ -69,7 +70,7 @@ async function request(path: OperationsPath, query: URLSearchParams, bearer?: st
 			...(action ? { 'content-type': 'application/json' } : {})
 		},
 		body: action ? JSON.stringify(action) : undefined,
-		signal: AbortSignal.timeout(path === 'operator' ? 8000 : 70_000)
+		signal: signal ? AbortSignal.any([signal, timeout]) : timeout
 	});
 	if ([301, 302, 303, 307, 308].includes(response.status)) {
 		await response.body?.cancel();
@@ -87,8 +88,8 @@ async function request(path: OperationsPath, query: URLSearchParams, bearer?: st
 	return data;
 }
 
-export async function readOperationsOperator(bearer?: string): Promise<OperationsOperatorIdentity> {
-	const identity = await request('operator', new URLSearchParams(), bearer);
+export async function readOperationsOperator(bearer?: string, signal?: AbortSignal): Promise<OperationsOperatorIdentity> {
+	const identity = await request('operator', new URLSearchParams(), bearer, undefined, signal);
 	if (!isOperationsOperatorIdentity(identity)) throw new Error('The operations bridge returned an invalid operator identity.');
 	return identity;
 }
@@ -99,8 +100,14 @@ export async function readOperations(bearer?: string): Promise<OpsSnapshot> {
 	return snapshot;
 }
 
-export async function readOperationsFleet(bearer?: string): Promise<OperationsFleetSummary> {
-	const fleet = await request('fleet', new URLSearchParams(), bearer);
+export async function readOperationsWorkspace(bearer?: string, signal?: AbortSignal): Promise<OpsSnapshot> {
+	const snapshot = await request('snapshot', new URLSearchParams({ summary: 'workspace' }), bearer, undefined, signal);
+	if (!isOpsSnapshot(snapshot)) throw new Error('The operations bridge returned an invalid workspace.');
+	return snapshot;
+}
+
+export async function readOperationsFleet(bearer?: string, signal?: AbortSignal): Promise<OperationsFleetSummary> {
+	const fleet = await request('fleet', new URLSearchParams(), bearer, undefined, signal);
 	if (!isOperationsFleetSummary(fleet)) throw new Error('The operations bridge returned an invalid supplier summary.');
 	return fleet;
 }
@@ -220,14 +227,15 @@ export async function readOperationsAudit({ routeId, jobId, limit, cursor }: Ops
 	return page;
 }
 
-export async function readOperationsQueue({ routeId, status, limit, cursor }: OpsQueueQuery, bearer?: string): Promise<OpsQueuePage> {
+export async function readOperationsQueue({ routeId, status, limit, cursor }: OpsQueueQuery, bearer?: string, signal?: AbortSignal): Promise<OpsQueuePage> {
 	const query = new URLSearchParams();
 	if (routeId !== undefined) query.set('routeId', routeId);
 	if (status !== undefined) query.set('status', status);
 	if (limit !== undefined) query.set('limit', String(limit));
 	if (cursor !== undefined) query.set('cursor', cursor);
-	const page = await request('queue', query, bearer);
-	if (!isOpsQueuePage(page)) throw new Error('The operations bridge returned an invalid queue.');
+	const page = await request('queue', query, bearer, undefined, signal);
+	if (!isOpsQueuePage(page) || page.jobs.some((job) => (routeId !== undefined && job.routeId !== routeId) ||
+		(status !== undefined && job.status !== status))) throw new Error('The operations bridge returned an invalid queue.');
 	return page;
 }
 

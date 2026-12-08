@@ -1,6 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { defaultOperationsRoute, readWorkspaceScope } from '../../lib/operations.js';
-import { isLocalOperationsConsole, OperationsBridgeError, operationsLoopbackOrigin, readOperations, readOperationsFleet, readOperationsOperator, readOperationsQueue } from '../../lib/server/operations-bridge.js';
+import { isLocalOperationsConsole, OperationsBridgeError, operationsLoopbackOrigin, readOperationsWorkspace, readOperationsFleet, readOperationsOperator, readOperationsQueue } from '../../lib/server/operations-bridge.js';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ url, request, getClientAddress, setHeaders, locals }) => {
@@ -9,15 +9,18 @@ export const load: PageServerLoad = async ({ url, request, getClientAddress, set
 	const proxyMode = locals.operationsProxy !== undefined;
 	setHeaders({ 'cache-control': 'no-store' });
 	const scope = readWorkspaceScope(url.searchParams);
+	const status = scope.filter === 'all' ? undefined : scope.filter;
+	const queue = (routeId: string) => readOperationsQueue({ routeId, status }, bearer, request.signal).catch(() => null);
+	const explicitQueue = scope.view === 'queue' && scope.routeId ? queue(scope.routeId) : undefined;
 	try {
 		const [snapshot, initialFleet, operator] = await Promise.all([
-			readOperations(bearer),
-			scope.view === 'overview' ? readOperationsFleet(bearer).catch(() => null) : null,
-			locals.operationsProxy?.identity ?? readOperationsOperator().catch(() => null)
+			readOperationsWorkspace(bearer, request.signal),
+			scope.view === 'overview' ? readOperationsFleet(bearer, request.signal).catch(() => null) : null,
+			locals.operationsProxy?.identity ?? readOperationsOperator(bearer, request.signal).catch(() => null)
 		]);
 		const route = snapshot.routes.find((entry) => entry.id === scope.routeId) ?? defaultOperationsRoute(snapshot.routes);
 		const initialQueue = scope.view === 'queue' && route
-			? await readOperationsQueue({ routeId: route.id, status: scope.filter === 'all' ? undefined : scope.filter }, bearer).catch(() => null)
+			? await (explicitQueue && route.id === scope.routeId ? explicitQueue : queue(route.id))
 			: null;
 		return { snapshot, scope, initialQueue, initialQueueRouteId: route?.id, initialFleet, operator, proxyMode,
 			intakeOrigin: proxyMode ? null : operationsLoopbackOrigin(), offlineMessage: null };

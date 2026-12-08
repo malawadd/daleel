@@ -124,7 +124,7 @@ export class DaleelOperations {
     return this.options.requireDistinctSuccessorReleaser === true;
   }
 
-  snapshot(compact = false): OpsSnapshot {
+  snapshot(summary: boolean | 'workspace' = false): OpsSnapshot {
     const { mode, fixture, store, requireVerifiedSuccessorCanary } = this.options;
     const routes = store.listRoutes();
     return {
@@ -139,7 +139,8 @@ export class DaleelOperations {
           ...(canary && { successorCanary: canary }),
         };
       }) : routes,
-      jobs: compact ? [] : store.listJobs(200), audit: store.listAudit(compact ? 25 : 120),
+      jobs: summary ? [] : store.listJobs(200),
+      audit: summary === 'workspace' ? [] : store.listAudit(summary ? 25 : 120),
     };
   }
 

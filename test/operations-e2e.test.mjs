@@ -42,6 +42,32 @@ async function withOperationsTestDirectory(run) {
   }
 }
 
+test('workspace snapshots retain authorized route state without including jobs or audit history', async () => {
+  await withOperationsTestDirectory(async (directory) => {
+    const token = 'fixture-workspace-observer-token-1234';
+    const operators = path.join(directory, 'operators.json');
+    await writeFile(operators, JSON.stringify([{ id: 'workspace-observer', role: 'observer', token }]));
+    const running = await startDaleelOperations({ directory, port: 0, env: { DALEEL_OPERATIONS_OPERATORS_FILE: operators } });
+    try {
+      mustSucceed(await request(running.origin, endpoints.intake, fixtureIntakeToken, {
+        requestId: 'workspace:queue', subject: 'Workspace queue fixture', payload: { sourceId: 'workspace-fixture' },
+      }));
+      const workspaceEndpoint = endpoints.snapshot + '?summary=workspace';
+      const [workspace, compact, full] = await Promise.all([workspaceEndpoint, endpoints.snapshot + '?summary=compact', endpoints.snapshot]
+        .map(async (endpoint) => mustSucceed(await request(running.origin, endpoint, token))));
+      assert.deepEqual(workspace, { ...compact, audit: [] });
+      assert.ok(compact.audit.length > 0);
+      assert.equal(full.jobs.length, 1);
+      assert.deepEqual(workspace.routes.map(({ id }) => id), [routeId]);
+      assert.equal((await request(running.origin, workspaceEndpoint, fixtureIntakeToken)).status, 401);
+      assert.equal((await request(running.origin, workspaceEndpoint + '&summary=workspace', token)).status, 400);
+      assert.equal((await request(running.origin, endpoints.action + '?summary=workspace', token, { type: 'fixture-advance' })).status, 400);
+    } finally {
+      await running.close();
+    }
+  });
+});
+
 test('operations intake, custody hold, reviewed approval, selected release, and receipts survive restart', async () => {
   await withOperationsTestDirectory(async (directory) => {
     const env = {};
