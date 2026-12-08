@@ -2,7 +2,7 @@
 
 ## Node application
 
-Build an installable artifact from the Daleel checkout with `npm ci` and `npm pack`. From the receiving application’s own directory, run `npm install /path/to/malawadd-daleel-0.1.0.tgz` and copy `customer-node/send.mjs` there. The sample imports `@malawadd/daleel` by name and protects the real call that loads and sends one private job.
+Download the published tarball or run `npm ci` and `npm pack` in the Daleel checkout. Follow the [installation commands](../README.md#integrate) from the receiving application's directory, then copy `customer-node/send.mjs` there. The sample imports `@malawadd/daleel` by name and protects the real call that loads and sends one private job.
 
 ```sh
 node send.mjs --fixture outside-app-001

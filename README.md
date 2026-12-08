@@ -44,6 +44,7 @@ const result = await gate.dispatch(
 ```
 
 - [Node and Python quickstarts](examples/README.md) show direct SDK use and the authenticated local HTTP sidecar.
+- [MCP example](examples/customer-mcp/README.md) puts Daleel inside a customer MCP tool and controls whether a supplier MCP tool executes.
 - [Supplier protocol](docs/protocol.md) specifies the proof, encryption, local policy, and receipt handling.
 - [Testnet reproduction](docs/testnet.md) covers the actual custody transfer, key attachment, and finality checks.
 - [Submission brief](docs/submission.md) includes the demo script, public evidence, and a path to a pilot.

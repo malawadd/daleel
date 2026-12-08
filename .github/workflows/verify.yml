@@ -24,10 +24,13 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             demo-ui/package-lock.json
+            examples/customer-mcp/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npm audit --omit=dev
       - run: npm test
       - run: npm run test:pack
+      - run: npm ci --prefix examples/customer-mcp --ignore-scripts
+      - run: npm test --prefix examples/customer-mcp
       - run: npm ci --prefix demo-ui
       - run: npm run check --prefix demo-ui
       - run: npm run build --prefix demo-ui
