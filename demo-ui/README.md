@@ -4,6 +4,8 @@ The customer operations console connects supplier routes, queues jobs, reviews c
 
 Queue counts cover the full selected route. Status filters query the service, and **Load more** retrieves older jobs. Search covers the jobs currently loaded in the workspace. After approving a handover, open **Activity**, select the route and download its signed evidence.
 
+In **Activity**, filter the audit trail by supplier or view all suppliers. Use **Load older events** to read earlier decisions. Open a job and expand **Job history** for its own timeline.
+
 Select up to 12 jobs for a release. The selection stays on the current supplier route as you change filters or search. Review each selected job and its request ID in the release dialog.
 
 Open a queued or held job and choose **Close without sending** to end that request. Daleel records your reason in the audit trail.

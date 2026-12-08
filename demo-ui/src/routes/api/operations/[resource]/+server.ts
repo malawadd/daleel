@@ -1,7 +1,8 @@
 import { json } from '@sveltejs/kit';
 import { evidenceFilename } from '../../../../lib/operations.js';
 import {
-	isOperationsReadAllowed, OperationsBridgeError, readEvidenceRoute, readOperationsEvidence, readOperationsQueue, readQueueQuery
+	isOperationsReadAllowed, OperationsBridgeError, readAuditQuery, readEvidenceRoute, readOperationsAudit,
+	readOperationsEvidence, readOperationsQueue, readQueueQuery
 } from '../../../../lib/server/operations-bridge.js';
 import type { RequestHandler } from './$types';
 
@@ -16,6 +17,9 @@ export const GET: RequestHandler = async ({ params, url, request, getClientAddre
 	try {
 		if (params.resource === 'queue') {
 			return json(await readOperationsQueue(readQueueQuery(url.searchParams)), { headers: noCache });
+		}
+		if (params.resource === 'audit') {
+			return json(await readOperationsAudit(readAuditQuery(url.searchParams)), { headers: noCache });
 		}
 		if (params.resource === 'evidence') {
 			const routeId = readEvidenceRoute(url.searchParams);

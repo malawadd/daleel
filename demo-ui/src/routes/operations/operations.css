@@ -144,12 +144,17 @@ button.ops-job-title:hover { color: var(--ops-brand); text-decoration: underline
 .ops-route-blurb h2 { overflow-wrap: anywhere; }
 .ops-route-detail { padding: 0 .84rem .56rem; margin-top: .04rem; }
 .ops-activity { display: grid; align-items: start; grid-template-columns: minmax(0, 2.4fr) minmax(14rem, 1fr); gap: .8rem; }
+.ops-audit-controls { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .4rem .8rem; padding: .45rem .85rem; border-top: 1px solid var(--ops-border); }
 .ops-audit-list { padding: 0 .85rem; margin: 0; list-style: none; }
-.ops-audit-list li { display: grid; grid-template-columns: 1.55rem minmax(0, 1fr) auto; gap: .46rem; border-top: 1px solid #e6ebe0; padding: .62rem 0; }
+.ops-audit-list li { display: grid; grid-template-columns: 1.55rem minmax(0, 1fr) minmax(4rem, auto); gap: .46rem; border-top: 1px solid #e6ebe0; padding: .62rem 0; }
 .ops-audit-icon { display: grid; place-content: center; width: 1.45rem; height: 1.45rem; border-radius: .36rem; color: #3f674e; background: #edf3e8; }
 .ops-audit-list strong { color: var(--ops-ink); font-size: .77rem; font-weight: 800; }
 .ops-audit-list p { margin-top: .13rem; color: var(--ops-muted); font-size: .7rem; line-height: 1.38; overflow-wrap: anywhere; }
-.ops-audit-list li > span:last-child { color: var(--ops-muted); font-size: .68rem; text-align: right; }
+.ops-audit-list time { color: var(--ops-muted); font-size: .68rem; text-align: right; }
+.ops-job-history { border: 1px solid var(--ops-border); border-radius: .48rem; background: #f6f8f0; }
+.ops-job-history summary { padding: .53rem .65rem; color: var(--ops-ink); cursor: pointer; font-size: .76rem; font-weight: 810; }
+.ops-job-history-state { padding: .42rem .65rem; color: var(--ops-muted); font-size: .72rem; }
+.ops-button[aria-disabled='true'] { cursor: progress; }
 .ops-dialog { position: fixed; max-height: calc(100vh - 2rem); width: min(calc(100% - 2rem), 34rem); overflow: auto; border: 1px solid #c5d2c4; border-radius: .82rem; background: #fefefa; color: var(--ops-ink); padding: 0; box-shadow: 0 1.25rem 4rem #182c2540; }
 .ops-dialog::backdrop { background: #142a226f; }
 .ops-dialog-head { display: flex; justify-content: space-between; align-items: start; gap: .6rem; padding: 1rem 1.05rem .78rem; border-bottom: 1px solid var(--ops-border); }

@@ -1,8 +1,9 @@
-import type { JobStatus, OpsAction, OpsActionResult, OpsJob, OpsQueuePage, OpsRoute, OpsSnapshot } from '../../../src/operations/types.js';
+import type { JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsJob, OpsQueuePage, OpsRoute, OpsSnapshot } from '../../../src/operations/types.js';
 import type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
 
 export type {
-	FixtureStage, JobResolution, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsJob, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot
+	FixtureStage, JobResolution, JobStatus, OpsAction, OpsActionResult, OpsAuditEvent, OpsAuditPage, OpsAuditQuery,
+	OpsJob, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot
 } from '../../../src/operations/types.js';
 export type { RoutePolicy } from '../../../src/policy.js';
 export type { SignedHandoverEvidence } from '../../../src/operations/evidence.js';
@@ -31,6 +32,16 @@ export function isOpsQueuePage(value: unknown): value is OpsQueuePage {
 		statuses.every((key) => typeof counts[key] === 'number' && Number.isSafeInteger(counts[key]) && counts[key] >= 0);
 }
 
+function isOpsAuditEvent(value: unknown): value is OpsAuditEvent {
+	return record(value) && Number.isSafeInteger(value.id) && typeof value.at === 'number' && Number.isFinite(value.at) &&
+		typeof value.type === 'string' && typeof value.actor === 'string' && typeof value.routeId === 'string';
+}
+
+export function isOpsAuditPage(value: unknown): value is OpsAuditPage {
+	return record(value) && Array.isArray(value.events) && value.events.every(isOpsAuditEvent) &&
+		(value.nextCursor === null || typeof value.nextCursor === 'string' && value.nextCursor.length > 0);
+}
+
 export function isOpsEvidenceEnvelope(value: unknown): value is SignedHandoverEvidence {
 	return record(value) && value.schema === 'daleel-handover-evidence-envelope/v1' &&
 		['publicKey', 'fingerprint', 'body', 'signature'].every((key) => typeof value[key] === 'string' && value[key].length > 0);
@@ -49,8 +60,7 @@ export function isOpsSnapshot(value: unknown): value is OpsSnapshot {
 		Array.isArray(value.routes) && value.routes.every((item) => record(item) && typeof item.id === 'string' &&
 			typeof item.name === 'string' && typeof item.paused === 'boolean' && record(item.policy) && record(item.policy.enrollment)) &&
 		Array.isArray(value.jobs) && value.jobs.every(isOpsJob) &&
-		Array.isArray(value.audit) && value.audit.every((item) => record(item) && typeof item.id === 'number' &&
-			typeof item.type === 'string' && typeof item.routeId === 'string');
+		Array.isArray(value.audit) && value.audit.every(isOpsAuditEvent);
 }
 
 export function isOpsActionResult(value: unknown): value is OpsActionResult {

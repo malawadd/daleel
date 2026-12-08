@@ -1,11 +1,12 @@
 <script lang="ts">
 	import type { PageProps } from './$types';
+	import AuditEvents from './AuditEvents.svelte';
 	import Icon from './Icon.svelte';
 	import './operations.css';
 	import { onMount, tick, untrack } from 'svelte';
 	import {
-		auditTitle, describeReason, evidenceFilename, isOpsActionResult, isOpsQueuePage, isOpsSnapshot, jobLabels, routeLabels, routeState, shortened, timeText,
-		type JobResolution, type JobStatus, type OpsAction, type OpsJob, type OpsQueuePage, type OpsRoute, type OpsSnapshot, type RoutePolicy
+		describeReason, evidenceFilename, isOpsActionResult, isOpsAuditPage, isOpsQueuePage, isOpsSnapshot, jobLabels, routeLabels, routeState, shortened, timeText,
+		type JobResolution, type JobStatus, type OpsAction, type OpsAuditPage, type OpsAuditQuery, type OpsJob, type OpsQueuePage, type OpsRoute, type OpsSnapshot, type RoutePolicy
 	} from '../../lib/operations.js';
 
 	type View = 'queue' | 'routes' | 'activity';
@@ -33,6 +34,16 @@
 	let queueBusy = $state(false);
 	let queueError = $state('');
 	let latestCounts = $state<{ routeId: string; counts: OpsQueuePage['counts'] }>();
+	let activityRouteId = $state('');
+	let activityPage = $state<OpsAuditPage & { scope: string }>();
+	let activityBusy = $state(false);
+	let activityError = $state('');
+	let activityCount = $state<HTMLElement>();
+	let jobHistory = $state<OpsAuditPage>();
+	let jobHistoryBusy = $state(false);
+	let jobHistoryError = $state('');
+	let jobHistoryHeading = $state<HTMLElement>();
+	let evidenceRouteId = $state('');
 	let evidenceBusy = $state(false);
 	let evidenceError = $state('');
 	let liveRefreshFailed = $state(false);
@@ -76,8 +87,13 @@
 	let reading = false;
 	let queueDirty = false;
 	let queueRequest: AbortController | undefined;
+	let activityDirty = false;
+	let activityRequest: AbortController | undefined;
+	let jobHistoryRequest: AbortController | undefined;
 	const snapshot = $derived(override ?? data.snapshot);
 	const route = $derived(snapshot?.routes.find((entry) => entry.id === routeId) ?? snapshot?.routes[0]);
+	const routeNames = $derived(new Map(snapshot?.routes.map((entry) => [entry.id, entry.name])));
+	const evidenceRoute = $derived(snapshot?.routes.find((entry) => entry.id === (activityRouteId || evidenceRouteId)) ?? route);
 	const initialRouteId = $derived(data.snapshot?.routes[0]?.id);
 	const initialQueue = $derived<QueueView | undefined>(data.initialQueue && initialRouteId
 		? { ...data.initialQueue, routeId: initialRouteId, filter: 'all', expanded: false } : undefined);
@@ -101,7 +117,7 @@
 	const summaryCount = $derived(search.trim() ? routeJobs.length : matchingTotal ?? routeJobs.length);
 	const modalJob = $derived(modal?.kind === 'job' || modal?.kind === 'close' ? modal.job : undefined);
 	const selectedModalJob = $derived(modalJob && (routeJobs.find((job) => job.id === modalJob.id) ?? modalJob));
-	const displayedActivity = $derived(snapshot?.audit ?? []);
+	const displayedActivity = $derived(activityPage?.scope === activityRouteId ? activityPage : undefined);
 	const visibleView = $derived(views.find((item) => item.id === view)?.label ?? 'Delivery queue');
 	const fixtureNext = $derived(snapshot?.fixtureStage === 'original' ? 'Simulate transfer' :
 		snapshot?.fixtureStage === 'transferred' ? 'Attach successor key' : null);
@@ -198,6 +214,90 @@
 		});
 	});
 
+	async function fetchAudit({ routeId, jobId, limit, cursor }: OpsAuditQuery, controller: AbortController): Promise<OpsAuditPage> {
+		const params = new URLSearchParams();
+		if (routeId) params.set('routeId', routeId);
+		if (jobId) params.set('jobId', jobId);
+		if (limit) params.set('limit', String(limit));
+		if (cursor) params.set('cursor', cursor);
+		const response = await fetch(`/api/operations/audit?${params}`, {
+			cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)])
+		});
+		if (!response.ok) throw await responseError(response, 'Daleel could not load the audit history.');
+		const page: unknown = await response.json();
+		if (!isOpsAuditPage(page)) throw new Error('Daleel returned an invalid audit page.');
+		return page;
+	}
+
+	async function loadActivity(scope: string, cursor?: string) {
+		activityRequest?.abort();
+		const controller = new AbortController();
+		activityRequest = controller;
+		activityBusy = true;
+		activityError = '';
+		activityDirty = false;
+		const before = displayedActivity;
+		try {
+			const page = await fetchAudit({ routeId: scope || undefined, cursor }, controller);
+			if (controller.signal.aborted || scope !== activityRouteId) return;
+			activityPage = { ...page, scope, events: cursor && before ? [...before.events, ...page.events] : page.events };
+			if (cursor && !page.nextCursor) {
+				await tick();
+				if (view === 'activity' && document.activeElement === document.body) activityCount?.focus({ preventScroll: true });
+			}
+		} catch (failure) {
+			if (!controller.signal.aborted) activityError = failure instanceof Error ? failure.message : 'Daleel could not load activity.';
+		} finally {
+			if (activityRequest === controller) {
+				activityRequest = undefined;
+				activityBusy = false;
+			}
+		}
+	}
+
+	$effect(() => {
+		const scope = activityRouteId;
+		if (view === 'activity') untrack(() => {
+			if (!displayedActivity || activityDirty) void loadActivity(scope);
+		});
+		else activityRequest?.abort();
+	});
+
+	function chooseActivityScope(scope: string) {
+		activityRouteId = scope;
+		evidenceError = '';
+	}
+
+	function openRouteActivity(item: OpsRoute) {
+		chooseActivityScope(item.id);
+		view = 'activity';
+	}
+
+	async function loadJobHistory(job: OpsJob, cursor?: string) {
+		if (jobHistoryBusy) return;
+		const controller = new AbortController();
+		jobHistoryRequest = controller;
+		jobHistoryBusy = true;
+		jobHistoryError = '';
+		const before = jobHistory;
+		try {
+			const page = await fetchAudit({ routeId: job.routeId, jobId: job.id, limit: 8, cursor }, controller);
+			if (controller.signal.aborted || modalJob?.id !== job.id || modal?.kind !== 'job') return;
+			jobHistory = { ...page, events: cursor && before ? [...before.events, ...page.events] : page.events };
+			if (cursor && !page.nextCursor) {
+				await tick();
+				if (modal?.kind === 'job' && document.activeElement === document.body) jobHistoryHeading?.focus({ preventScroll: true });
+			}
+		} catch (failure) {
+			if (!controller.signal.aborted) jobHistoryError = failure instanceof Error ? failure.message : 'Daleel could not load this job’s history.';
+		} finally {
+			if (jobHistoryRequest === controller) {
+				jobHistoryRequest = undefined;
+				jobHistoryBusy = false;
+			}
+		}
+	}
+
 	async function downloadEvidence(item: OpsRoute) {
 		if (evidenceBusy) return;
 		evidenceError = '';
@@ -214,7 +314,7 @@
 			download.click();
 			window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 		} catch (failure) {
-			if (item.id === route?.id) evidenceError = failure instanceof Error ? failure.message : 'Evidence export failed.';
+			if (item.id === evidenceRoute?.id) evidenceError = failure instanceof Error ? failure.message : 'Evidence export failed.';
 		} finally {
 			evidenceBusy = false;
 		}
@@ -246,6 +346,8 @@
 			window.clearInterval(interval);
 			document.removeEventListener('visibilitychange', refreshLiveSnapshot);
 			queueRequest?.abort();
+			activityRequest?.abort();
+			jobHistoryRequest?.abort();
 		};
 	});
 
@@ -278,6 +380,11 @@
 		formSecret = '';
 		formPolicy = '';
 		formPayload = '';
+		jobHistoryRequest?.abort();
+		jobHistoryRequest = undefined;
+		jobHistory = undefined;
+		jobHistoryBusy = false;
+		jobHistoryError = '';
 		if (trigger) {
 			await tick();
 			if (trigger.isConnected && !trigger.matches(':disabled')) trigger.focus({ preventScroll: true });
@@ -321,6 +428,7 @@
 				notice = 'Workspace refreshed.';
 			} else if (!refresh && isOpsActionResult(payload)) {
 				replaceSnapshot(payload.snapshot);
+				activityDirty = true;
 				notice = payload.message;
 				if (action.type === 'connect') chooseRoute(action.policy.routeId);
 				if (action.type === 'release') selected = selected.filter((job) => !action.jobIds.includes(job.id));
@@ -588,7 +696,7 @@
 										<div class="ops-kv"><dt>Finalized block</dt><dd><code title={route.review.checkpoint.hash}>#{route.review.checkpoint.height}</code></dd></div>
 									</dl>
 								{:else}<p class="ops-copy">Check authority to read the current owner and runtime key.</p>{/if}
-								{#if route.policy.reviewedApproval}<div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => { view = 'activity'; }}>Handover evidence <Icon name="chevron" size={13} /></button></div>{/if}
+								{#if route.policy.reviewedApproval}<div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => openRouteActivity(route)}>Handover evidence <Icon name="chevron" size={13} /></button></div>{/if}
 							</section>
 							{#if snapshot.mode === 'fixture' && snapshot.fixtureStage}
 								<section class="ops-panel ops-side-card ops-fixture" aria-labelledby="fixture-heading">
@@ -631,39 +739,53 @@
 				{:else}<section class="ops-panel ops-empty"><span><Icon name="routes" /></span><strong>No suppliers connected</strong><p>Connect a supplier with an agreed route policy.</p></section>{/if}
 			{:else}
 				<div class="ops-activity">
-					<section class="ops-panel" aria-labelledby="audit-heading">
-						<div class="ops-panel-head"><div><h2 id="audit-heading">Audit trail</h2><p>Recent activity from the customer’s Daleel instance.</p></div><span class="ops-count">{displayedActivity.length} {displayedActivity.length === 1 ? 'event' : 'events'}</span></div>
-						{#if displayedActivity.length}
-							<ol class="ops-audit-list">
-								{#each displayedActivity as event (event.id)}
-									<li>
-										<span class="ops-audit-icon"><Icon name={event.approval ? 'shield' : event.jobId ? 'queue' : 'trail'} size={13} /></span>
-										<div><strong>{auditTitle(event.type)}</strong>
-											<p>{snapshot.routes.find((entry) => entry.id === event.routeId)?.name ?? event.routeId} · {event.actor}{event.jobId ? ` · ${lastQueue?.jobs.find((job) => job.id === event.jobId)?.requestId ?? shortened(event.jobId)}` : ''}</p>
-											{#if event.note}<p>{event.note}</p>{/if}
-											{#if event.approval}<p>Approved owner <code title={event.approval.owner}>{shortened(event.approval.owner)}</code></p>{/if}
-											{#if event.evidenceId}<p>Decision <code title={event.evidenceId}>{shortened(event.evidenceId)}</code></p>{/if}
-										</div><span>{timeText(event.at)}</span>
-									</li>
-								{/each}
-							</ol>
-						{:else}<div class="ops-empty"><span><Icon name="log" /></span><strong>No recorded activity</strong><p>Connecting a route or queueing a job creates its first audit event.</p></div>{/if}
+				<section class="ops-panel" aria-labelledby="audit-heading" aria-busy={activityBusy}>
+					<div class="ops-panel-head">
+						<div><h2 id="audit-heading">Audit trail</h2><p>Newest events first</p></div>
+						<button class="ops-button tiny" type="button" aria-disabled={activityBusy} onclick={() => { if (!activityBusy) void loadActivity(activityRouteId); }}><Icon name="refresh" size={13} /> Refresh activity</button>
+					</div>
+					<div class="ops-audit-controls">
+						<div class="ops-route-picker"><label for="ops-activity-scope">Activity scope</label><select id="ops-activity-scope" value={activityRouteId} onchange={(event) => chooseActivityScope(event.currentTarget.value)}>
+							<option value="">All suppliers</option>
+							{#each snapshot.routes as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
+						</select></div>
+						<p class="ops-count" bind:this={activityCount} tabindex="-1" role="status">
+							{#if activityBusy}Loading activity…
+							{:else if displayedActivity}{displayedActivity.events.length} {displayedActivity.events.length === 1 ? 'event' : 'events'} loaded{/if}
+						</p>
+					</div>
+					{#if displayedActivity?.events.length}
+						<AuditEvents events={displayedActivity.events} {routeNames} />
+					{:else if displayedActivity && !activityBusy && !activityError}
+						<div class="ops-empty"><span><Icon name="log" /></span><strong>No recorded activity{activityRouteId ? ' on this route' : ''}</strong></div>
+					{/if}
+					{#if activityError}<p class="ops-queue-error" role="alert">{activityError}</p>{/if}
+					{#if displayedActivity?.events.length}
+						<div class="ops-panel-foot">
+							{#if displayedActivity.nextCursor}
+								<button class="ops-button tiny" type="button" aria-disabled={activityBusy} onclick={() => { if (!activityBusy && displayedActivity?.nextCursor) void loadActivity(activityRouteId, displayedActivity.nextCursor); }}>
+									{activityBusy ? 'Loading older events…' : 'Load older events'} <Icon name="chevron" size={13} />
+								</button>
+							{:else}<span class="ops-count">All recorded events loaded</span>{/if}
+						</div>
+					{/if}
 					</section>
 					<aside class="ops-side" aria-label="Evidence">
-						{#if route}
+						{#if evidenceRoute}
 							<section class="ops-panel ops-side-card" aria-labelledby="evidence-heading">
 								<h2 id="evidence-heading">Handover evidence</h2>
-								<div class="ops-select"><label for="ops-evidence-route">Supplier route</label><select id="ops-evidence-route" value={route.id} onchange={(event) => chooseRoute(event.currentTarget.value)}>
+								{#if activityRouteId}<p class="ops-copy">{evidenceRoute.name}</p>
+								{:else}<div class="ops-select"><label for="ops-evidence-route">Evidence supplier</label><select id="ops-evidence-route" value={evidenceRoute.id} disabled={evidenceBusy} onchange={(event) => { evidenceRouteId = event.currentTarget.value; evidenceError = ''; }}>
 									{#each snapshot.routes as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
-								</select></div>
-								{#if route.policy.reviewedApproval}
+								</select></div>{/if}
+								{#if evidenceRoute.policy.reviewedApproval}
 									<p class="ops-copy">Download the signed record of the latest approved handover for this route.</p>
-									<div class="ops-inline"><button class="ops-button tiny" type="button" disabled={evidenceBusy} onclick={() => downloadEvidence(route)}><Icon name="download" size={14} /> {evidenceBusy ? 'Preparing evidence…' : 'Download signed evidence'}</button></div>
+									<div class="ops-inline"><button class="ops-button tiny" type="button" disabled={evidenceBusy} onclick={() => downloadEvidence(evidenceRoute)}><Icon name="download" size={14} /> {evidenceBusy ? 'Preparing evidence…' : 'Download signed evidence'}</button></div>
 									{#if evidenceError}<p class="ops-evidence-error" role="alert">{evidenceError}</p>{/if}
 								{:else}<p class="ops-copy">Signed evidence becomes available after the first approved handover.</p>{/if}
 							</section>
 						{/if}
-						<section class="ops-panel ops-side-card"><h2>Delivery receipts</h2><p class="ops-copy">Open a job in the delivery queue for its receipt, decision ID, and finalized block.</p><div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => { view = 'queue'; }}>Open delivery queue <Icon name="chevron" size={13} /></button></div></section>
+						{#if evidenceRoute}<section class="ops-panel ops-side-card"><h2>Delivery receipts</h2><p class="ops-copy">View receipts, decision IDs, and finalized blocks for {evidenceRoute.name}.</p><div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => { chooseRoute(evidenceRoute.id); search = ''; filter = 'delivered'; view = 'queue'; }}>Open delivered jobs <Icon name="chevron" size={13} /></button></div></section>{/if}
 					</aside>
 				</div>
 			{/if}
@@ -749,6 +871,19 @@
 							<label class="ops-field">Resolution note<textarea bind:value={formNote} maxlength="280" required ></textarea></label>
 							<label class="ops-confirm"><input type="checkbox" bind:checked={formConfirm} required /> I verified the outcome with the supplier.</label>
 						{/if}
+						<details class="ops-job-history" ontoggle={(event) => { if (event.currentTarget.open && !jobHistory && !jobHistoryError) void loadJobHistory(job); }}>
+							<summary bind:this={jobHistoryHeading}>Job history</summary>
+							<div aria-busy={jobHistoryBusy}>
+								{#if jobHistoryBusy}<p class="ops-job-history-state" role="status">Loading job history…</p>{/if}
+								{#if jobHistory?.events.length}
+									<AuditEvents events={jobHistory.events} />
+								{:else if jobHistory && !jobHistoryBusy}<p class="ops-job-history-state">No recorded events for this job.</p>{/if}
+								{#if jobHistoryError}<p class="ops-queue-error" role="alert">{jobHistoryError}</p>{/if}
+								{#if jobHistory?.nextCursor}
+									<div class="ops-panel-foot"><button class="ops-button tiny" type="button" aria-disabled={jobHistoryBusy} onclick={() => { if (jobHistory?.nextCursor) void loadJobHistory(job, jobHistory.nextCursor); }}>Load older job events</button></div>
+								{:else if jobHistoryError}<div class="ops-panel-foot"><button class="ops-button tiny" type="button" aria-disabled={jobHistoryBusy} onclick={() => loadJobHistory(job)}>Retry job history</button></div>{/if}
+							</div>
+						</details>
 					{/if}
 					{#if modalError}<div class="ops-alert is-error" role="alert"><div class="ops-alert-copy"><Icon name="review" size={15} /><p>{modalError}</p></div></div>{/if}
 				</div>

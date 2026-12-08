@@ -1,0 +1,22 @@
+<script lang="ts">
+	import { auditTitle, shortened, timeText, type OpsAuditEvent } from '../../lib/operations.js';
+	import Icon from './Icon.svelte';
+
+	let { events, routeNames }: { events: OpsAuditEvent[]; routeNames?: ReadonlyMap<string, string> } = $props();
+</script>
+
+<ol class="ops-audit-list" role="list">
+	{#each events as event (event.id)}
+		<li>
+			<span class="ops-audit-icon"><Icon name={event.approval ? 'shield' : event.jobId ? 'queue' : 'trail'} size={13} /></span>
+			<div>
+				<strong>{auditTitle(event.type)}</strong>
+			<p>{routeNames ? `${routeNames.get(event.routeId) ?? event.routeId} · ` : ''}{event.actor}{#if routeNames && event.jobId}{' · Job '}<code title={event.jobId}>{shortened(event.jobId)}</code>{/if}</p>
+				{#if event.note}<p>{event.note}</p>{/if}
+				{#if event.approval}<p>Approved owner <code title={event.approval.owner}>{shortened(event.approval.owner)}</code></p>{/if}
+				{#if event.evidenceId}<p>Decision <code title={event.evidenceId}>{shortened(event.evidenceId)}</code></p>{/if}
+			</div>
+			<time datetime={new Date(event.at).toISOString()}>{timeText(event.at)}</time>
+		</li>
+	{/each}
+</ol>

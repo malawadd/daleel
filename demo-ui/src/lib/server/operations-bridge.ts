@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
-	isJobStatus, isOpsActionResult, isOpsEvidenceEnvelope, isOpsQueuePage, isOpsSnapshot,
-	type OpsAction, type OpsActionResult, type OpsQueuePage, type OpsQueueQuery, type OpsSnapshot, type SignedHandoverEvidence
+	isJobStatus, isOpsActionResult, isOpsAuditPage, isOpsEvidenceEnvelope, isOpsQueuePage, isOpsSnapshot,
+	type OpsAction, type OpsActionResult, type OpsAuditPage, type OpsAuditQuery,
+	type OpsQueuePage, type OpsQueueQuery, type OpsSnapshot, type SignedHandoverEvidence
 } from '../operations.js';
 
 const loopback = ['localhost', '127.0.0.1', '[::1]'];
@@ -33,7 +34,7 @@ async function operationsToken(): Promise<string> {
 	return 'daleel-operations-local-fixture';
 }
 
-type OperationsPath = 'snapshot' | 'action' | 'queue' | 'evidence';
+type OperationsPath = 'snapshot' | 'action' | 'queue' | 'audit' | 'evidence';
 
 function bridgeUrl(path: OperationsPath, query: URLSearchParams): URL {
 	const url = new URL(process.env.DALEEL_OPERATIONS_URL || 'http://127.0.0.1:4410');
@@ -87,32 +88,55 @@ export async function writeOperations(action: OpsAction): Promise<OpsActionResul
 	return result;
 }
 
-export function readQueueQuery(query: URLSearchParams): OpsQueueQuery {
-	const allowed = ['routeId', 'status', 'limit', 'cursor'];
+function readPagedQuery(query: URLSearchParams, extraFilter: 'status' | 'jobId'): Omit<OpsQueueQuery, 'status'> {
+	const allowed = ['routeId', 'limit', 'cursor', extraFilter];
 	if ([...query.keys()].some((key) => !allowed.includes(key) || query.getAll(key).length !== 1)) {
-		throw new OperationsBridgeError(400, 'Use each queue filter once.');
+		throw new OperationsBridgeError(400, 'Use each filter once.');
 	}
 	const routeId = query.get('routeId') ?? undefined;
-	const status = query.get('status') ?? undefined;
 	const limit = query.get('limit') ?? undefined;
 	const cursor = query.get('cursor') ?? undefined;
-	if (routeId !== undefined && !isRouteId(routeId)) throw new OperationsBridgeError(400, 'The supplier route is invalid.');
-	if (status !== undefined && !isJobStatus(status)) throw new OperationsBridgeError(400, 'The job status is invalid.');
+	if (routeId !== undefined && !isContextId(routeId)) throw new OperationsBridgeError(400, 'The supplier route is invalid.');
 	if (limit !== undefined && !/^(?:[1-9]|[1-9][0-9]|100)$/.test(limit)) throw new OperationsBridgeError(400, 'Use a page size between 1 and 100.');
-	if (cursor !== undefined && !/^[\x21-\x7e]{1,2048}$/.test(cursor)) throw new OperationsBridgeError(400, 'The queue cursor is invalid.');
-	return { routeId, status, limit: limit === undefined ? undefined : Number(limit), cursor };
+	if (cursor !== undefined && !/^[\x21-\x7e]{1,2048}$/.test(cursor)) throw new OperationsBridgeError(400, 'The page cursor is invalid.');
+	return { routeId, limit: limit === undefined ? undefined : Number(limit), cursor };
+}
+
+export function readQueueQuery(query: URLSearchParams): OpsQueueQuery {
+	const options = readPagedQuery(query, 'status');
+	const status = query.get('status') ?? undefined;
+	if (status !== undefined && !isJobStatus(status)) throw new OperationsBridgeError(400, 'The job status is invalid.');
+	return { ...options, status };
+}
+
+export function readAuditQuery(query: URLSearchParams): OpsAuditQuery {
+	const options = readPagedQuery(query, 'jobId');
+	const jobId = query.get('jobId') ?? undefined;
+	if (jobId !== undefined && !isContextId(jobId)) throw new OperationsBridgeError(400, 'The job ID is invalid.');
+	return { ...options, jobId };
 }
 
 export function readEvidenceRoute(query: URLSearchParams): string {
 	const routeId = query.get('routeId');
-	if ([...query.keys()].length !== 1 || routeId === null || !isRouteId(routeId)) {
+	if ([...query.keys()].length !== 1 || routeId === null || !isContextId(routeId)) {
 		throw new OperationsBridgeError(400, 'Select one supplier route.');
 	}
 	return routeId;
 }
 
-function isRouteId(value: string): boolean {
+function isContextId(value: string): boolean {
 	return /^[\x21-\x7e]{1,256}$/.test(value);
+}
+
+export async function readOperationsAudit({ routeId, jobId, limit, cursor }: OpsAuditQuery): Promise<OpsAuditPage> {
+	const query = new URLSearchParams();
+	if (routeId !== undefined) query.set('routeId', routeId);
+	if (jobId !== undefined) query.set('jobId', jobId);
+	if (limit !== undefined) query.set('limit', String(limit));
+	if (cursor !== undefined) query.set('cursor', cursor);
+	const page = await request('audit', query);
+	if (!isOpsAuditPage(page)) throw new Error('The operations bridge returned an invalid audit page.');
+	return page;
 }
 
 export async function readOperationsQueue({ routeId, status, limit, cursor }: OpsQueueQuery): Promise<OpsQueuePage> {
