@@ -30,6 +30,7 @@ try {
   const [artifact] = JSON.parse(stdout);
   const files = artifact.files.map(({ path }) => path);
   assert.ok(files.includes('dist/index.js') && files.includes('dist/index.d.ts') && files.includes('LICENSE'));
+  assert.ok(files.includes('dist/evidence-web.js') && files.includes('dist/evidence-web.d.ts'));
   assert.ok(files.every((path) => path.startsWith('dist/') || ['package.json', 'README.md', 'LICENSE'].includes(path)), 'Package includes unexpected files');
   await writeFile(join(consumer, 'package.json'), JSON.stringify({
     type: 'module', private: true, overrides: { '@concordium/web-sdk': { uuid: '11.1.1' } },
@@ -38,7 +39,8 @@ try {
   await run(process.execPath, ['--input-type=module', '--eval', `
     import assert from 'node:assert/strict';
     import { DaleelOperations, listenZendeskWebhook, preflightConcordiumSupplier, verifyHandoverEvidence } from '@malawadd/daleel';
-    for (const api of [DaleelOperations, listenZendeskWebhook, preflightConcordiumSupplier, verifyHandoverEvidence]) {
+    import { verifyHandoverEvidenceWeb } from '@malawadd/daleel/evidence-web';
+    for (const api of [DaleelOperations, listenZendeskWebhook, preflightConcordiumSupplier, verifyHandoverEvidence, verifyHandoverEvidenceWeb]) {
       assert.equal(typeof api, 'function');
     }
   `], { cwd: consumer, timeout: 30_000 });

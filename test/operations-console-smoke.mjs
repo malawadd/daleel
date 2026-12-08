@@ -41,6 +41,9 @@ test('production Operations console uses its private local fixture and drains bo
     const html = await page.text();
     assert.match(html, /Support triage/);
     assert.doesNotMatch(html, /unused-ambient-production-token/);
+    const verifier = await request(new URL('/verify', running.origin));
+    assert.equal(verifier.status, 200);
+    assert.match(await verifier.text(), /Verify a handover/);
     const otherHostStatus = await new Promise((done, fail) => {
       get(pageUrl, { headers: { host: 'example.invalid' }, signal: AbortSignal.timeout(5000) }, (response) => {
         response.resume();
