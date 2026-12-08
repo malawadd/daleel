@@ -24,6 +24,21 @@ export const intakeFieldTypes = ['string', 'number', 'boolean'] as const;
 export const defaultIntakeStringLimit = 256;
 export const intakeFieldName = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
 
+export function sampleIntakePayload(contract?: OpsIntakeContract): Record<string, string | number | boolean> {
+	if (!contract) return { ticketId: '5158', eventType: 'ticket.created' };
+	const dixaScope = contract.fields.length === 2 && contract.fields.some((field) => field.name === 'conversationId');
+	const samples: Record<string, string> = {
+		ticketId: '5158', conversationId: '00000000-0000-4000-8000-000000000001',
+		eventType: dixaScope ? 'CONVERSATION_TAG_ADDED' : 'ticket.created'
+	};
+	return Object.fromEntries(contract.fields.filter((field) => field.required).map((field) => {
+		if (field.type === 'number') return [field.name, 1];
+		if (field.type === 'boolean') return [field.name, false];
+		const example = Object.hasOwn(samples, field.name) ? samples[field.name] : 'example';
+		return [field.name, example.slice(0, field.maxBytes ?? defaultIntakeStringLimit)];
+	}));
+}
+
 export type OperationsView = 'overview' | 'queue' | 'routes' | 'activity';
 export type QueueFilter = 'all' | JobStatus;
 export type WorkspaceScope = { view: OperationsView; routeId: string; filter: QueueFilter };

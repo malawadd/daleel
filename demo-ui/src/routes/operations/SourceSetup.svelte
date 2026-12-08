@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { defaultIntakeStringLimit, type OpsIntakeContract, type OpsRoute } from '../../lib/operations.js';
+	import { sampleIntakePayload, type OpsRoute } from '../../lib/operations.js';
 	import IntakeContractFields from './IntakeContractFields.svelte';
 
 	let { route, fixture, intakeOrigin }: { route: OpsRoute; fixture: boolean; intakeOrigin: string | null } = $props();
@@ -12,25 +12,10 @@
 	const contractCommand = $derived(`printf 'Authorization: Bearer %s\\n' "$DALEEL_INTAKE_TOKEN" | curl --fail-with-body -H @- "${shellOrigin}${contractPath}"`);
 	const binding = $derived(JSON.stringify([{ routeId: route.id, token: '<ROUTE_BOUND_INTAKE_TOKEN>' }], null, 2));
 	const sample = $derived.by(() => {
-		const payload = samplePayload(route.intakeContract);
+		const payload = sampleIntakePayload(route.intakeContract);
 		const entity = payload.eventType === 'CONVERSATION_TAG_ADDED' ? 'conversation' : 'ticket';
 		return JSON.stringify({ requestId: `demo:${entity}:5158`, subject: `Synthetic ${entity} 5158`, payload }, null, 2);
 	});
-
-	function samplePayload(contract?: OpsIntakeContract): Record<string, string | number | boolean> {
-		if (!contract) return { ticketId: '5158', eventType: 'ticket.created' };
-		const dixaScope = contract.fields.length === 2 && contract.fields.some((field) => field.name === 'conversationId');
-		const samples: Record<string, string> = {
-			ticketId: '5158', conversationId: '00000000-0000-4000-8000-000000000001',
-			eventType: dixaScope ? 'CONVERSATION_TAG_ADDED' : 'ticket.created'
-		};
-		return Object.fromEntries(contract.fields.filter((field) => field.required).map((field) => {
-			if (field.type === 'number') return [field.name, 1];
-			if (field.type === 'boolean') return [field.name, false];
-			const example = Object.hasOwn(samples, field.name) ? samples[field.name] : 'example';
-			return [field.name, example.slice(0, field.maxBytes ?? defaultIntakeStringLimit)];
-		}));
-	}
 
 	async function copy(item: CopyItem, value: string) {
 		try {

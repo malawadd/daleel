@@ -161,8 +161,10 @@ button.ops-job-title:hover { color: var(--ops-brand); text-decoration: underline
 .ops-select { display: grid; gap: .22rem; min-width: 0; margin-top: .5rem; }
 .ops-select label { font-size: .71rem; font-weight: 770; color: var(--ops-muted); }
 .ops-select select { width: 100%; min-height: 2.25rem; border: 1px solid var(--ops-border); border-radius: .39rem; color: var(--ops-ink); background: #f9fbf5; padding: .25rem .42rem; font-family: inherit; font-size: .76rem; font-weight: 730; line-height: 1.4; text-overflow: ellipsis; }
-.ops-fixture { border-color: #e4e2cf; background: #faf8eb; }
-.ops-fixture .ops-copy { margin-block: .32rem .54rem; }
+.ops-fixture { border-color: #e0d9be; background: #fbf7e8; color: #594b25; }
+.ops-fixture .ops-alert-copy { flex: 1 1 24rem; align-items: start; }
+.ops-fixture .ops-alert-copy svg { margin-top: .08rem; }
+.ops-fixture .ops-alert-copy p[role='status'] { margin-top: .22rem; font-weight: 720; }
 .ops-routes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
 .ops-route-blurb { min-width: 0; display: flex; align-items: start; gap: .49rem; }
 .ops-route-blurb > span { display: grid; place-content: center; width: 1.65rem; height: 1.65rem; border-radius: .37rem; background: #edf3e6; color: #50745b; flex-shrink: 0; }

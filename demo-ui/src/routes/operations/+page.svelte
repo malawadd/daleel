@@ -18,7 +18,7 @@
 		actionPermission, activeOpsSupplierOrigin, canaryAllowsJob, canaryReleaseProblem, canarySelectionLimit, defaultOperationsRoute, describeReason,
 		intakePayloadIssue, isCompactSupplierReceipt, isOperationsFleetSummary, isOperationsLiveWorkspace, isOperationsOperatorIdentity,
 		isOpsActionResult, isOpsAuditPage, isOpsIntakeContract, isOpsJob, isOpsQueuePage, isOpsSnapshot, jobLabels, MAX_SIGNED_SUPPLIER_RECEIPT_BYTES, operatorRoleLabels,
-		observedOwnershipTransfer, parseSuccessorOrigin, readWorkspaceScope, routeLabels, routeState, shortened, successorEndpointStatus, timeText, twoPersonReleaseBlock, workspaceHref,
+		observedOwnershipTransfer, parseSuccessorOrigin, readWorkspaceScope, routeLabels, routeState, sampleIntakePayload, shortened, successorEndpointStatus, timeText, twoPersonReleaseBlock, workspaceHref,
 		type JobResolution, type OperationsFleetSummary, type OperationsOperatorIdentity, type OperationsView,
 		type OpsAction, type OpsAuditPage, type OpsAuditQuery,
 		type OpsIntakeContract, type OpsJob, type OpsQueuePage, type OpsRoute, type OpsSnapshot, type OpsSuccessorCanary, type QueueFilter, type RoutePolicy, type WorkspaceScope
@@ -32,7 +32,8 @@
 	type ReconciliationMethod = 'signed' | 'manual';
 	type DialogView =
 		| { kind: 'connect' }
-		| { kind: 'enqueue' | 'pause' | 'approve' | 'drain-route' | 'retire-route' | 'source-setup' | 'stage-successor-endpoint' | 'cancel-successor-endpoint'; route: OpsRoute }
+		| { kind: 'enqueue'; route: OpsRoute; practice?: boolean }
+		| { kind: 'pause' | 'approve' | 'drain-route' | 'retire-route' | 'source-setup' | 'stage-successor-endpoint' | 'cancel-successor-endpoint'; route: OpsRoute }
 		| { kind: 'release'; route: OpsRoute; jobs: ReleaseItem[] }
 		| { kind: 'job' | 'close'; job: OpsJob };
 
@@ -74,6 +75,8 @@
 	let dialogHeading = $state<HTMLHeadingElement>();
 	let queueHeading = $state<HTMLHeadingElement>();
 	let workspaceHeading = $state<HTMLHeadingElement>();
+	let practiceHeading = $state<HTMLHeadingElement>();
+	let practiceNextButton = $state<HTMLButtonElement>();
 	let selectionSummary = $state<HTMLElement>();
 	let dialogTrigger: HTMLElement | null = null;
 	let modalError = $state('');
@@ -199,8 +202,9 @@
 	const modalIsCanary = $derived(Boolean(selectedModalJob && selectedModalJob.id === successorCanary?.jobId));
 	const displayedActivity = $derived(activityPage?.scope === activityRouteId ? activityPage : undefined);
 	const visibleView = $derived(views.find((item) => item.id === view)?.label ?? 'Delivery queue');
-	const fixtureNext = $derived(snapshot?.fixtureStage === 'original' ? 'Simulate transfer' :
-		snapshot?.fixtureStage === 'transferred' ? 'Attach successor key' : null);
+	const practiceStage = $derived(snapshot?.mode === 'fixture' && !routeRetired ? snapshot.fixtureStage : undefined);
+	const practiceNext = $derived(practiceStage === 'original' ? 'Simulate transfer' : practiceStage === 'transferred' ? 'Attach successor key' : undefined);
+	const practiceJobs = $derived((counts?.queued ?? 0) + (counts?.held ?? 0));
 	const rowReceipt = (job: OpsJob) => job.resolution?.receiptId ?? (job.result?.status === 'delivered' ? job.result.receiptId : undefined);
 	const showReconciliation = $derived(!routeRetired && modal?.kind === 'job' && selectedModalJob?.status === 'uncertain' && (canResolve || canReconcile));
 	const signedReconciliation = $derived(showReconciliation && canReconcile && (formReconciliationMethod === 'signed' || !canResolve));
@@ -356,6 +360,12 @@
 		if (view !== 'queue' || route?.id !== job.routeId || busy || modal) return false;
 		void openModal({ kind: 'job', job }, trigger);
 		return true;
+	}
+
+	async function advancePractice() {
+		if (!await perform({ type: 'fixture-advance' })) return;
+		await tick();
+		if (document.activeElement === document.body) (practiceNextButton ?? practiceHeading)?.focus();
 	}
 
 	function routeChoice(item: OpsRoute): string {
@@ -709,8 +719,8 @@
 		formEndpointError = '';
 		formContract = null;
 		formRequestId = kind.kind === 'enqueue' ? `job-${globalThis.crypto.randomUUID().slice(0, 12)}` : '';
-		formSubject = '';
-		formPayload = '';
+		formSubject = kind.kind === 'enqueue' && kind.practice ? `Synthetic job ${practiceJobs + 1}` : '';
+		formPayload = kind.kind === 'enqueue' && kind.practice ? JSON.stringify(sampleIntakePayload(kind.route.intakeContract), null, 2) : '';
 		formPayloadError = '';
 		formNote = '';
 		formReceipt = '';
@@ -1042,7 +1052,7 @@
 			{/each}
 		</nav>
 		<div class="ops-rail-foot">
-			{#if !('proxyMode' in data && data.proxyMode === true)}<a href="/replay"><Icon name="trail" size={14} /> Testnet walkthrough</a>{/if}
+			{#if !data.proxyMode}<a href="https://github.com/malawadd/daleel/blob/main/docs/operations-successor-endpoint.md#testnet-rehearsal" target="_blank" rel="noreferrer"><Icon name="trail" size={14} /> Testnet evidence</a>{/if}
 			<a href="https://github.com/malawadd/daleel#integrate" target="_blank" rel="noreferrer"><Icon name="external" size={14} /> Integration guide</a>
 		</div>
 	</aside>
@@ -1097,6 +1107,7 @@
 				<section class="ops-panel ops-empty" aria-label="Service status">
 					<span><Icon name="routes" /></span><strong>Operations service unavailable</strong>
 					<p>{data.offlineMessage ?? 'Start the local Daleel operations service.'}</p>
+					{#if !data.proxyMode}<p>For local practice, run <code>npm run operations:console</code> from the repository root and open the printed URL. <a class="ops-link" href="https://github.com/malawadd/daleel/blob/main/docs/operations.md#run-the-local-workflow" target="_blank" rel="noreferrer">Setup instructions</a></p>{/if}
 					<button class="ops-button" type="button" disabled={busy !== null} onclick={() => perform('refresh')}><Icon name="refresh" size={14} /> {busy === 'refresh' ? 'Connecting…' : 'Try again'}</button>
 				</section>
 			{:else if view === 'overview'}
@@ -1105,6 +1116,38 @@
 				{#if route}
 					{@const status = routeState(route)}
 					{@const authorityUnavailable = !route.paused && (authorityCheckFailed || (queueHold && !route.review))}
+					{@const practiceReviewReady = practiceStage === 'rebound' && allowedActions.has('approve') && mayReview(route)}
+					{#if practiceStage}
+						<section class="ops-alert ops-fixture" aria-labelledby="fixture-heading">
+							<div class="ops-alert-copy">
+								<Icon name="trail" size={20} />
+								<div>
+									<h2 id="fixture-heading" bind:this={practiceHeading} tabindex="-1">Practice a supplier handover</h2>
+									<p>Simulated Concordium authority with real queue controls, proofs, and encrypted local delivery.</p>
+									<p role="status">
+										{#if practiceStage === 'original'}
+											{practiceJobs >= 2 ? 'Simulate a transfer to hold the queued jobs at the buyer.' : routeDraining ? 'This route is draining. Practice with the jobs already in the queue.' : 'Queue two synthetic jobs, then simulate a transfer to hold both.'}
+										{:else if practiceStage === 'transferred'}Ownership changed and the original key is detached. Attach the successor key to continue.
+										{:else if route.policy.reviewedApproval && status === 'ready'}{canRelease ? 'Release one selected held job. Leave the other in the customer queue.' : 'A dispatcher can release one selected job under this approval.'}
+										{:else}Review the successor’s owner and runtime key. Approval keeps the jobs in your queue.{/if}
+									</p>
+								</div>
+							</div>
+							<div class="ops-inline">
+								{#if practiceStage === 'original' && practiceJobs < 2 && !routeDraining && allowedActions.has('enqueue')}
+									<button class="ops-button tiny primary" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'enqueue', route, practice: true })}>Queue practice job <Icon name="plus" size={14} /></button>
+								{/if}
+								{#if practiceNext && allowedActions.has('fixture-advance')}
+									<button class="ops-button tiny" class:primary={practiceStage === 'transferred' || practiceJobs >= 2 || routeDraining} type="button" bind:this={practiceNextButton} disabled={busy !== null} onclick={advancePractice}>{practiceNext} <Icon name="arrow" size={13} /></button>
+								{:else if practiceReviewReady}
+									<button class="ops-button tiny primary" type="button" bind:this={practiceNextButton} disabled={busy !== null} onclick={() => openModal({ kind: 'approve', route })}>Review handover <Icon name="arrow" size={13} /></button>
+								{:else if route.policy.reviewedApproval && status === 'ready'}
+									{#if canRelease}<a class="ops-button tiny primary" href="#queued-title">Go to jobs <Icon name="arrow" size={13} /></a>{/if}
+									<button class="ops-button tiny" type="button" onclick={() => openRouteActivity(route)}>Handover evidence</button>
+								{/if}
+							</div>
+						</section>
+					{/if}
 					{#if routeDraining || routeRetired}
 						<section class="ops-alert" class:is-hold={routeDraining} class:is-retired={routeRetired} aria-labelledby="lifecycle-heading">
 							<div class="ops-alert-copy">
@@ -1139,7 +1182,8 @@
 								{/if}
 							</div>
 						</div>
-						{#if allowedActions.has('approve') && mayReview(route)}<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'approve', route })}>Review handover <Icon name="arrow" size={14} /></button>
+						{#if allowedActions.has('approve') && mayReview(route)}
+							{#if !practiceReviewReady}<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'approve', route })}>Review handover <Icon name="arrow" size={14} /></button>{/if}
 						{:else if allowedActions.has('stage-successor-endpoint') && mayStageEndpoint(route)}<button class="ops-button o-warning" type="button" disabled={busy !== null} onclick={() => openModal({ kind: 'stage-successor-endpoint', route })}>Stage successor endpoint</button>
 						{:else if authorityCheckFailed && !liveRefreshFailed}<button class="ops-button tiny" type="button" disabled={busy !== null} onclick={() => perform('refresh')}>Refresh workspace</button>{/if}
 					</div>
@@ -1274,14 +1318,8 @@
 										<div class="ops-kv"><dt>Finalized block</dt><dd><code title={route.review.checkpoint.hash}>#{route.review.checkpoint.height}</code></dd></div>
 									</dl>
 								{:else}<p class="ops-copy">{authorityUnavailable ? 'No finalized supplier binding has been verified.' : 'Check authority to read the current owner and runtime key.'}</p>{/if}
-								{#if route.policy.reviewedApproval}<div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => openRouteActivity(route)}>Handover evidence <Icon name="chevron" size={13} /></button></div>{/if}
+								{#if route.policy.reviewedApproval && !(practiceStage === 'rebound' && status === 'ready')}<div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => openRouteActivity(route)}>Handover evidence <Icon name="chevron" size={13} /></button></div>{/if}
 							</section>
-							{#if !routeRetired && snapshot.mode === 'fixture' && snapshot.fixtureStage}
-								<section class="ops-panel ops-side-card ops-fixture" aria-labelledby="fixture-heading">
-									<h2 id="fixture-heading">Practice handover</h2><p class="ops-copy">{snapshot.fixtureStage === 'original' ? 'The original operator is active.' : snapshot.fixtureStage === 'transferred' ? 'Ownership transferred. The key is detached.' : 'The successor attached a new runtime key.'}</p>
-									{#if fixtureNext && allowedActions.has('fixture-advance')}<button class="ops-button tiny" type="button" disabled={busy !== null} onclick={() => perform({ type: 'fixture-advance' })}>{fixtureNext} <Icon name="arrow" size={13} /></button>{/if}
-								</section>
-							{/if}
 						</aside>
 					</div>
 				{:else}
