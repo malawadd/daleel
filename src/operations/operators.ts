@@ -70,3 +70,11 @@ export function mayPerformOperationsAction(role: OperationsOperatorRole, action:
   const permission = action.type === 'pause' && !action.paused ? 'resume' : action.type;
   return permissions[permission].includes(role);
 }
+
+export function requireDistinctSuccessorOperators(operators?: readonly OperationsOperatorCredential[]): void {
+  const approvers = operators?.filter(({ role }) => permissions.approve.includes(role));
+  const releasers = operators?.filter(({ role }) => permissions.release.includes(role));
+  if (!approvers?.some(({ id }) => releasers?.some((releaser) => releaser.id !== id))) {
+    throw new Error('Two-person handover requires named Operations operators with different IDs authorized for approval and release.');
+  }
+}

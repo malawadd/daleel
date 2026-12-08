@@ -26,12 +26,14 @@ export interface DaleelOperationsOptions {
   gateStore: SqliteGateStore;
   allowedSupplierOrigins: readonly string[];
   maxCheckpointAgeMs?: number;
+  requireDistinctSuccessorReleaser?: boolean;
   fixture?: { stage(): FixtureStage; advance(): Promise<void> };
 }
 
 const identifier = /^[a-zA-Z0-9._:-]{1,128}$/;
 const reviewWindowMs = 10 * 60 * 1000;
 const approvalLifetimeMs = 7 * 24 * 60 * 60 * 1000;
+const namedApprovalRequired = 'NAMED_HANDOVER_APPROVAL_REQUIRED';
 
 function supportedPolicy(value: unknown): boolean {
   return isRecord(value) && hasExactKeys(value, [
@@ -73,6 +75,10 @@ export class DaleelOperations {
       throw new Error('Invalid Daleel operations configuration');
     }
     this.origins = new Set(options.allowedSupplierOrigins.map((origin) => normalizeSupplierOrigin(origin, options.mode === 'fixture')));
+  }
+
+  get requiresDistinctSuccessorReleaser(): boolean {
+    return this.options.requireDistinctSuccessorReleaser === true;
   }
 
   snapshot(compact = false): OpsSnapshot {
@@ -128,14 +134,22 @@ export class DaleelOperations {
     });
   }
 
-  private gate(route: OpsRoute, transport: SupplierTransport): DaleelGate {
+  private gate(route: OpsRoute, transport: SupplierTransport, guardSupplierProof = false): DaleelGate {
     const { tenantId, chain, gateStore, maxCheckpointAgeMs, store } = this.options;
-    return new DaleelGate({
-      tenantId, chain, store: gateStore, maxCheckpointAgeMs, requireReviewedSuccessor: true, routes: [{ policy: route.policy, transport }],
-      canRelease: () => {
-        const current = store.getRoute(route.id);
-        return Boolean(current && current.lifecycle !== 'retired' && !current.paused && current.version === route.version);
+    const canRelease = () => {
+      const current = store.getRoute(route.id);
+      return Boolean(current && current.lifecycle !== 'retired' && !current.paused && current.version === route.version);
+    };
+    const guardedTransport: SupplierTransport = guardSupplierProof ? {
+      requestProof(challenge) {
+        if (!canRelease()) return Promise.reject(new Error('The route settings changed before the supplier proof.'));
+        return transport.requestProof(challenge);
       },
+      deliver: (challenge, envelope, options) => transport.deliver(challenge, envelope, options),
+    } : transport;
+    return new DaleelGate({
+      tenantId, chain, store: gateStore, maxCheckpointAgeMs, requireReviewedSuccessor: true,
+      routes: [{ policy: route.policy, transport: guardedTransport }], canRelease,
     });
   }
 
@@ -215,6 +229,10 @@ export class DaleelOperations {
       }
       throw error;
     }
+    if (this.requiresDistinctSuccessorReleaser && route.policy.reviewedApproval && review.status === 'ready' &&
+        !store.getNamedHandoverApprover(route.id, route.version)) {
+      review = { ...review, status: 'held', reason: namedApprovalRequired };
+    }
     if (!store.saveReview(route.id, review, route.version, actor)) {
       throw new OperationsError(409, 'ROUTE_CHANGED', 'The route settings changed. Inspect the latest state again.');
     }
@@ -236,9 +254,12 @@ export class DaleelOperations {
     } finally { this.synchronizing = false; }
   }
 
-  private async approve(input: Extract<OpsAction, { type: 'approve' }>, actor: string): Promise<string> {
+  private async approve(input: Extract<OpsAction, { type: 'approve' }>, actor: string, namedOperatorId?: string): Promise<string> {
     const route = this.route(input.routeId);
     requireLiveSupplier(route);
+    if (this.requiresDistinctSuccessorReleaser && !namedOperatorId) {
+      throw new OperationsError(403, namedApprovalRequired, 'A named operator must approve the reviewed supplier binding.');
+    }
     const reviewed = route.review;
     if (!reviewed || reviewed.id !== input.reviewId || Date.now() - reviewed.observedAt >= reviewWindowMs) {
       throw new OperationsError(409, 'STALE_REVIEW', 'Inspect the latest finalized authority before approving a successor.');
@@ -258,7 +279,8 @@ export class DaleelOperations {
       custodyEpoch: current.custodyEpoch, bindingRevision: current.bindingRevision,
       expiresAt: Math.min(route.policy.expiresAt, Date.now() + approvalLifetimeMs),
     };
-    if (!this.options.store.approve(route.id, route.version, approval, actor, note)) {
+    if (!this.options.store.approve(route.id, route.version, approval, actor, note,
+      namedOperatorId ? { operatorId: namedOperatorId, reviewId: reviewed.id } : undefined)) {
       throw new OperationsError(409, 'ROUTE_CHANGED', 'The route settings changed. Inspect the latest state again.');
     }
     await this.observe(this.route(route.id), actor);
@@ -280,7 +302,7 @@ export class DaleelOperations {
     return result;
   }
 
-  private async release(input: Extract<OpsAction, { type: 'release' }>, actor: string): Promise<string> {
+  private async release(input: Extract<OpsAction, { type: 'release' }>, actor: string, namedOperatorId?: string): Promise<string> {
     const route = this.route(input.routeId);
     requireLiveSupplier(route);
     const { store } = this.options;
@@ -289,13 +311,20 @@ export class DaleelOperations {
     }
     const jobs = input.jobIds.map((id) => store.getJob(id));
     if (jobs.some((job) => job?.routeId !== route.id)) throw new OperationsError(404, 'JOB_NOT_FOUND', 'One or more selected jobs are outside this supplier route.');
+    if (this.requiresDistinctSuccessorReleaser && route.policy.reviewedApproval) {
+      const approver = store.getNamedHandoverApprover(route.id, route.version);
+      if (!approver) throw new OperationsError(403, namedApprovalRequired, 'A named operator must review and approve the current supplier binding before work can be released.');
+      if (!namedOperatorId || namedOperatorId === approver) {
+        throw new OperationsError(403, 'SECOND_OPERATOR_REQUIRED', 'A different named operator must release work under this supplier approval.');
+      }
+    }
     if (route.paused) {
       this.holdQueue(route.id, actor, 'LOCAL_RELEASE_PAUSED', route.review);
       return 'This route is paused. The selected jobs stay on hold.';
     }
     const review = await this.observe(route, actor);
     if (review.status === 'held') return 'The route needs an authority review. The selected jobs stay on hold.';
-    const gate = this.gate(route, this.transport(route));
+    const gate = this.gate(route, this.transport(route), this.requiresDistinctSuccessorReleaser);
     const outcomes: DispatchResult[] = [];
     for (let from = 0; from < jobs.length; from += 3) {
       await Promise.all(jobs.slice(from, from + 3).map(async (job) => {
@@ -349,8 +378,12 @@ export class DaleelOperations {
     return 'Verified the original supplier’s receipt and recorded the delivery.';
   }
 
-  async act(input: OpsAction, actor: string, compact = false): Promise<OpsActionResult> {
+  /** namedOperatorId is assigned by a trusted operator authenticator, never by the action payload. */
+  async act(input: OpsAction, actor: string, compact = false, namedOperatorId?: string): Promise<OpsActionResult> {
     const { store, fixture } = this.options;
+    if (namedOperatorId !== undefined && actor !== `operator:${namedOperatorId}`) {
+      throw new OperationsError(403, 'OPERATOR_FORBIDDEN', 'The authenticated operator does not match the action identity.');
+    }
     this.recoverInterruptedDeliveries(actor);
     let message: string;
     switch (input.type) {
@@ -364,8 +397,8 @@ export class DaleelOperations {
         await this.observe(this.route(input.routeId), actor);
         message = 'Read the latest finalized supplier authority.';
         break;
-      case 'approve': message = await this.approve(input, actor); break;
-      case 'release': message = await this.release(input, actor); break;
+      case 'approve': message = await this.approve(input, actor, namedOperatorId); break;
+      case 'release': message = await this.release(input, actor, namedOperatorId); break;
       case 'reconcile': message = await this.reconcile(input, actor); break;
       case 'pause': {
         const route = this.route(input.routeId);

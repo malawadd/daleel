@@ -128,7 +128,8 @@ const schema = `
   CREATE TABLE IF NOT EXISTS ops_routes (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, policy TEXT NOT NULL, supplier_token BLOB NOT NULL,
     review TEXT, paused INTEGER NOT NULL CHECK (paused IN (0, 1)), version INTEGER NOT NULL,
-    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ${lifecycleColumn}, intake_contract TEXT
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ${lifecycleColumn}, intake_contract TEXT,
+    named_approval TEXT
   ) STRICT;
   CREATE TABLE IF NOT EXISTS ops_jobs (
     id TEXT PRIMARY KEY, route_id TEXT NOT NULL REFERENCES ops_routes(id), request_id TEXT NOT NULL,
@@ -244,6 +245,7 @@ export class OperationsStore {
             this.database.exec(`ALTER TABLE ops_routes ADD COLUMN ${lifecycleColumn}`);
           }
           if (!routeFields.has('intake_contract')) this.database.exec('ALTER TABLE ops_routes ADD COLUMN intake_contract TEXT');
+          if (!routeFields.has('named_approval')) this.database.exec('ALTER TABLE ops_routes ADD COLUMN named_approval TEXT');
           this.database.exec(`
             CREATE TRIGGER IF NOT EXISTS ops_routes_immutable_intake_contract
             BEFORE UPDATE OF intake_contract ON ops_routes WHEN OLD.intake_contract IS NOT NEW.intake_contract
@@ -342,14 +344,23 @@ export class OperationsStore {
     });
   }
 
-  approve(routeId: string, expectedVersion: number, approval: ReviewedApproval, actor: string, note: string): boolean {
+  getNamedHandoverApprover(routeId: string, version: number): string | undefined {
+    const record = this.database.prepare('SELECT named_approval FROM ops_routes WHERE id = ? AND version = ?').get(routeId, version);
+    if (typeof record?.named_approval !== 'string') return;
+    const { operatorId } = JSON.parse(record.named_approval) as { operatorId: string; reviewId: string };
+    return operatorId;
+  }
+
+  approve(routeId: string, expectedVersion: number, approval: ReviewedApproval, actor: string, note: string,
+    namedApproval?: { operatorId: string; reviewId: string }): boolean {
     return this.transaction(() => {
       const route = this.getRoute(routeId);
       if (!route || route.lifecycle === 'retired' || route.version !== expectedVersion ||
           route.review?.intakeContractDigest !== route.intakeContractDigest || !approvalMatches(approval, route.review)) return false;
+      if (namedApproval && (namedApproval.reviewId !== route.review?.id || actor !== `operator:${namedApproval.operatorId}`)) return false;
       const policy = { ...route.policy, reviewedApproval: approval };
-      this.database.prepare('UPDATE ops_routes SET policy = ?, version = version + 1, updated_at = ? WHERE id = ?')
-        .run(JSON.stringify(policy), this.now(), routeId);
+      this.database.prepare('UPDATE ops_routes SET policy = ?, named_approval = ?, version = version + 1, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(policy), namedApproval ? JSON.stringify(namedApproval) : null, this.now(), routeId);
       this.audit('successor_approved', actor, routeId, undefined, {
         note, approval, evidenceId: route.review?.id, intakeContractDigest: route.intakeContractDigest,
       });

@@ -4,7 +4,7 @@ import { Held } from '../authority.js';
 import { HttpInputError, accessTokenFrom, readJsonRequest, sendJson, tokensMatch } from '../http.js';
 import { hasExactKeys, isAccessToken, isContextValue, isRecord, MAX_JOB_BYTES } from '../protocol.js';
 import { MAX_SIGNED_SUPPLIER_RECEIPT_BYTES } from '../types.js';
-import { mayPerformOperationsAction, operationsOperatorIdentity, parseOperationsOperators } from './operators.js';
+import { mayPerformOperationsAction, operationsOperatorIdentity, parseOperationsOperators, requireDistinctSuccessorOperators } from './operators.js';
 import type { OperationsOperatorCredential, OperationsOperatorIdentity } from './operators.js';
 import { OperationsError } from './service.js';
 import type { DaleelOperations } from './service.js';
@@ -34,6 +34,7 @@ interface OperatorSession {
   token: string;
   actor: string;
   identity: OperationsOperatorIdentity;
+  namedOperatorId?: string;
 }
 
 function invalidAction(): never {
@@ -193,15 +194,20 @@ function accessIntake(request: IncomingMessage, bindings: readonly IntakeBinding
   return binding;
 }
 
-function configureOperatorSessions(operatorToken?: string, operators?: readonly OperationsOperatorCredential[]): OperatorSession[] {
+function configureOperatorSessions(requireDistinctSuccessorReleaser: boolean, operatorToken?: string,
+  operators?: readonly OperationsOperatorCredential[]): OperatorSession[] {
   if (operators !== undefined) {
     if (operatorToken !== undefined) throw new Error('Choose named Operations operators or a shared operator token.');
-    return parseOperationsOperators(operators).map(({ id, role, token }) => ({
+    const credentials = parseOperationsOperators(operators);
+    if (requireDistinctSuccessorReleaser) requireDistinctSuccessorOperators(credentials);
+    return credentials.map(({ id, role, token }) => ({
       token,
       actor: `operator:${id}`,
       identity: operationsOperatorIdentity({ id, role }),
+      namedOperatorId: id,
     }));
   }
+  if (requireDistinctSuccessorReleaser) requireDistinctSuccessorOperators();
   if (!isAccessToken(operatorToken)) throw new Error('A valid Operations operator token is required.');
   return [{ token: operatorToken, actor: 'operator', identity: operationsOperatorIdentity({ id: 'legacy', role: 'admin' }) }];
 }
@@ -220,7 +226,7 @@ function rejectReadOnlyMethod(response: ServerResponse): void {
 }
 
 export function createOperationsHttpHandler({ service, operatorToken, operators, intake = [] }: OperationsHttpOptions): RequestListener {
-  const sessions = configureOperatorSessions(operatorToken, operators);
+  const sessions = configureOperatorSessions(service.requiresDistinctSuccessorReleaser, operatorToken, operators);
   const tokens = [...sessions.map(({ token }) => token), ...intake.map(({ token }) => token)];
   if (intake.some((binding) => !isAccessToken(binding.token) || !isContextValue(binding.routeId)) ||
       new Set(tokens).size !== tokens.length) {
@@ -252,7 +258,7 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
       if (path !== `${base}/snapshot` && path !== `${base}/action` && path !== `${base}/queue` &&
           path !== `${base}/evidence` && path !== `${base}/audit` && path !== `${base}/operator` &&
           path !== `${base}/fleet`) throw new HttpInputError(404, 'NOT_FOUND');
-      const { actor, identity } = accessOperator(request, sessions);
+      const { actor, identity, namedOperatorId } = accessOperator(request, sessions);
       const query = new URLSearchParams(queryStart === -1 ? '' : target.slice(queryStart + 1));
       if (path === `${base}/operator`) {
         if (request.method !== 'GET') return rejectReadOnlyMethod(response);
@@ -289,7 +295,11 @@ export function createOperationsHttpHandler({ service, operatorToken, operators,
       if (!mayPerformOperationsAction(identity.role, action)) {
         throw new OperationsError(403, 'OPERATOR_FORBIDDEN', 'Your operator role does not allow this action.');
       }
-      return sendJson(response, 200, await service.act(action, actor, compact));
+      if (action.type === 'approve' && service.requiresDistinctSuccessorReleaser &&
+          !sessions.some((session) => session.namedOperatorId !== namedOperatorId && session.identity.allowedActions.includes('release'))) {
+        throw new OperationsError(403, 'SECOND_OPERATOR_REQUIRED', 'A different named operator must be authorized to release work.');
+      }
+      return sendJson(response, 200, await service.act(action, actor, compact, namedOperatorId));
     } catch (error) { sendError(response, error); }
   };
 }

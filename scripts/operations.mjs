@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import {
   ConcordiumTestnetReader, DaleelOperations, listenOperationsHttp, OperationsStore, SqliteGateStore,
 } from '@malawadd/daleel';
-import { parseOperationsOperators } from '../dist/operations/operators.js';
+import { parseOperationsOperators, requireDistinctSuccessorOperators } from '../dist/operations/operators.js';
 import { isAccessToken, normalizeSupplierOrigin } from '../dist/protocol.js';
 import { startOperationsFixture } from '../examples/operations/fixture.mjs';
 import { finishOperationsState, lockOperationsState, prepareOperationsState, readOperationsStorageKey } from './operations-state.mjs';
@@ -23,7 +23,7 @@ function validToken(value, name, minimum = 32) {
   return value;
 }
 
-async function operatorCredentials(env, local) {
+async function operatorCredentials(env, local, requireDistinctSuccessorReleaser) {
   const path = env.DALEEL_OPERATIONS_OPERATORS_FILE;
   if (path !== undefined) {
     if (env.DALEEL_OPERATIONS_TOKEN !== undefined) {
@@ -46,8 +46,11 @@ async function operatorCredentials(env, local) {
     let config;
     try { config = JSON.parse(content); }
     catch { throw new Error('The named Operations operator file must contain valid JSON.'); }
-    return { operators: parseOperationsOperators(config) };
+    const operators = parseOperationsOperators(config);
+    if (requireDistinctSuccessorReleaser) requireDistinctSuccessorOperators(operators);
+    return { operators };
   }
+  if (requireDistinctSuccessorReleaser) requireDistinctSuccessorOperators();
   const operatorToken = local && env.DALEEL_OPERATIONS_TOKEN === undefined
     ? fixtureOperatorToken : validToken(env.DALEEL_OPERATIONS_TOKEN, 'DALEEL_OPERATIONS_TOKEN', local ? 16 : 32);
   if (!local && operatorToken === fixtureOperatorToken) throw new Error('Use a dedicated operator secret for Testnet.');
@@ -121,7 +124,10 @@ export async function startDaleelOperations({ profile, directory, port, supplier
   supplierPort = portNumber(supplierPort ?? env.DALEEL_OPERATIONS_FIXTURE_SUPPLIER_PORT ?? 0, 'Fixture supplier port');
   const tenantId = env.DALEEL_OPERATIONS_TENANT_ID ?? (local ? 'ops-fixture-customer' : undefined);
   if (!/^[A-Za-z0-9._:-]{1,128}$/.test(tenantId ?? '')) throw new Error('Set DALEEL_OPERATIONS_TENANT_ID to the agreed supplier tenant identifier.');
-  const operatorAuth = await operatorCredentials(env, local);
+  const twoPerson = env.DALEEL_OPERATIONS_REQUIRE_DISTINCT_RELEASER ?? '0';
+  if (twoPerson !== '0' && twoPerson !== '1') throw new Error('DALEEL_OPERATIONS_REQUIRE_DISTINCT_RELEASER must be 0 or 1.');
+  const requireDistinctSuccessorReleaser = twoPerson === '1';
+  const operatorAuth = await operatorCredentials(env, local, requireDistinctSuccessorReleaser);
   const operatorTokens = operatorAuth.operators?.map(({ token }) => token) ?? [operatorAuth.operatorToken];
   const intake = await intakeCredentials(env.DALEEL_OPERATIONS_INTAKE_FILE, operatorTokens);
   const permittedOrigins = local ? undefined : testnetOrigins(env.DALEEL_OPERATIONS_SUPPLIER_ORIGINS);
@@ -177,7 +183,7 @@ export async function startDaleelOperations({ profile, directory, port, supplier
       } : {}),
     });
     const service = new DaleelOperations({
-      mode: profile, tenantId, chain, store, gateStore,
+      mode: profile, tenantId, chain, store, gateStore, requireDistinctSuccessorReleaser,
       allowedSupplierOrigins: fixture ? [fixture.origin] : permittedOrigins,
       ...(fixture && { fixture: { stage: fixture.stage, advance: fixture.advance }, maxCheckpointAgeMs: Number.MAX_SAFE_INTEGER }),
     });
