@@ -126,6 +126,7 @@ function sendError(response: ServerResponse, error: unknown): void {
       INVALID_LIMIT: [400, 'The queue page size must be from 1 to 100.'],
       INVALID_QUEUE_STATUS: [400, 'Choose a supported queue status.'],
       INVALID_CURSOR: [400, 'The cursor is invalid for the current queue filters.'],
+      NO_HANDOVER_EVIDENCE: [409, 'Approve a handover on this route before exporting evidence.'],
     };
     const known = codes[error.code];
     if (known) return sendJson(response, known[0], { error: error.code, message: known[1] });
@@ -160,12 +161,20 @@ export function createOperationsHttpHandler({ service, operatorToken, intake = [
         const result = service.enqueue({ routeId: binding.routeId, requestId: body.requestId, subject: body.subject, payload: body.payload }, `integration:${binding.routeId}`);
         return sendJson(response, result.duplicate ? 200 : 201, { id: result.job.id, status: result.job.status, duplicate: result.duplicate });
       }
-      if (path !== `${base}/snapshot` && path !== `${base}/action` && path !== `${base}/queue`) throw new HttpInputError(404, 'NOT_FOUND');
+      if (path !== `${base}/snapshot` && path !== `${base}/action` && path !== `${base}/queue` &&
+          path !== `${base}/evidence`) throw new HttpInputError(404, 'NOT_FOUND');
       if (!tokensMatch(accessTokenFrom(request), operatorToken)) throw new HttpInputError(401, 'UNAUTHORIZED');
       const query = new URLSearchParams(queryStart === -1 ? '' : target.slice(queryStart + 1));
       if (path === `${base}/queue`) {
         if (request.method !== 'GET') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
         return sendJson(response, 200, service.queue(parseQueueQuery(query)));
+      }
+      if (path === `${base}/evidence`) {
+        if (request.method !== 'GET') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
+        validateParameters(query, ['routeId']);
+        const routeId = query.get('routeId');
+        if (!isContextValue(routeId)) invalidQuery();
+        return sendJson(response, 200, service.handoverEvidence(routeId));
       }
       validateParameters(query, ['summary']);
       const summary = query.get('summary');

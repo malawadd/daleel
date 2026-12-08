@@ -79,6 +79,16 @@ The operator API can page through the whole queue using `GET /v1/operations/queu
 
 Operations encrypts queued payloads and supplier tokens at rest. It shares authorized supplier trust between the queued operation and the existing final dispatch gate so a reviewed approval remains bounded to the observed owner, runtime key, custody revision and attachment revision. An approval expires and never triggers automatic delivery. Jobs whose completion is uncertain remain in review. Confirm the supplier outcome before recording its receipt or closing the job.
 
+After approving a handover, download signed evidence from the route in the console or request `GET /v1/operations/evidence?routeId=support-triage` with the Operations operator token. The export covers the latest approval, the previous binding, the observed checkpoint and the scoped local timeline. It includes opaque job and verified supplier receipt IDs. Queue subjects, payloads, raw intake IDs, private notes and manually entered receipts stay out of the export. The timeline stops at an observed binding change or approval expiry and marks a capped or incomplete legacy timeline as truncated. Each file includes up to 500 audit records from the start of the approval window.
+
+Verify the downloaded file and decode the readable report. Share the deployment fingerprint through a trusted channel before an audit and pin it at verification time. The deployment derives its signing key from its storage key and database salt with a separate key derivation context. Keep the database and key together across backup and restore.
+
+```powershell
+npm run operations:evidence -- ./daleel-handover.json --fingerprint sha256:<fingerprint>
+```
+
+The verifier checks exact signed bytes and a supplied pin. With an embedded key alone it verifies file integrity under the key carried in the file. The signature authenticates the customer's report of observed chain state and local decisions. Independently check the block and authority on Concordium for ledger assurance.
+
 The live monitor checks finalized authority using a 20-second default interval. `DALEEL_OPERATIONS_MONITOR_MS` can be set from 15000 through 120000. A release independently checks current finalized state and obtains a new supplier proof. For known Testnet receipts, see the [public evidence and cold-history behavior](testnet.md).
 
 Run `npm run operations:verify` to check the recorded transfer, binding and delivery checkpoints directly against the public Testnet node. The verifier uses public, read-only node calls.

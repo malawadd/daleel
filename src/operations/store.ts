@@ -3,8 +3,10 @@ import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import type { ReviewedApproval, RoutePolicy } from '../policy.js';
 import { MAX_JOB_BYTES } from '../protocol.js';
 import type { DispatchResult } from '../types.js';
+import { createHandoverEvidenceSigner } from './evidence.js';
+import type { HandoverEvidenceJob, HandoverEvidenceSigner, SignedHandoverEvidence } from './evidence.js';
 import { jobStatuses } from './types.js';
-import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsJob, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute } from './types.js';
+import type { ConnectRoute, EnqueueJob, JobResolution, JobStatus, OpsAuditEvent, OpsJob, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute } from './types.js';
 
 const CLAIM_LIFETIME_MS = 180_000;
 const MAX_SUBJECT_BYTES = 512;
@@ -12,6 +14,7 @@ const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 const ENVELOPE_VERSION = 1;
 const SUMMARY_LIMIT = 200;
+const EVIDENCE_TIMELINE_LIMIT = 500;
 
 export class OperationsStoreError extends Error {
   constructor(readonly code: string) {
@@ -133,10 +136,12 @@ const schema = `
     actor TEXT NOT NULL, route_id TEXT NOT NULL REFERENCES ops_routes(id), job_id TEXT REFERENCES ops_jobs(id),
     details BLOB NOT NULL
   ) STRICT;
+  CREATE INDEX IF NOT EXISTS ops_audit_by_route_kind ON ops_audit(route_id, kind, id);
+  CREATE INDEX IF NOT EXISTS ops_audit_by_route ON ops_audit(route_id, id);
 `;
 
 type Row = Record<string, SQLOutputValue>;
-type AuditDetails = Pick<OpsAuditEvent, 'note' | 'evidenceId' | 'approval'>;
+type AuditDetails = Pick<OpsAuditEvent, 'note' | 'evidenceId' | 'approval' | 'observation'>;
 
 const routeColumns = 'id, name, policy, review, paused, version, created_at';
 const jobColumns = 'id, route_id, request_id, subject, status, created_at, updated_at, attempts, evidence, resolution';
@@ -175,32 +180,41 @@ function changedAuthority(current: OpsReview, previous?: OpsReview): boolean {
     current.status !== previous.status || current.reason !== previous.reason;
 }
 
+function sameBinding(approval: ReviewedApproval, observation: OpsAuditEvent['observation']): boolean {
+  return observation !== undefined && approval.owner === observation.owner && approval.keyHex === observation.keyHex &&
+    approval.custodyEpoch === observation.custodyEpoch && approval.bindingRevision === observation.bindingRevision;
+}
+
 export class OperationsStore {
   private readonly database: DatabaseSync;
   private readonly crypto: StoreCrypto;
+  private readonly evidenceSigner: HandoverEvidenceSigner;
 
   constructor(path: string, key: Uint8Array, private readonly now: () => number = Date.now) {
     if (key.length !== 32) throw new OperationsStoreError('INVALID_STORE_KEY');
     this.database = new DatabaseSync(path);
     try {
       this.database.exec(schema);
-      this.crypto = this.transaction(() => {
+      const state = this.transaction(() => {
         const meta = this.database.prepare('SELECT salt, key_check FROM ops_meta WHERE singleton = 1').get();
         if (!meta) {
           const salt = randomBytes(32);
           const crypto = new StoreCrypto(key, salt);
           this.database.prepare('INSERT INTO ops_meta VALUES (1, ?, ?)').run(salt, crypto.keyCheck());
-          return crypto;
+          return { crypto, salt };
         }
-        const crypto = new StoreCrypto(key, blob(meta.salt));
+        const salt = blob(meta.salt);
+        const crypto = new StoreCrypto(key, salt);
         const expected = crypto.keyCheck();
         const actual = blob(meta.key_check);
         if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
           crypto.close();
           throw new OperationsStoreError('INVALID_STORE_KEY');
         }
-        return crypto;
+        return { crypto, salt };
       });
+      this.crypto = state.crypto;
+      this.evidenceSigner = createHandoverEvidenceSigner(key, state.salt);
     } catch (error) {
       this.database.close();
       throw error;
@@ -269,7 +283,10 @@ export class OperationsStore {
       this.database.prepare('UPDATE ops_routes SET review = ?, updated_at = ? WHERE id = ?')
         .run(JSON.stringify(review), this.now(), routeId);
       if (changedAuthority(review, previous)) {
-        this.audit('authority_observed', actor, routeId, undefined, { evidenceId: review.id, note: review.reason });
+        const { owner, keyHex, custodyEpoch, bindingRevision, checkpoint } = review;
+        this.audit('authority_observed', actor, routeId, undefined, {
+          evidenceId: review.id, note: review.reason, observation: { owner, keyHex, custodyEpoch, bindingRevision, checkpoint },
+        });
       }
       return true;
     });
@@ -487,16 +504,68 @@ export class OperationsStore {
     });
   }
 
+  private normalizeAudit(row: Row): OpsAuditEvent {
+    const id = Number(row.id);
+    const routeId = String(row.route_id);
+    const details = parseJson<AuditDetails>(this.crypto.open(blob(row.details), aad('audit', routeId, String(id))));
+    return {
+      id, type: String(row.kind), at: Number(row.at), actor: String(row.actor), routeId,
+      ...(row.job_id === null ? {} : { jobId: String(row.job_id) }), ...details,
+    };
+  }
+
   listAudit(limit = SUMMARY_LIMIT): OpsAuditEvent[] {
-    return this.database.prepare('SELECT * FROM ops_audit ORDER BY id DESC LIMIT ?').all(boundedLimit(limit)).map((row) => {
-      const id = Number(row.id);
-      const routeId = String(row.route_id);
-      const details = parseJson<AuditDetails>(this.crypto.open(blob(row.details), aad('audit', routeId, String(id))));
-      return {
-        id, type: String(row.kind), at: Number(row.at), actor: String(row.actor), routeId,
-        ...(row.job_id === null ? {} : { jobId: String(row.job_id) }), ...details,
-      };
-    });
+    return this.database.prepare('SELECT * FROM ops_audit ORDER BY id DESC LIMIT ?')
+      .all(boundedLimit(limit)).map((row) => this.normalizeAudit(row));
+  }
+
+  private evidenceJobs(routeId: string, events: readonly OpsAuditEvent[]): HandoverEvidenceJob[] {
+    const ids = [...new Set(events.flatMap((event) => event.jobId ? [event.jobId] : []))];
+    const read = this.database.prepare('SELECT status, evidence, resolution FROM ops_jobs WHERE route_id = ? AND id = ?');
+    const jobs: HandoverEvidenceJob[] = [];
+    for (const id of ids) {
+      const row = read.get(routeId, id);
+      if (!row) throw new OperationsStoreError('STORE_RECORD_UNREADABLE');
+      const result = row.evidence === null ? undefined : parseJson<DispatchResult>(String(row.evidence));
+      const resolution = row.resolution === null ? undefined : parseJson<NonNullable<OpsJob['resolution']>>(
+        this.crypto.open(blob(row.resolution), aad('resolution', routeId, id)),
+      );
+      jobs.push({ id, routeId, status: row.status as JobStatus, result, resolution: resolution && { outcome: resolution.outcome } });
+    }
+    return jobs;
+  }
+
+  handoverEvidence(routeId: string, mode: OpsMode): SignedHandoverEvidence {
+    return this.transaction(() => {
+      const route = this.getRoute(routeId);
+      if (!route) throw new OperationsStoreError('ROUTE_NOT_FOUND');
+      const approvals = this.database.prepare(`
+        SELECT * FROM ops_audit WHERE route_id = ? AND kind = 'successor_approved' ORDER BY id DESC LIMIT 2
+      `).all(routeId).map((row) => this.normalizeAudit(row));
+      const [approvalEvent, priorEvent] = approvals;
+      if (!approvalEvent) throw new OperationsStoreError('NO_HANDOVER_EVIDENCE');
+      const approval = approvalEvent.approval;
+      if (!approval || (priorEvent && !priorEvent.approval)) throw new OperationsStoreError('STORE_RECORD_UNREADABLE');
+      const { owner, keyHex, checkpoint } = priorEvent?.approval ?? route.policy.enrollment;
+      const rows = this.database.prepare(`
+        SELECT * FROM ops_audit WHERE route_id = ? AND id > ? AND kind IN (
+          'authority_observed', 'route_paused', 'route_resumed', 'release_started', 'job_held',
+          'job_delivered', 'job_uncertain', 'job_resolved'
+        ) ORDER BY id LIMIT ?
+      `).all(routeId, approvalEvent.id, EVIDENCE_TIMELINE_LIMIT + 1);
+      const candidates = rows.map((row) => this.normalizeAudit(row));
+      const boundary = candidates.findIndex((event) => event.at >= approval.expiresAt ||
+        (event.type === 'authority_observed' && !sameBinding(approval, event.observation)));
+      const events = candidates.slice(0, boundary === -1 ? EVIDENCE_TIMELINE_LIMIT : boundary);
+      const capped = boundary === -1 && rows.length > EVIDENCE_TIMELINE_LIMIT;
+      const legacyBoundary = candidates[boundary]?.type === 'authority_observed' && !candidates[boundary]?.observation;
+      const throughEventId = events.at(-1)?.id ?? approvalEvent.id;
+      return this.evidenceSigner.sign({
+        route, mode, approvalEvent, events, jobs: this.evidenceJobs(routeId, events), exportedAt: this.now(),
+        previousBinding: { owner, keyHex, checkpoint, source: priorEvent ? 'prior_approval' : 'enrollment' },
+        throughEventId, timelineTruncated: capped || legacyBoundary,
+      });
+    }, true);
   }
 
   close(): void {

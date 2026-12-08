@@ -78,6 +78,7 @@ export interface OpsAuditEvent {
   note?: string;
   evidenceId?: string;
   approval?: ReviewedApproval;
+  observation?: Pick<OpsReview, 'owner' | 'keyHex' | 'custodyEpoch' | 'bindingRevision' | 'checkpoint'>;
 }
 
 export interface OpsSnapshot {

@@ -6,6 +6,7 @@ import type { ReviewedApproval } from '../policy.js';
 import { createSupplierTransport, hasExactKeys, isAccessToken, isRecord, normalizeSupplierOrigin, verifySupplierProof } from '../protocol.js';
 import type { SqliteGateStore } from '../store.js';
 import type { ChainReader, DispatchResult, ProofChallenge, SupplierTransport } from '../types.js';
+import type { SignedHandoverEvidence } from './evidence.js';
 import type { OperationsStore } from './store.js';
 import type { ConnectRoute, EnqueueJob, FixtureStage, OpsAction, OpsActionResult, OpsMode, OpsQueuePage, OpsQueueQuery, OpsReview, OpsRoute, OpsSnapshot } from './types.js';
 
@@ -74,6 +75,10 @@ export class DaleelOperations {
   queue(query: OpsQueueQuery = {}): OpsQueuePage {
     if (query.routeId !== undefined) this.route(query.routeId);
     return this.options.store.queue(query);
+  }
+
+  handoverEvidence(routeId: string): SignedHandoverEvidence {
+    return this.options.store.handoverEvidence(routeId, this.options.mode);
   }
 
   private route(id: string): OpsRoute {

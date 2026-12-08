@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fixtureIntakeToken, startDaleelOperations } from '../scripts/operations.mjs';
+import { verifyHandoverEvidence } from '../dist/index.js';
 
 const routeId = 'support-triage';
 const endpoints = {
   snapshot: '/v1/operations/snapshot',
   action: '/v1/operations/action',
   intake: '/v1/operations/intake',
+  evidence: `/v1/operations/evidence?routeId=${routeId}`,
 };
 
 async function request(origin, endpoint, token, data) {
@@ -61,6 +64,8 @@ test('operations intake, custody hold, reviewed approval, selected release, and 
       assert.deepEqual(original.routes.map(({ id }) => id), [routeId]);
       assert.equal(original.routes[0].policy.successor, undefined);
       assert(!JSON.stringify(original).includes(running.fixture.offer.supplierToken));
+      assert.equal((await request(running.origin, endpoints.evidence, fixtureIntakeToken)).status, 401);
+      assert.equal((await request(running.origin, endpoints.evidence, running.operatorToken)).value.error, 'NO_HANDOVER_EVIDENCE');
 
       mustSucceed(await intake(first));
       mustSucceed(await intake(first));
@@ -109,10 +114,30 @@ test('operations intake, custody hold, reviewed approval, selected release, and 
       assert.equal(running.fixture.receipts().length, 2);
       assert(afterRelease.audit.some(({ note }) => note === 'Reviewed successor key and service agreement'));
 
+      const evidence = mustSucceed(await request(running.origin, endpoints.evidence, running.operatorToken));
+      const signed = verifyHandoverEvidence(evidence, evidence.fingerprint);
+      assert.equal(signed.mode, 'fixture');
+      assert.equal(signed.approval.previousBinding.owner, original.routes[0].policy.enrollment.owner);
+      assert.equal(signed.approval.binding.keyHex, currentReview.keyHex);
+      assert(signed.timeline.events.some(({ jobId, type, supplierReceiptId }) =>
+        jobId === deliveredSecond.id && type === 'job_delivered' && supplierReceiptId === deliveredSecond.result.receiptId));
+      const exported = JSON.stringify(signed);
+      for (const excluded of [first.requestId, second.requestId, second.subject, second.payload.details, deliveredFirst.result.receiptId,
+        'Reviewed successor key and service agreement', running.fixture.offer.supplierToken]) assert(!exported.includes(excluded));
+      const evidenceFile = path.join(directory, 'handover.json');
+      await writeFile(evidenceFile, JSON.stringify(evidence));
+      const verified = JSON.parse(execFileSync(process.execPath, ['scripts/operations-evidence-verify.mjs', evidenceFile,
+        '--fingerprint', evidence.fingerprint], { encoding: 'utf8' }));
+      assert.equal(verified.verification, 'pinned-issuer');
+      assert.deepEqual(verified.document, signed);
+
       await running.close();
       running = await startDaleelOperations({ directory, port: 0, env });
       assert.equal(running.fixture.origin, supplierOrigin);
       const recalled = await read();
+      const reopenedEvidence = mustSucceed(await request(running.origin, endpoints.evidence, running.operatorToken));
+      assert.equal(reopenedEvidence.fingerprint, evidence.fingerprint);
+      assert.deepEqual(verifyHandoverEvidence(reopenedEvidence, evidence.fingerprint).timeline, signed.timeline);
       assert.equal(recalled.fixtureStage, 'rebound');
       assert.equal(byRequest(recalled, first.requestId).result.receiptId, deliveredFirst.result.receiptId);
       assert.equal(byRequest(recalled, second.requestId).result.receiptId, deliveredSecond.result.receiptId);
