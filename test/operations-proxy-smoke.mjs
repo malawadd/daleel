@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -25,7 +25,7 @@ function rawRequest(port, path, { token, origin, host = new URL(pilotOrigin).hos
   const data = body === undefined ? undefined : JSON.stringify(body);
   return new Promise((resolve, reject) => {
     const outgoing = request({
-      host: '127.0.0.1', port, path, method: data ? 'POST' : 'GET', timeout: 10_000,
+      host: '127.0.0.1', port, path, method: data ? 'POST' : 'GET', timeout: 10_000, agent: false,
       headers: {
         host, ...(token && { authorization: `Bearer ${token}` }), ...(origin && { origin }),
         ...(data && { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) }), ...extra,
@@ -46,6 +46,8 @@ async function startConsole(env) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
     import { createServer } from 'node:http';
     import { handler } from './demo-ui/build/handler.js';
+    const control = process.env.DALEEL_FIXTURE_PROXY_CONTROL;
+    if (control) await fetch(control, { signal: AbortSignal.timeout(2500) }).catch(() => {});
     const server = createServer(handler);
     server.listen(0, '127.0.0.1', () => console.log(server.address().port));
   `], { cwd: repository, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -169,5 +171,65 @@ test('the production proxy console verifies assertions and preserves the backend
       assert.equal(dirname(resolve(directory)), root);
       await rm(directory, { recursive: true, force: true });
     }
+  }
+});
+
+test('the production console reaches real Operations through localhost without leaking to a process proxy', {
+  skip: !process.allowedNodeEnvironmentFlags.has('--use-env-proxy'),
+}, async (t) => {
+  const root = resolve(tmpdir());
+  const directory = await mkdtemp(join(root, 'daleel-console-loopback-proxy-'));
+  const captured = [];
+  const capture = (request) => captured.push({ path: request.url, hasAuthorization: Boolean(request.headers.authorization) });
+  const proxy = createServer((request, response) => {
+    capture(request);
+    response.writeHead(502).end();
+  });
+  proxy.on('connect', (request, socket) => {
+    capture(request);
+    socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+  });
+  let backend;
+  let console;
+  try {
+    proxy.listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    const proxyOrigin = `http://127.0.0.1:${proxy.address().port}`;
+    const operator = 'dedicated-synthetic-console-loopback-operator-token';
+    backend = await startDaleelOperations({ directory, port: 0, env: { DALEEL_OPERATIONS_TOKEN: operator } });
+    const backendUrl = new URL(backend.origin);
+    backendUrl.hostname = 'localhost';
+    const controlUrl = new URL('/proxy-control', backendUrl);
+    const uiOrigin = 'http://localhost:3000';
+    const uiHost = new URL(uiOrigin).host;
+    const action = { type: 'enqueue', routeId, requestId: 'direct-console', subject: 'Synthetic console job', payload: { local: true } };
+    const act = backend.service.act.bind(backend.service);
+    let enqueueAttempts = 0;
+    t.mock.method(backend.service, 'act', (operation, ...args) => {
+      if (operation.type === 'enqueue' && operation.requestId === action.requestId) enqueueAttempts++;
+      return act(operation, ...args);
+    });
+    console = await startConsole({ ORIGIN: uiOrigin, DALEEL_OPERATIONS_URL: backendUrl.origin, DALEEL_OPERATIONS_TOKEN: operator,
+      DALEEL_CONSOLE_AUTH_MODE: 'local', DALEEL_FIXTURE_PROXY_CONTROL: controlUrl.href,
+      NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxyOrigin, http_proxy: proxyOrigin, NO_PROXY: '', no_proxy: '',
+    });
+    assert.equal(captured.length, 1);
+    assert([controlUrl.href, controlUrl.host].includes(captured[0].path));
+    assert.equal(captured[0].hasAuthorization, false);
+
+    const identity = await rawRequest(console.port, '/api/operations/operator', { host: uiHost });
+    assert.equal(identity.status, 200);
+    const submitted = await rawRequest(console.port, '/api/operations', { host: uiHost, origin: uiOrigin, body: action });
+    assert.equal(submitted.status, 200);
+    assert.equal(backend.service.jobByRequestId(routeId, action.requestId)?.status, 'queued');
+    assert.equal(enqueueAttempts, 1);
+    assert.equal(captured.length, 1);
+    assert(!identity.body.includes(operator) && !submitted.body.includes(operator));
+  } finally {
+    await console?.close();
+    await backend?.close();
+    if (proxy.listening) await new Promise((done) => { proxy.close(done); proxy.closeAllConnections(); });
+    assert.equal(dirname(resolve(directory)), root);
+    await rm(directory, { recursive: true, force: true });
   }
 });

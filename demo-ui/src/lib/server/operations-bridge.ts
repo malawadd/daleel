@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { requestOperationsLoopback } from '../../../../src/operations/loopback-http.js';
 import {
 	isJobStatus, isOperationsFleetSummary, isOperationsOperatorIdentity, isOperationsRequestId, isOpsActionResult, isOpsAuditPage, isOpsEvidenceEnvelope, isOpsJob, isOpsQueuePage, isOpsSnapshot,
 	type OperationsFleetSummary, type OperationsOperatorIdentity, type OpsAction, type OpsActionResult, type OpsAuditPage, type OpsAuditQuery, type OpsJob,
@@ -60,7 +61,7 @@ export class OperationsBridgeError extends Error {
 async function request(path: OperationsPath, query: URLSearchParams, bearer?: string, action?: OpsAction): Promise<unknown> {
 	const token = bearer ?? await operationsToken();
 	if (!/^[A-Za-z0-9._~-]{16,256}$/.test(token)) throw new Error('The operations bridge operator token is invalid.');
-	const response = await globalThis.fetch(bridgeUrl(path, query), {
+	const response = await requestOperationsLoopback(bridgeUrl(path, query), {
 		method: action ? 'POST' : 'GET',
 		headers: {
 			authorization: `Bearer ${token}`,
@@ -68,10 +69,12 @@ async function request(path: OperationsPath, query: URLSearchParams, bearer?: st
 			...(action ? { 'content-type': 'application/json' } : {})
 		},
 		body: action ? JSON.stringify(action) : undefined,
-		redirect: 'error',
-		signal: AbortSignal.timeout(path === 'operator' ? 8000 : 70_000),
-		cache: 'no-store'
+		signal: AbortSignal.timeout(path === 'operator' ? 8000 : 70_000)
 	});
+	if ([301, 302, 303, 307, 308].includes(response.status)) {
+		await response.body?.cancel();
+		throw new Error('The operations service returned a redirect.');
+	}
 	const data: unknown = await response.json();
 	if (!response.ok) {
 		if (response.status === 401) {
