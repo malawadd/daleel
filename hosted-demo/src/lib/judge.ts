@@ -1,12 +1,14 @@
 import { ConvexClient } from 'convex/browser';
 import { ConvexError } from 'convex/values';
-import type { WalletApi } from '@concordium/browser-wallet-api-helpers';
 import * as CcdAmount from '@concordium/web-sdk/types/CcdAmount';
 import * as ContractAddress from '@concordium/web-sdk/types/ContractAddress';
 import * as Energy from '@concordium/web-sdk/types/Energy';
 import * as ReceiveName from '@concordium/web-sdk/types/ReceiveName';
 import { api } from '../../convex/_generated/api';
 import type { Doc, Id } from '../../convex/_generated/dataModel';
+import { createBrowserWallet, hasWalletProvider } from './browser-wallet';
+
+export { hasWalletProvider };
 
 export interface Authority {
 	owner: string;
@@ -23,6 +25,7 @@ export interface JudgeTicket {
 	_id: string;
 	subject: string;
 	status: 'queued' | 'dispatching' | 'released' | 'ambiguous' | 'failed';
+	updatedAt: number;
 	receipt?: string;
 	receiptId?: string;
 	error?: string;
@@ -51,7 +54,6 @@ interface SessionCredentials {
 }
 
 const sessionKey = 'daleel-staging-session-v1';
-const testnetGenesis = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 const supplierOrigin = import.meta.env.PUBLIC_DALEEL_SUPPLIER_ORIGIN;
 
 function newSecret() {
@@ -78,8 +80,9 @@ function toState(session: Omit<Doc<'sessions'>, 'secret' | 'reviewerSecret' | 'd
 		watchUntil: session.watchExpiresAt, watchStartedAt: session.watchExpiresAt ? session.watchExpiresAt - 5 * 60_000 : undefined,
 		status: session.watchError && !authority ? 'error' : session.status,
 		error: session.watchError,
-		queue: queue.map(({ _id, subject, status, receipt, receiptId, error }) => ({
-			_id, subject, status: status === 'releasing' ? 'dispatching' : status, receipt, receiptId, error
+		queue: queue.map(({ _id, _creationTime, subject, status, claimedAt, finishedAt, receipt, receiptId, error }) => ({
+			_id, subject, status: status === 'releasing' ? 'dispatching' : status, updatedAt: finishedAt ?? claimedAt ?? _creationTime,
+			receipt, receiptId, error
 		})),
 	};
 }
@@ -101,7 +104,7 @@ export function createJudgeClient() {
 	const url = import.meta.env.PUBLIC_CONVEX_URL || (import.meta.env.DEV ? 'http://127.0.0.1:3210' : '');
 	const convex = url ? new ConvexClient(url) : undefined;
 	let credentials = url ? savedSession(url) : undefined;
-	let wallet: WalletApi | undefined;
+	const wallet = createBrowserWallet();
 	let current: JudgeState | null = null;
 	let unwatch: (() => void) | undefined;
 	const subscribers = new Set<(state: JudgeState | null) => void>();
@@ -133,34 +136,24 @@ export function createJudgeClient() {
 	}
 
 	async function connectedOwner(tokenId: string) {
-		const connected = await connectedAccount();
+		const connected = await wallet.signingAccount();
 		const { sender } = connected;
-		if (!sender || current?.tokenId !== tokenId || current.authority?.owner !== sender) {
+		if (current?.tokenId !== tokenId || current.authority?.owner !== sender) {
 			throw new Error('Select the finalized owner account in your Testnet wallet.');
 		}
 		return connected;
 	}
 
-	async function connectedAccount() {
-		if (!wallet || await wallet.getSelectedChain() !== testnetGenesis) throw new Error('Connect Concordium Wallet for Web on Testnet.');
-		const sender = await wallet.getMostRecentlySelectedAccount();
-		if (!sender) throw new Error('Select a Concordium Testnet wallet account.');
-		return { wallet, sender };
-	}
-
 	type Parameters = import('@concordium/browser-wallet-api-helpers').SmartContractParameters;
-	async function updateWallet(provider: WalletApi, sender: string, contract: 'CIS-8004' | 'CIS-8', method: string, parameters: Parameters) {
+	async function updateWallet(expectedSender: string, contract: 'CIS-8004' | 'CIS-8', method: string, parameters: Parameters, tokenId?: string) {
 		const { default: schema } = await (contract === 'CIS-8004' ? import('./registry-schema.json') : import('./key-registry-schema.json'));
+		const { wallet: provider, sender } = await (tokenId === undefined ? wallet.signingAccount() : connectedOwner(tokenId));
+		if (sender !== expectedSender) throw new Error('The wallet account changed. Review the connected account and try again.');
 		const updateContract = 2;
 		return provider.sendTransaction(sender, updateContract, {
 			amount: CcdAmount.zero(), address: ContractAddress.create(contract === 'CIS-8004' ? 12802n : 12801n, 0n),
 			receiveName: ReceiveName.fromString(`${contract}.${method}`), maxContractExecutionEnergy: Energy.create(12_000n),
 		}, parameters, schema);
-	}
-
-	async function updateRegistry(tokenId: string, method: 'transfer' | 'setExternalReference', parameters: Parameters) {
-		const { wallet: provider, sender } = await connectedOwner(tokenId);
-		return updateWallet(provider, sender, 'CIS-8004', method, parameters);
 	}
 
 	function publicKeyBytes(hex: string) {
@@ -187,16 +180,9 @@ export function createJudgeClient() {
 			};
 		},
 		createSession,
-		async connectWallet() {
-			const { detectConcordiumProvider } = await import('@concordium/browser-wallet-api-helpers');
-			try { wallet = await detectConcordiumProvider(2000); }
-			catch { throw new Error('Install and open Concordium Wallet for Web to connect a Testnet account.'); }
-			if (await wallet.getSelectedChain() !== testnetGenesis) throw new Error('Select Testnet in Concordium Wallet for Web, then connect again.');
-			const accounts = await wallet.requestAccounts();
-			const selected = await wallet.getMostRecentlySelectedAccount() ?? accounts[0];
-			if (!selected) throw new Error('Choose a Testnet account in your wallet.');
-			return selected;
-		},
+		hasWalletProvider,
+		connectWallet: wallet.connect,
+		subscribeWallet: wallet.subscribe,
 		async startWatch(tokenId: string) {
 			await run(() => client().action(api.monitor.startWatch, { ...session(), tokenId }));
 		},
@@ -210,8 +196,8 @@ export function createJudgeClient() {
 			await run(() => client().action(api.monitor.dispatch, { ...session(), roleSecret: credentials!.dispatcherSecret, queueId: ticketId as Id<'queue'>, checkpoint, origin }));
 		},
 		async mintAgent() {
-			const { wallet: provider, sender } = await connectedAccount();
-			return updateWallet(provider, sender, 'CIS-8004', 'register', {
+			const { sender } = await wallet.signingAccount();
+			return updateWallet(sender, 'CIS-8004', 'register', {
 				agent_uri: { None: [] }, metadata_hash: { None: [] }, external_reference: { None: [] }, initial_metadata: []
 			});
 		},
@@ -220,25 +206,27 @@ export function createJudgeClient() {
 			return run(() => client().action(api.walletChain.resolveMint, { ...session(), transactionHash }));
 		},
 		async registerHostedKey() {
-			if (!current?.tokenId) throw new Error('Start watching your Testnet agent first.');
-			const { wallet: provider, sender } = await connectedOwner(current.tokenId);
+			const tokenId = current?.tokenId;
+			if (!tokenId) throw new Error('Start watching your Testnet agent first.');
+			const { sender } = await connectedOwner(tokenId);
 			const { keyHex, proofHex } = await run(() => client().action(api.runtimeNode.provision, { ...session(), owner: sender }));
-			const transactionHash = await updateWallet(provider, sender, 'CIS-8', 'registerExternalKey', {
+			const transactionHash = await updateWallet(sender, 'CIS-8', 'registerExternalKey', {
 				external_key: { namespace: 'solana:mainnet', key_type: 'ed25519', public_key: publicKeyBytes(keyHex) },
 				metadata: [], proof: { scheme: 'solana-ed25519', signature: publicKeyBytes(proofHex) }
-			});
+			}, tokenId);
 			return { keyHex, transactionHash };
 		},
 		async transfer(tokenId: string, recipient: string) {
 			const { sender } = await connectedOwner(tokenId);
 			if (!/^[1-9A-HJ-NP-Za-km-z]{45,64}$/.test(recipient) || sender === recipient) throw new Error('Enter a different Concordium Testnet account address.');
-			return updateRegistry(tokenId, 'transfer', [{ amount: '1', data: '', from: { Account: [sender] }, to: { Account: [recipient] }, token_id: tokenHex(tokenId) }]);
+			return updateWallet(sender, 'CIS-8004', 'transfer', [{ amount: '1', data: '', from: { Account: [sender] }, to: { Account: [recipient] }, token_id: tokenHex(tokenId) }], tokenId);
 		},
 		async attachKey(tokenId: string, publicKeyHex: string) {
 			if (!/^[a-f0-9]{64}$/i.test(publicKeyHex)) throw new Error('Enter a registered 32-byte Ed25519 public key in hex.');
+			const { sender } = await connectedOwner(tokenId);
 			const publicKey = publicKeyBytes(publicKeyHex);
 			const reference = { contract_address: { index: 12801, subindex: 0 }, kind: { Cis8: [{ namespace: 'solana:mainnet', key_type: 'ed25519', public_key: publicKey }] } };
-			return updateRegistry(tokenId, 'setExternalReference', { token_id: tokenHex(tokenId), external_reference: { Some: [reference] } });
+			return updateWallet(sender, 'CIS-8004', 'setExternalReference', { token_id: tokenHex(tokenId), external_reference: { Some: [reference] } }, tokenId);
 		},
 	};
 }

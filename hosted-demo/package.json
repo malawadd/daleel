@@ -8,6 +8,7 @@
     "dev": "vite dev",
     "build": "vite build",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "test": "node --test test/*.test.mjs",
     "preview": "vite preview",
     "convex:sync": "node scripts/sync-core.mjs",
     "convex:local": "npm run convex:sync && convex dev --env-file .env.local"

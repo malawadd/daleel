@@ -4,10 +4,10 @@ Daleel gives the buyer a way to stop a support queue when an agent changes opera
 
 ## Try the workflow
 
-1. Start a five-minute watch for the pre-enrolled staging agent. Wait for the finalized owner and runtime key.
-2. Add two sample tickets. As reviewer, approve the verified supplier endpoint and current key.
-3. Switch to dispatcher and release one ticket. The second stays queued. Open the released ticket’s receipt to inspect the signed challenge and ciphertext digest.
-4. To test your own agent, connect Concordium Wallet for Web on **Testnet**. Watch an agent you own or mint a disposable one from the wallet panel and resolve its finalized transaction. Register a hosted supplier key in CIS-8, then attach it to the agent and wait for a verified block. Each transaction goes through your wallet. Hosted runtime keys are for testing and expire within 24 hours.
+1. In **Delivery queue**, start a five-minute watch for the pre-enrolled staging agent. Wait for the finalized owner and runtime key in **Last observed binding**.
+2. Add the two rider-support samples. Open the handover review and approve the verified supplier endpoint and current key.
+3. Select one ticket, then choose **Release selected**. The second stays queued. Open the released ticket’s receipt to inspect the signed challenge and ciphertext digest. **Activity** shows the session’s observed changes and delivery receipts.
+4. To test your own agent, connect Concordium Wallet for Web on **Testnet** in the browser where the extension is installed. Unlock the extension and approve a Testnet account if prompted. Watch an agent you own or mint a disposable one from the wallet panel and resolve its finalized transaction. Register a hosted supplier key in CIS-8, then attach it to the agent and wait for a verified block. Each transaction goes through your wallet. Hosted runtime keys are for testing and expire within 24 hours. [Concordium wallet connection guide](https://docs.concordium.com/en/mainnet/docs/browser-wallet/connect-app.html)
 5. For a custody change, queue a ticket and make a real transfer to another Testnet account while the watch is running. Switch to that account, register and attach its successor key, and review the new binding before releasing. Use an agent and two accounts you control.
 
 The staging operator can pre-enroll an external HTTPS supplier implementing [the Daleel protocol](../docs/protocol.md). Its endpoint and bearer are provisioned together. The built-in supplier handles the full wallet flow without a separate adapter deployment by the judge.
@@ -25,7 +25,7 @@ npx convex dev
 
 For an unlinked checkout, set `CONVEX_AGENT_MODE=anonymous` when starting `npx convex dev` to create a local deployment. In another terminal, run `npm run dev`. The Convex CLI writes `PUBLIC_CONVEX_URL` into `.env.local`. Add `PUBLIC_DALEEL_STAGING_AGENT_ID` and `PUBLIC_DALEEL_SUPPLIER_ORIGIN` to set the starting route displayed by the workspace.
 
-The Convex setup uses `npm run convex:sync` to copy the shared registry reader and wire protocol into the hosted project's module-resolution boundary. The registered functions still compile against the same Daleel source. Run `npm run check` and `npx tsc --noEmit -p convex/tsconfig.json` before deploying.
+The Convex setup uses `npm run convex:sync` to copy the shared registry reader and wire protocol into the hosted project's module-resolution boundary. The registered functions still compile against the same Daleel source. Run `npm test`, `npm run check`, and `npx tsc --noEmit -p convex/tsconfig.json` before deploying.
 
 Set these variables on the target Convex deployment. Queue and supplier wrapping keys are separately generated 32-byte base64url secrets.
 

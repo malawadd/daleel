@@ -1,6 +1,8 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { createJudgeClient, type JudgeState, type JudgeTicket } from '../lib/judge';
+	import { onMount, tick } from 'svelte';
+	import { asset } from '$app/paths';
+	import Icon from './Icon.svelte';
+	import { createJudgeClient, type Authority, type JudgeState, type JudgeTicket } from '../lib/judge';
 	import '@fontsource-variable/manrope';
 	import '@fontsource/ibm-plex-mono/400.css';
 	import '@fontsource/ibm-plex-mono/500.css';
@@ -12,14 +14,35 @@
 	const explorer = 'https://ccdexplorer.io/testnet';
 	const duration = 5 * 60;
 	const stagingToken = import.meta.env.PUBLIC_DALEEL_STAGING_AGENT_ID || (import.meta.env.DEV ? '2045' : '2063');
+	const routeName = 'Rider support triage';
+	const jobTime = new Intl.DateTimeFormat('en-GB', {
+		day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC'
+	});
 	const examples = [
-		{ subject: 'Rider stranded at pickup', body: 'Demo ticket. Contact the driver and arrange a new pickup point.' },
-		{ subject: 'Duplicate trip receipt', body: 'Demo ticket. Review the rider’s request for a duplicate receipt.' }
+		{ subject: 'Case 1042 - Ride will not end', body: 'Sample rider request. The trip is still running after the rider tapped End Ride.' },
+		{ subject: 'Case 1043 - Ride follow-up', body: 'Sample rider request. The rider asks support to review the trip and confirm the fare.' }
 	];
+	const views = [
+		{ id: 'queue', label: 'Delivery queue', icon: 'queue' },
+		{ id: 'routes', label: 'Supplier routes', icon: 'routes' },
+		{ id: 'activity', label: 'Activity', icon: 'log' }
+	] as const;
+	const filters = [
+		{ id: 'all', label: 'All' },
+		{ id: 'queued', label: 'Queued' },
+		{ id: 'held', label: 'Held' },
+		{ id: 'dispatching', label: 'Dispatching' },
+		{ id: 'released', label: 'Delivered' },
+		{ id: 'ambiguous', label: 'Uncertain' },
+		{ id: 'failed', label: 'Failed' }
+	] as const;
+	type View = (typeof views)[number]['id'];
+	type Filter = (typeof filters)[number]['id'];
+	type Modal = 'enqueue' | 'review' | 'release' | 'job';
 	const statusLabels: Record<JudgeTicket['status'], string> = {
 		queued: 'Queued',
-		dispatching: 'Sending',
-		released: 'Released',
+		dispatching: 'Dispatching',
+		released: 'Delivered',
 		ambiguous: 'Delivery uncertain',
 		failed: 'Failed'
 	};
@@ -43,6 +66,19 @@
 	let busy = $state('');
 	let notice = $state('');
 	let error = $state('');
+	let walletError = $state('');
+	let walletNotice = $state('');
+	let connectingWallet = $state(false);
+	let providerAvailable = $state<boolean>();
+	let view = $state<View>('queue');
+	let filter = $state<Filter>('all');
+	let search = $state('');
+	let selectedId = $state('');
+	let previousApproved = $state<Authority>();
+	let dialogKind = $state<Modal>();
+	let dialog: HTMLDialogElement;
+	let watchControl = $state<HTMLInputElement>();
+	let heading: HTMLHeadingElement;
 	let receiptTicketId = $state('');
 	let authorityChanges = $state<AuthorityChange[]>([]);
 
@@ -56,20 +92,50 @@
 		sessionState.approvedCheckpoint === sessionState.checkpoint
 	));
 	const defaultOrigin = $derived(sessionState?.defaultOrigin || import.meta.env.PUBLIC_DALEEL_SUPPLIER_ORIGIN || '');
-	const approvedOrigin = $derived(sessionState?.approvedOrigin || origin.trim() || defaultOrigin);
+	const approvedOrigin = $derived(sessionState?.approvedOrigin || '');
 	const readyToApprove = $derived(Boolean(watching && authority?.key && !watchError && sessionState && (sessionState.status === 'ready' || sessionState.status === 'held')));
 	const canSign = $derived(Boolean(wallet && sessionState?.tokenId && wallet === authority?.owner));
-	const receiptTicket = $derived(queue.find((ticket) => ticket._id === receiptTicketId && ticket.receipt));
-	const step = $derived(!watching ? 1 : approved ? 3 : 2);
+	const detailTicket = $derived(queue.find((ticket) => ticket._id === receiptTicketId));
+	const selectedTicket = $derived(queue.find((ticket) => ticket._id === selectedId && ticket.status === 'queued'));
+	const visibleView = $derived(views.find(({ id }) => id === view)!.label);
+	const counts = $derived({
+		all: queue.length,
+		queued: approved ? queue.filter((ticket) => ticket.status === 'queued').length : 0,
+		held: approved ? 0 : queue.filter((ticket) => ticket.status === 'queued').length,
+		dispatching: queue.filter((ticket) => ticket.status === 'dispatching').length,
+		released: queue.filter((ticket) => ticket.status === 'released').length,
+		ambiguous: queue.filter((ticket) => ticket.status === 'ambiguous').length,
+		failed: queue.filter((ticket) => ticket.status === 'failed').length
+	});
+	const visibleJobs = $derived(queue.filter((ticket) => (
+		(filter === 'all' || filter === jobStatus(ticket)) &&
+		(!search.trim() || `${ticket.subject} ${ticket._id}`.toLowerCase().includes(search.trim().toLowerCase()))
+	)));
+	const observedStatus = $derived(approved ? 'Verified' : sessionState?.tokenId ? 'Held' : 'Awaiting watch');
+	const watchExpired = $derived(Boolean(sessionState?.watchUntil && !watching));
 
 	onMount(() => {
 		client = createJudgeClient();
+		updateProviderAvailable();
+		const providerCheck = setTimeout(updateProviderAvailable, 2_000);
+		window.addEventListener('focus', updateProviderAvailable);
+		const unsubscribeWallet = client.subscribeWallet((account) => {
+			if ((account ?? '') !== wallet) {
+				wallet = account ?? '';
+				publicKey = '';
+				registrationHash = '';
+			}
+		});
 		const unsubscribe = client.subscribe((next) => {
+			if (next?.sessionId !== sessionState?.sessionId) {
+				previousApproved = undefined;
+				selectedId = '';
+			}
 			if (next?.tokenId && next.tokenId !== sessionState?.tokenId) {
 				tokenId = next.tokenId;
 				authorityChanges = [];
 			}
-			if (sessionState?.tokenId === next?.tokenId && sessionState?.authority && next?.authority) {
+			if (sessionState?.sessionId === next?.sessionId && sessionState?.tokenId === next?.tokenId && sessionState?.authority && next?.authority) {
 				const previous = sessionState.authority;
 				const current = next.authority;
 				const changes: AuthorityChange[] = [];
@@ -80,11 +146,17 @@
 				}
 				if (changes.length) authorityChanges = [...changes, ...authorityChanges].slice(0, 4);
 			}
+			if (next && next.approvedCheckpoint === next.checkpoint && next.authority?.key) {
+				previousApproved = next.authority;
+			}
 			sessionState = next;
 		});
 		const clock = setInterval(() => (now = Date.now()), 1_000);
 		return () => {
 			unsubscribe();
+			unsubscribeWallet();
+			clearTimeout(providerCheck);
+			window.removeEventListener('focus', updateProviderAvailable);
 			clearInterval(clock);
 		};
 	});
@@ -118,11 +190,16 @@
 			await client.enqueue(subject.trim(), body.trim());
 			subject = '';
 			body = '';
+			dialog.close();
+			notice = 'Job added to the delivery queue.';
 		});
 	}
 
 	function startFresh() {
-		void run('fresh', () => createWorkspace(stagingToken));
+		void run('fresh', async () => {
+			await createWorkspace(stagingToken);
+			await goToWatch();
+		});
 	}
 
 	async function createWorkspace(nextTokenId: string) {
@@ -151,23 +228,48 @@
 		});
 	}
 
-	function connectWallet() {
-		void run('wallet', async () => {
-			const previousWallet = wallet;
-			wallet = '';
-			wallet = await client.connectWallet();
-			if (wallet !== previousWallet) {
+	function updateProviderAvailable() {
+		providerAvailable = client.hasWalletProvider();
+	}
+
+	async function connectWallet() {
+		if (connectingWallet) return;
+		connectingWallet = true;
+		walletError = '';
+		walletNotice = '';
+		try {
+			const account = await client.connectWallet();
+			if (account !== wallet) {
+				wallet = account;
 				publicKey = '';
 				registrationHash = '';
 			}
-		});
+		} catch (caught) {
+			walletError = caught instanceof Error ? caught.message : 'The wallet could not connect.';
+		} finally {
+			updateProviderAvailable();
+			connectingWallet = false;
+		}
+	}
+
+	async function copyLiveLink() {
+		try {
+			await navigator.clipboard.writeText(location.href.split('#')[0]);
+			walletNotice = 'Live link copied.';
+		} catch {
+			walletNotice = location.href.split('#')[0];
+		}
 	}
 
 	function approve(event: SubmitEvent) {
 		event.preventDefault();
 		const checkpoint = sessionState?.checkpoint;
 		if (checkpoint === undefined) return;
-		void run('approve', () => client.approve(checkpoint, origin.trim()));
+		void run('approve', async () => {
+			await client.approve(checkpoint, origin.trim());
+			dialog.close();
+			notice = 'The buyer reviewer approved the finalized binding. Select one job to release.';
+		});
 	}
 
 	function dispatch(ticket: JudgeTicket) {
@@ -175,7 +277,9 @@
 		if (checkpoint === undefined) return;
 		void run(ticket._id, async () => {
 			await client.dispatch(ticket._id, checkpoint, approvedOrigin);
+			selectedId = '';
 			receiptTicketId = ticket._id;
+			dialogKind = 'job';
 		});
 	}
 
@@ -242,6 +346,45 @@
 		}
 	}
 
+	function jobStatus(ticket: JudgeTicket) {
+		return ticket.status === 'queued' && !approved ? 'held' : ticket.status;
+	}
+
+	function shortId(value: string) {
+		return value.length > 24 ? `${value.slice(0, 10)}…${value.slice(-8)}` : value;
+	}
+
+	async function openView(next: View, focus = true) {
+		view = next;
+		error = '';
+		notice = '';
+		await tick();
+		if (focus) heading?.focus();
+	}
+
+	async function openDialog(kind: Modal, ticket?: JudgeTicket) {
+		error = '';
+		notice = '';
+		if (ticket) receiptTicketId = ticket._id;
+		dialogKind = kind;
+		await tick();
+		if (!dialog.open) dialog.showModal();
+	}
+
+	async function goToWallet() {
+		if (view !== 'routes') await openView('routes', false);
+		document.getElementById('wallet-title')?.focus();
+	}
+
+	async function goToWatch() {
+		if (view !== 'queue') await openView('queue', false);
+		if (watching) {
+			document.getElementById('watch-title')?.focus();
+		} else {
+			watchControl?.focus();
+		}
+	}
+
 	async function copyReceipt(receipt: string) {
 		await run('copy', async () => {
 			await navigator.clipboard.writeText(receipt);
@@ -251,259 +394,436 @@
 </script>
 
 <svelte:head>
-	<title>Daleel · Live handover console</title>
-	<meta name="description" content="Watch a Concordium Testnet agent change hands, approve the replacement authority, and release a ticket with a signed supplier receipt." />
+	<title>Daleel — Customer operations</title>
+	<meta name="description" content="Review supplier authority and release queued work with Daleel on Concordium Testnet." />
+	<meta name="theme-color" content="#1b332b" />
+	<link rel="icon" href={asset('daleel-icon.svg')} />
 </svelte:head>
 
-<header class="masthead">
-	<div class="shell masthead-inner">
-		<a class="brand" href="./"><span class="brand-mark" aria-hidden="true"></span>Daleel</a>
-		<div class="masthead-actions">
-			<a class="subtle-link" href={`${source}/blob/main/docs/testnet.md`} target="_blank" rel="noreferrer">Demo guide ↗</a>
-			<span class="network"><span class="dot" aria-hidden="true"></span>Concordium Testnet</span>
+{#snippet routeAuthority()}
+	<section class="ops-panel ops-side-card" aria-labelledby="route-heading">
+		<h2 id="route-heading">Route authority</h2>
+		<dl>
+			<div class="ops-kv"><dt>Authority</dt><dd><span class:ready={approved} class:held={Boolean(sessionState?.tokenId) && !approved} class="ops-chip"><i aria-hidden="true"></i>{observedStatus}</span></dd></div>
+			<div class="ops-kv"><dt>Active endpoint</dt><dd>{#if sessionState?.approvedOrigin}<code>{sessionState.approvedOrigin}</code>{:else}Pending approval{/if}</dd></div>
+			<div class="ops-kv"><dt>Agent token</dt><dd><code>{sessionState?.tokenId ?? '—'}</code></dd></div>
+			{#if sessionState?.checkpoint}<div class="ops-kv"><dt>Checkpoint</dt><dd><code>#{sessionState.checkpoint}</code></dd></div>{/if}
+		</dl>
+		<div class="ops-inline">
+			{#if view === 'queue'}<button class="ops-button tiny" type="button" onclick={() => openView('routes')}>Manage routes <Icon name="chevron" size={13} /></button>{/if}
+			<button class="ops-button tiny" type="button" onclick={goToWatch}>Agent watch <Icon name="chevron" size={13} /></button>
 		</div>
-	</div>
-</header>
+	</section>
+{/snippet}
 
-<section class="hero" aria-labelledby="intro-title">
-	<div class="shell hero-inner">
-		<div>
-			<p class="eyebrow">Buyer operations</p>
-			<h1 id="intro-title">Agent handover</h1>
-			<p class="intro">When a supplier changes, Daleel holds the buyer’s tickets. Review the finalized Concordium owner and runtime key, then release one ticket and inspect its signed receipt.</p>
-		</div>
-		<ol class="workflow" aria-label="Handover steps">
-			<li class:active={step === 1} aria-current={step === 1 ? 'step' : undefined}><small>01</small>Watch the agent</li>
-			<li class:active={step === 2} aria-current={step === 2 ? 'step' : undefined}><small>02</small>Review authority</li>
-			<li class:active={step === 3} aria-current={step === 3 ? 'step' : undefined}><small>03</small>Release a ticket</li>
-		</ol>
-	</div>
-</section>
+{#snippet binding()}
+	<section class="ops-panel ops-side-card" aria-labelledby="binding-heading">
+		<h2 id="binding-heading">Last observed binding</h2>
+		{#if authority}
+			<dl>
+				<div class="ops-kv"><dt>Owner</dt><dd><code title={authority.owner}>{shortId(authority.owner)}</code></dd></div>
+				<div class="ops-kv"><dt>Runtime key</dt><dd>{#if authority.key}<code title={authority.key}>{shortId(authority.key)}</code>{:else}Detached{/if}</dd></div>
+				<div class="ops-kv"><dt>Finalized block</dt><dd><a class="ops-link" title={authority.blockHash} href={explorer + '/block/' + encodeURIComponent(authority.blockHeight)} target="_blank" rel="noreferrer">#{authority.blockHeight} <Icon name="external" size={12} /></a></dd></div>
+			</dl>
+			{#if view !== 'activity'}<div class="ops-inline"><button class="ops-button tiny" type="button" onclick={() => openView('activity')}>Handover evidence <Icon name="chevron" size={13} /></button></div>{/if}
+		{:else}
+			<p class="ops-copy">Start the watch to read the current owner and CIS-8 runtime key.</p>
+		{/if}
+	</section>
+{/snippet}
 
-<main class="shell">
-	{#if error || watchError}
-		<div class="panel-note error feedback" role="alert">
-			<strong>{error ? 'Action could not complete' : 'Testnet watch reported a problem'}</strong>
-			<p class="description">{error || watchError}</p>
+<div class="ops">
+	<a href="#ops-main" class="skip-link">Skip to operations</a>
+	<aside class="ops-rail">
+		<a class="ops-brand" href="./" aria-label="Daleel operations home">
+			<img class="brand-mark" src={asset('daleel-icon.svg')} alt="" /><span>Daleel</span>
+		</a>
+		<nav aria-label="Operations">
+			{#each views as item (item.id)}
+				<button class="ops-nav-button" type="button" aria-current={view === item.id ? 'page' : undefined} onclick={() => openView(item.id)}>
+					<Icon name={item.icon} size={16} /> {item.label}
+				</button>
+			{/each}
+		</nav>
+		<div class="ops-rail-foot">
+			<a href={source + '/blob/main/docs/operations-successor-endpoint.md#testnet-rehearsal'} target="_blank" rel="noreferrer"><Icon name="trail" size={14} /> Testnet evidence</a>
+			<a href={source + '#integrate'} target="_blank" rel="noreferrer"><Icon name="external" size={14} /> Integration guide</a>
 		</div>
-	{/if}
-	<div class="workspace">
-		<div class="column">
-			<section class="card authority-card" aria-labelledby="authority-title">
-				<div class="card-head">
-					<div><p class="eyebrow">Concordium registry</p><h2 id="authority-title">Finalized authority</h2></div>
-					{#if authority}
-						<span class:good={Boolean(authority.key)} class:warning={!authority.key} class="badge"><span class="dot" aria-hidden="true"></span>{authority.key ? 'Key attached' : 'Key detached'}</span>
-					{:else}
-						<span class="badge">{watching ? 'Waiting for read' : 'Awaiting agent'}</span>
-					{/if}
+	</aside>
+
+	<main class="ops-main" id="ops-main" tabindex="-1">
+		<div class="ops-top">
+			<div class="ops-breadcrumb">Operations <Icon name="chevron" size={11} /> <strong>{visibleView}</strong></div>
+			<div class="ops-top-tools">
+				<button class="ops-button tiny" type="button" onclick={goToWallet}>Testnet wallet</button>
+				<span class="ops-mode"><i aria-hidden="true"></i>Concordium Testnet</span>
+			</div>
+		</div>
+
+		<div class="ops-content">
+			<header class="ops-heading">
+				<div>
+					<h1 bind:this={heading} tabindex="-1">{visibleView}</h1>
+					{#if view === 'queue'}<p>Review work and release it to an authorized supplier.</p>
+					{:else if view === 'routes'}<p>Manage the supplier endpoint and review control of its agent.</p>
+					{:else}<p>Inspect the decisions and receipts recorded by Daleel.</p>{/if}
 				</div>
-				<div class="card-body">
-					{#if authority}
-						<dl class="detail-list">
-							<div class="detail-row"><dt>Agent token</dt><dd>#{sessionState?.tokenId}</dd></div>
-							<div class="detail-row"><dt>Token owner</dt><dd>{authority.owner}</dd></div>
-							<div class="detail-row"><dt>CIS-8 runtime key</dt><dd>{authority.key || 'No finalized key attached'}</dd></div>
-							<div class="detail-row"><dt>Finalized block</dt><dd>{authority.blockHeight} · {authority.blockHash}</dd></div>
-							<div class="detail-row"><dt>Custody epoch</dt><dd>{authority.custodyEpoch}</dd></div>
-							<div class="detail-row"><dt>Binding revision</dt><dd>{authority.bindingRevision}</dd></div>
-						</dl>
-						<div class="compact-list">
-							<a href={`${explorer}/block/${encodeURIComponent(authority.blockHeight)}`} target="_blank" rel="noreferrer">Finalized block ↗</a>
-							{#if authority.transactionHash}<a href={`${explorer}/transaction/${encodeURIComponent(authority.transactionHash)}`} target="_blank" rel="noreferrer">Authority transaction ↗</a>{/if}
-							<a href={`https://agent-registry-indexer.concordium.com/agents/${encodeURIComponent(sessionState?.tokenId ?? '')}/history?network=testnet`} target="_blank" rel="noreferrer">Agent history ↗</a>
+				{#if view === 'queue'}
+					<div class="ops-actions">
+						<div class="ops-route-picker"><span>Supplier route</span><strong>{routeName}</strong></div>
+						<button class="ops-button" type="button" onclick={goToWatch}><Icon name="refresh" size={15} /> Check authority</button>
+						<button class="ops-button primary" type="button" disabled={Boolean(busy) || !sessionState?.tokenId} onclick={() => openDialog('enqueue')}><Icon name="plus" size={16} /> Queue job</button>
+					</div>
+				{/if}
+			</header>
+			{#if !dialogKind && error}
+				<div class="ops-alert is-error" role="alert"><div class="ops-alert-copy"><Icon name="review" /><p>{error}</p></div></div>
+			{/if}
+			{#if !dialogKind && notice}
+				<div class="ops-alert" role="status"><div class="ops-alert-copy"><Icon name="check" /><p>{notice}</p></div></div>
+			{/if}
+
+			{#if view === 'queue'}
+				<section class="ops-alert watch-alert" aria-labelledby="watch-title">
+					<div class="ops-alert-copy">
+						<Icon name="routes" size={18} />
+						<div>
+							<h2 id="watch-title" tabindex="-1">{watching ? 'Watching agent #' + sessionState?.tokenId : 'Watch a Testnet agent'}</h2>
+							<p>{watching ? 'Finalized owner and runtime-key changes appear here during the watch.' : 'Follow the finalized owner and runtime key for five minutes.'}</p>
+							{#if watchExpired}<p>The previous watch ended. Start another to check the current authority.</p>{/if}
 						</div>
-						{#if authorityChanges.length}
-							<ul class="authority-changes" aria-label="Observed authority changes" aria-live="polite">
-								{#each authorityChanges as change}
-									<li><span>{change.detail}</span><span>Seen at block {change.block}</span></li>
-								{/each}
-							</ul>
-						{/if}
-					{:else}
-						<div class="panel-note">
-							<strong>{watching ? 'Reading finalized Testnet state' : 'Choose an agent to watch'}</strong>
-								<p class="description">The owner, CIS-8 attachment, and finalized block will appear here after a successful registry read.</p>
-						</div>
-					{/if}
-				</div>
-			</section>
-
-			<section class="card approval-card" aria-labelledby="approval-title">
-				<div class="card-head">
-					<div><p class="eyebrow">Buyer reviewer</p><h2 id="approval-title">Review handover</h2></div>
-					<span class:good={approved} class:warning={sessionState?.status === 'held' && !approved} class="badge">{approved ? 'Approved' : sessionState?.status === 'held' ? 'Queue held' : 'Approval required'}</span>
-				</div>
-				<div class="card-body">
-					{#if approved}
-						<div class="panel-note"><strong>Checkpoint {sessionState?.checkpoint} approved</strong><p class="description">The dispatcher can select one ticket for release to {approvedOrigin ? approvedOrigin : 'the Daleel staging supplier'}.</p></div>
-					{:else if readyToApprove}
-						<p class="description">Review the owner, runtime key, and destination. If the authority changes again, Daleel requires a new approval.</p>
-						<form class="form" onsubmit={approve}>
-							<label>Supplier HTTPS origin <input type="url" bind:value={origin} placeholder={defaultOrigin || 'Daleel staging supplier'} /><span class="field-hint">Leave empty to use {defaultOrigin ? `the Daleel staging supplier at ${defaultOrigin}` : 'the Daleel staging supplier'}. Daleel verifies that the destination controls the attached key.</span></label>
-							<div class="actions"><button class="btn primary" type="submit" disabled={Boolean(busy)}>{busy === 'approve' ? 'Approving…' : `Approve checkpoint ${sessionState?.checkpoint}`}</button></div>
-						</form>
-					{:else if sessionState?.tokenId && !watching}
-						<div class="panel-note warning"><strong>Watch ended</strong><p class="description">Start another watch to verify the current authority before reviewing or releasing tickets.</p></div>
-					{:else}
-						<div class:warning={sessionState?.status === 'held'} class="panel-note"><strong>{sessionState?.status === 'held' ? 'Delivery on hold' : 'Awaiting a reviewable checkpoint'}</strong><p class="description">A verified owner and attached runtime key are required before the buyer can approve.</p></div>
-					{/if}
-				</div>
-			</section>
-
-			<section class="card queue-card" aria-labelledby="queue-title">
-				<div class="card-head">
-					<div><p class="eyebrow">Buyer dispatcher</p><h2 id="queue-title">Ticket queue</h2></div>
-					<span class="badge">{queue.length} {queue.length === 1 ? 'ticket' : 'tickets'}</span>
-				</div>
-				<div class="card-body">
-					{#if queue.length > 0}
-						<ul class="ticket-list" aria-label="Queued and released tickets">
-							{#each queue as ticket (ticket._id)}
-								<li class="ticket">
-									<div class="ticket-title">{ticket.subject}<small>{ticket._id}</small></div>
-									<div class="ticket-action">
-										<span class="badge" class:good={ticket.status === 'released'} class:warning={ticket.status === 'ambiguous' || ticket.status === 'queued' && !approved} class:error={ticket.status === 'failed'}>{ticket.status === 'queued' && !approved ? 'Held' : statusLabels[ticket.status]}</span>
-										{#if ticket.status === 'queued' && approved}<button class="btn primary small" type="button" onclick={() => dispatch(ticket)} disabled={Boolean(busy)} aria-label={`Release ${ticket.subject}`}>{busy === ticket._id ? 'Releasing…' : 'Release'}</button>{/if}
-										{#if ticket.receipt}<button class="btn small" type="button" onclick={() => (receiptTicketId = receiptTicketId === ticket._id ? '' : ticket._id)} aria-expanded={receiptTicketId === ticket._id}>{receiptTicketId === ticket._id ? 'Hide receipt' : 'View receipt'}</button>{/if}
-									</div>
-									{#if ticket.error}<div class="ticket-error">{ticket.error}</div>{/if}
-								</li>
-							{/each}
-						</ul>
-					{:else}
-						<div class="panel-note receipt"><strong>No tickets queued</strong><p class="description">{sessionState?.tokenId ? 'Add two sample tickets to see how the dispatcher releases one at a time.' : 'Start a watch to open a queue for the agent.'}</p></div>
-					{/if}
-					{#if receiptTicket?.receipt}
-						<div class="panel-note receipt" aria-label="Supplier-signed receipt">
-							<div class="receipt-title"><strong>Supplier-signed receipt</strong><button class="btn small" type="button" onclick={() => copyReceipt(receiptTicket.receipt!)} disabled={Boolean(busy)}>Copy signed receipt</button></div>
-							<p class="description receipt-verified">Daleel verified the supplier signature before recording delivery.</p>
-							{#if notice}<p class="description receipt-verified" role="status">{notice}</p>{/if}
-							{#if receiptTicket.receiptId}<p class="description mono">{receiptTicket.receiptId}</p>{/if}
-							<pre>{formatReceipt(receiptTicket.receipt)}</pre>
-						</div>
-					{/if}
-					{#if sessionState?.tokenId}
-						<button class="btn" type="button" onclick={addExamples} disabled={Boolean(busy) || examples.every((example) => queue.some((ticket) => ticket.subject === example.subject))}>{busy === 'examples' ? 'Adding tickets…' : 'Add sample tickets'}</button>
-						<details class="details">
-							<summary>Add a custom demo ticket</summary>
-							<form class="form details-body" onsubmit={addTicket}>
-								<label>Subject<input bind:value={subject} maxlength={120} required /></label>
-								<label>Demo ticket content<textarea bind:value={body} maxlength={1000} rows={2} required></textarea><span class="field-hint">Use sample data for this public Testnet demo.</span></label>
-								<div class="actions"><button class="btn" type="submit" disabled={Boolean(busy) || !subject.trim() || !body.trim()}>{busy === 'queue' ? 'Adding ticket…' : 'Add to queue'}</button></div>
-							</form>
-						</details>
-					{/if}
-				</div>
-			</section>
-		</div>
-
-		<aside class="column" aria-label="Watch controls and wallet">
-			<section class="card watch-card" aria-labelledby="watch-title">
-				<div class="card-head">
-					<div><p class="eyebrow">Testnet monitor</p><h2 id="watch-title">Watch an agent</h2></div>
-					{#if watching}<span class="badge good"><span class="dot" aria-hidden="true"></span>Watching</span>{/if}
-				</div>
-				<div class="card-body">
+					</div>
 					{#if watching}
-						<div class="panel-note watch-panel">
-							<div class="receipt-title"><strong>Watching agent #{sessionState?.tokenId}</strong><span class="session-time">{formatTime(remaining)} remaining</span></div>
+						<div class="watch-clock">
+							<span class="session-time">{formatTime(remaining)} remaining</span>
 							<progress class="watch-progress" max={duration} value={remaining} aria-label="Time remaining on watch"></progress>
-							<p class="description">Use your wallet or the Testnet registry in another tab. Finalized changes will appear here.</p>
 						</div>
 					{:else}
-						<p class="description">Follow one agent’s finalized owner and key for five minutes while you perform a handover in Testnet.</p>
-						<form class="form" onsubmit={startWatch}>
-							<label>Agent token ID<input bind:value={tokenId} inputmode="numeric" pattern="[0-9]+" maxlength={20} placeholder={stagingToken} required disabled={Boolean(sessionState?.tokenId)} /></label>
-							<button class="btn primary full" type="submit" disabled={Boolean(busy)}>{busy === 'watch' ? 'Starting watch…' : 'Watch for 5 minutes'}</button>
+						<form class="watch-form" onsubmit={startWatch}>
+							<label for="watch-token">Agent token ID</label>
+							<input id="watch-token" bind:this={watchControl} bind:value={tokenId} inputmode="numeric" pattern="[0-9]+" maxlength={20} placeholder={stagingToken} required disabled={Boolean(sessionState?.tokenId)} />
+							<button class="ops-button primary" type="submit" disabled={Boolean(busy)}>{busy === 'watch' ? 'Starting watch…' : 'Watch for 5 minutes'}</button>
 						</form>
-						{#if sessionState?.watchUntil}<p class="description watch-ended">The previous watch ended. Start another watch to refresh the finalized authority.</p>{/if}
-						{#if sessionState?.tokenId}
-							<details class="details">
-								<summary>Watch a different agent</summary>
-								<div class="details-body">
-									<p class="description">A new workspace replaces this queue in your browser. Copy any receipts you want to keep.</p>
-									<button class="btn" type="button" onclick={startFresh} disabled={Boolean(busy)}>{busy === 'fresh' ? 'Creating workspace…' : 'Start new workspace'}</button>
-								</div>
-							</details>
-						{/if}
+					{/if}
+				</section>
+
+				<div class="ops-alert" class:is-hold={!approved} class:is-error={Boolean(watchError)} role="status">
+					<div class="ops-alert-copy">
+						<Icon name={approved ? 'shield' : 'review'} size={18} />
+						<div>
+							<strong>{approved ? 'Dispatch is authorized' : sessionState?.tokenId ? 'Dispatch on hold' : 'Dispatch awaits an agent watch'}</strong>
+							<p>{watchError || (approved
+								? 'Release checks the owner and runtime key again before sending the selected job.'
+								: watching && !authority ? 'Reading finalized authority from Concordium Testnet.'
+								: watching && authority && !authority.key ? 'The agent has no finalized runtime key attached.'
+								: readyToApprove ? 'The buyer reviewer must approve the finalized binding and supplier endpoint.'
+								: watchExpired ? 'Restart the watch before reviewing or releasing work.'
+								: 'Start a watch to read the binding before releasing work.')}</p>
+						</div>
+					</div>
+					{#if readyToApprove && !approved}
+						<button class="ops-button primary tiny" type="button" disabled={Boolean(busy)} onclick={() => openDialog('review')}>Review handover <Icon name="arrow" size={14} /></button>
+					{:else if watching && authority && !authority.key}
+						<button class="ops-button tiny" type="button" onclick={() => openView('routes')}>Manage routes <Icon name="chevron" size={13} /></button>
 					{/if}
 				</div>
-			</section>
 
-			<section class="card wallet-card" aria-labelledby="wallet-title">
-				<div class="card-head">
-					<div><p class="eyebrow">Agent owner</p><h2 id="wallet-title">Testnet wallet</h2></div>
-					<span class:good={Boolean(wallet)} class="badge">{wallet ? 'Connected' : 'Optional'}</span>
+				<div class="ops-stats" aria-label="Jobs on the current route">
+					<div class="ops-stat"><dl><dt>{approved ? 'Awaiting release' : 'Queued'}</dt><dd>{counts.queued}</dd></dl><span><Icon name="queue" size={15} /></span></div>
+					<div class="ops-stat"><dl><dt>Held by policy</dt><dd>{counts.held}</dd></dl><span class="stat-held"><Icon name="hold" size={15} /></span></div>
+					<div class="ops-stat"><dl><dt>Delivered</dt><dd>{counts.released}</dd></dl><span><Icon name="check" size={15} /></span></div>
+					<div class="ops-stat"><dl><dt>Needs reconciliation</dt><dd>{counts.ambiguous}</dd></dl><span class="stat-unsettled"><Icon name="review" size={15} /></span></div>
 				</div>
-				<div class="card-body">
-					<p class="description">Connect your Concordium browser wallet to use your own Testnet account. Watching a public agent only requires its token ID.</p>
-					{#if wallet}<p class="wallet-address" aria-label="Connected wallet address">{wallet}</p>{/if}
-					<button class="btn" type="button" onclick={connectWallet} disabled={Boolean(busy)}>{busy === 'wallet' ? 'Connecting…' : wallet ? 'Reconnect wallet' : 'Connect browser wallet'}</button>
-					{#if wallet}
-						<details class="details">
-							<summary>Set up a Testnet agent</summary>
-							<div class="details-body wallet-forms">
-								<div class="form">
-									<p class="description">Use a funded Testnet wallet to mint an agent. Your wallet shows the transaction for you to sign.</p>
-									<div class="actions"><button class="btn" type="button" onclick={mintAgent} disabled={Boolean(busy)}>{busy === 'mint' ? 'Waiting for wallet…' : 'Mint Testnet agent'}</button></div>
+
+				<div class="ops-grid">
+					<section class="ops-panel" aria-labelledby="queued-title">
+						<div class="ops-panel-head">
+							<div><h2 id="queued-title">Jobs on {routeName}</h2><p>{sessionState?.tokenId ? 'Agent ' + sessionState.tokenId : 'Concordium Testnet'}</p></div>
+							<button class="ops-button" class:primary={Boolean(selectedTicket) && approved} type="button" disabled={Boolean(busy) || !selectedTicket || !approved} onclick={() => openDialog('release')}>
+								Release selected{selectedTicket ? ' (1)' : ''} <Icon name="arrow" size={14} />
+							</button>
+						</div>
+						<div class="ops-filters">
+							<div class="ops-filter-tabs" role="group" aria-label="Filter jobs by status">
+								{#each filters as item (item.id)}
+									{#if item.id !== 'failed' || counts.failed}
+										<button type="button" aria-pressed={filter === item.id} onclick={() => (filter = item.id)}>{item.label}<span class="ops-filter-count">{counts[item.id]}</span></button>
+									{/if}
+								{/each}
+							</div>
+							<label class="ops-search"><Icon name="search" size={14} /><input type="search" aria-label="Search loaded jobs" placeholder="Search loaded jobs" bind:value={search} /></label>
+						</div>
+						{#if queue.length}
+							<div class="ops-selection-bar">
+								<p class="ops-count" aria-live="polite">{selectedTicket ? '1 of 1 selected on this route' : '0 of 1 selected on this route'}</p>
+								{#if selectedTicket}<button class="ops-button tiny" type="button" onclick={() => (selectedId = '')}>Clear selection</button>{/if}
+							</div>
+						{/if}
+						{#if visibleJobs.length}
+							<div class="ops-scroll">
+								<table class="ops-table" aria-label="Delivery queue">
+									<thead><tr><th scope="col" aria-label="Selection"></th><th scope="col">Job</th><th scope="col">Status</th><th scope="col" class="ops-optional-col">Updated</th><th scope="col" class="ops-optional-col">Receipt</th></tr></thead>
+									<tbody>
+										{#each visibleJobs as ticket (ticket._id)}
+											{@const status = jobStatus(ticket)}
+											<tr data-selected={selectedId === ticket._id}>
+												<td><input type="checkbox" aria-label={'Select ' + ticket.subject} checked={selectedId === ticket._id} disabled={!approved || status !== 'queued' || Boolean(busy)} onchange={(event) => (selectedId = event.currentTarget.checked ? ticket._id : '')} /></td>
+												<td><button class="ops-job-title" type="button" onclick={() => openDialog('job', ticket)}>{ticket.subject}</button><span class="ops-job-sub">{shortId(ticket._id)}</span></td>
+												<td><span class="ops-chip" class:held={status === 'held'} class:delivered={status === 'released'} class:dispatching={status === 'dispatching'} class:uncertain={status === 'ambiguous'} class:denied={status === 'failed'}><i aria-hidden="true"></i>{status === 'held' ? 'Held' : statusLabels[status]}</span></td>
+												<td class="ops-optional-col"><time class="ops-time" datetime={new Date(ticket.updatedAt).toISOString()}>{jobTime.format(ticket.updatedAt)} UTC</time></td>
+												<td class="ops-optional-col">
+													{#if ticket.receiptId}<button class="ops-link link-button" type="button" onclick={() => openDialog('job', ticket)}><code title={ticket.receiptId}>{shortId(ticket.receiptId)}</code></button><span class="ops-receipt-source">Verified supplier signature</span>{:else}—{/if}
+												</td>
+											</tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						{:else}
+							<div class="ops-empty">
+								<span><Icon name="queue" /></span><strong>{queue.length ? 'No matching jobs' : 'Queue is empty'}</strong>
+								<p>{queue.length ? 'Try a different status or search term.' : sessionState?.tokenId ? 'Queue a job on this route, then choose when to release it.' : 'Watch a Testnet agent to open the delivery queue.'}</p>
+							</div>
+						{/if}
+						<div class="ops-panel-foot">
+							<span class="ops-count" aria-live="polite">{visibleJobs.length} of {queue.length} {queue.length === 1 ? 'job' : 'jobs'}</span>
+							{#if sessionState?.tokenId}
+								<button class="ops-button tiny" type="button" onclick={addExamples} disabled={Boolean(busy) || examples.every((example) => queue.some((ticket) => ticket.subject === example.subject))}>{busy === 'examples' ? 'Adding jobs…' : 'Add sample jobs'}</button>
+							{/if}
+						</div>
+					</section>
+
+					<aside class="ops-side" aria-label="Supplier authority">
+						{@render routeAuthority()}
+						{@render binding()}
+					</aside>
+				</div>
+			{:else if view === 'routes'}
+				<div class="ops-grid">
+					<div class="ops-side">
+						<section class="ops-panel">
+							<div class="ops-panel-head"><div><h2>{routeName}</h2><p>Concordium Testnet supplier route</p></div></div>
+							<div class="card-body">
+								<p class="description">A buyer reviewer approves the supplier HTTPS endpoint against the current CIS-8 runtime key.</p>
+								<div class="ops-inline">
+									{#if readyToApprove && !approved}<button class="ops-button primary" type="button" disabled={Boolean(busy)} onclick={() => openDialog('review')}>Review handover <Icon name="arrow" size={14} /></button>{/if}
+									<a class="ops-button" href={registry} target="_blank" rel="noreferrer">Testnet agent registry <Icon name="external" size={13} /></a>
+									<a class="ops-button" href={cis8} target="_blank" rel="noreferrer">CIS-8 documentation <Icon name="external" size={13} /></a>
 								</div>
-								{#if mintHash}
-									<div class="form">
-										<a class="compact-list" href={`${explorer}/transaction/${encodeURIComponent(mintHash)}`} target="_blank" rel="noreferrer">Track submitted mint ↗</a>
-										{#if mintedTokenId}
-											<p class="description">Agent #{mintedTokenId} finalized. <a href="#watch-title">Go to the watch controls</a>.</p>
-										{:else}
-											<p class="description">Resolve the token ID after the mint finalizes.{sessionState?.tokenId ? ' Loading a different agent replaces the current queue in this browser.' : ''}</p>
-											<div class="actions"><button class="btn" type="button" onclick={resolveAgent} disabled={Boolean(busy)}>{busy === 'resolve' ? 'Looking up mint…' : 'Resolve agent ID'}</button></div>
-										{/if}
-									</div>
+								{#if sessionState?.tokenId}
+									<details class="details">
+										<summary>Watch a different agent</summary>
+										<div class="details-body">
+											<p class="description">A new workspace replaces this queue in your browser. Copy any receipts you want to keep.</p>
+											<button class="ops-button" type="button" onclick={startFresh} disabled={Boolean(busy)}>{busy === 'fresh' ? 'Creating workspace…' : 'Start new workspace'}</button>
+										</div>
+									</details>
 								{/if}
 							</div>
-						</details>
-					{/if}
-					{#if wallet && sessionState?.tokenId}
-						{#if authority && !canSign}<p class="description wallet-message">Switch to the current owner account in your wallet, then reconnect to sign for agent #{sessionState.tokenId}.</p>{/if}
-						<details class="details">
-							<summary>Wallet transactions for agent #{sessionState.tokenId}</summary>
-							<div class="details-body wallet-forms">
-								<div class="form">
-									<p class="description">To use the Daleel staging supplier, register its key under your current Testnet account. Attach the key after registration finalizes.</p>
-									<div class="actions"><button class="btn" type="button" onclick={registerHostedKey} disabled={!canSign || Boolean(busy)}>{busy === 'register' ? 'Waiting for wallet…' : 'Register hosted supplier key'}</button></div>
-									{#if registrationHash}<a class="compact-list" href={`${explorer}/transaction/${encodeURIComponent(registrationHash)}`} target="_blank" rel="noreferrer">Track submitted registration ↗</a>{/if}
-								</div>
-								<form class="form" onsubmit={attachKey}>
-									<label>Registered Ed25519 public key<input bind:value={publicKey} placeholder="64 hexadecimal characters" required minlength={64} maxlength={64} pattern={'[0-9a-fA-F]{64}'} disabled={!canSign} /><span class="field-hint">Use the hosted key after registration finalizes, or enter a key already registered to this owner that your own supplier controls.</span></label>
-									<div class="actions"><button class="btn" type="submit" disabled={!canSign || Boolean(busy) || publicKey.trim().length !== 64}>{busy === 'attach' ? 'Waiting for wallet…' : 'Request attachment signature'}</button></div>
-									{#if attachmentHash}<a class="compact-list" href={`${explorer}/transaction/${encodeURIComponent(attachmentHash)}`} target="_blank" rel="noreferrer">Track submitted attachment ↗</a>{/if}
-								</form>
-								<form class="form" onsubmit={transfer}>
-									<label>New Testnet owner<input bind:value={recipient} placeholder="Recipient account address" required maxlength={70} disabled={!canSign} /><span class="field-hint">Approval in your wallet submits an on-chain transfer. Verify the recipient address before signing.</span></label>
-									<div class="actions"><button class="btn" type="submit" disabled={!canSign || Boolean(busy) || !recipient.trim() || recipient.trim() === wallet}>{busy === 'transfer' ? 'Waiting for wallet…' : 'Request transfer signature'}</button></div>
-									{#if transferHash}<a class="compact-list" href={`${explorer}/transaction/${encodeURIComponent(transferHash)}`} target="_blank" rel="noreferrer">Track submitted transfer ↗</a>{/if}
-								</form>
+						</section>
+						<section class="ops-panel wallet-card" aria-labelledby="wallet-title">
+							<div class="ops-panel-head">
+								<div><h2 id="wallet-title" tabindex="-1">Testnet wallet</h2><p>Agent owner</p></div>
+								<span class:ready={Boolean(wallet)} class="ops-chip">{wallet ? 'Connected' : 'Optional'}</span>
 							</div>
-						</details>
-					{/if}
-					<details class="details">
-						<summary>Transfer an agent and attach a key</summary>
-						<div class="details-body">
-							<ol class="help-list">
-								<li>Start a watch, then add sample tickets to the buyer’s queue.</li>
-								<li>Use the current owner account to transfer the agent to another Testnet account. Daleel observes the finalized owner change and holds delivery.</li>
-								<li>Reconnect as the successor, register its supplier key, and wait for that registration to finalize. Attach the key to the agent. The queue stays held until Daleel observes the attachment and the buyer approves it.</li>
-								<li>Review the successor checkpoint and release one ticket. Open its signed supplier receipt.</li>
-							</ol>
-							<div class="compact-list"><a href={registry} target="_blank" rel="noreferrer">Testnet agent registry ↗</a><a href={cis8} target="_blank" rel="noreferrer">CIS-8 documentation ↗</a></div>
-						</div>
-					</details>
+							<div class="card-body">
+								<p class="description">Connect your Concordium browser wallet to use your own Testnet account. Watching a public agent only requires its token ID.</p>
+								{#if wallet}<p class="wallet-address" aria-label="Connected wallet address">{wallet}</p>{/if}
+								<button class="ops-button" type="button" onclick={connectWallet} disabled={connectingWallet || Boolean(busy)}>{connectingWallet ? 'Connecting…' : wallet ? 'Reconnect wallet' : 'Connect browser wallet'}</button>
+								{#if connectingWallet}<p class="description wallet-message" role="status">Open the wallet popup to approve the connection.</p>{/if}
+								{#if walletError}<p class="ops-alert is-error wallet-message" role="alert">{walletError}</p>{/if}
+								{#if providerAvailable === false}
+									<div class="wallet-help">
+										<p class="description">Open this live console in Chrome or Edge with the Concordium Wallet for Web extension enabled.</p>
+										<button class="ops-button tiny" type="button" onclick={copyLiveLink}>Copy live link</button>
+										{#if walletNotice}<p class="description" role="status">{walletNotice}</p>{/if}
+									</div>
+								{/if}
+								{#if wallet}
+									<details class="details">
+										<summary>Set up a Testnet agent</summary>
+										<div class="details-body wallet-forms">
+											<div class="form">
+												<p class="description">Use a funded Testnet wallet to mint an agent. Your wallet shows the transaction for you to sign.</p>
+												<div class="actions"><button class="ops-button" type="button" onclick={mintAgent} disabled={Boolean(busy)}>{busy === 'mint' ? 'Waiting for wallet…' : 'Mint Testnet agent'}</button></div>
+											</div>
+											{#if mintHash}
+												<div class="form">
+													<a class="compact-list" href={`${explorer}/transaction/${encodeURIComponent(mintHash)}`} target="_blank" rel="noreferrer">Track submitted mint ↗</a>
+													{#if mintedTokenId}
+														<p class="description">Agent #{mintedTokenId} finalized. <button class="ops-link link-button" type="button" onclick={goToWatch}>Go to the watch controls</button>.</p>
+													{:else}
+														<p class="description">Resolve the token ID after the mint finalizes.{sessionState?.tokenId ? ' Loading a different agent replaces the current queue in this browser.' : ''}</p>
+														<div class="actions"><button class="ops-button" type="button" onclick={resolveAgent} disabled={Boolean(busy)}>{busy === 'resolve' ? 'Looking up mint…' : 'Resolve agent ID'}</button></div>
+													{/if}
+												</div>
+											{/if}
+										</div>
+									</details>
+								{/if}
+								{#if wallet && sessionState?.tokenId}
+									{#if authority && !canSign}<p class="description wallet-message">Switch to the current owner account in your wallet, then reconnect to sign for agent #{sessionState.tokenId}.</p>{/if}
+									<details class="details">
+										<summary>Wallet transactions for agent #{sessionState.tokenId}</summary>
+										<div class="details-body wallet-forms">
+											<div class="form">
+												<p class="description">To use the Daleel staging supplier, register its key under your current Testnet account. Attach the key after registration finalizes.</p>
+												<div class="actions"><button class="ops-button" type="button" onclick={registerHostedKey} disabled={!canSign || Boolean(busy)}>{busy === 'register' ? 'Waiting for wallet…' : 'Register hosted supplier key'}</button></div>
+												{#if registrationHash}<a class="compact-list" href={`${explorer}/transaction/${encodeURIComponent(registrationHash)}`} target="_blank" rel="noreferrer">Track submitted registration ↗</a>{/if}
+											</div>
+											<form class="form" onsubmit={attachKey}>
+												<label>Registered Ed25519 public key<input bind:value={publicKey} placeholder="64 hexadecimal characters" required minlength={64} maxlength={64} pattern={'[0-9a-fA-F]{64}'} disabled={!canSign} /><span class="field-hint">Use the hosted key after registration finalizes, or enter a key already registered to this owner that your own supplier controls.</span></label>
+												<div class="actions"><button class="ops-button" type="submit" disabled={!canSign || Boolean(busy) || publicKey.trim().length !== 64}>{busy === 'attach' ? 'Waiting for wallet…' : 'Request attachment signature'}</button></div>
+												{#if attachmentHash}<a class="compact-list" href={`${explorer}/transaction/${encodeURIComponent(attachmentHash)}`} target="_blank" rel="noreferrer">Track submitted attachment ↗</a>{/if}
+											</form>
+											<form class="form" onsubmit={transfer}>
+												<label>New Testnet owner<input bind:value={recipient} placeholder="Recipient account address" required maxlength={70} disabled={!canSign} /><span class="field-hint">Approval in your wallet submits an on-chain transfer. Verify the recipient address before signing.</span></label>
+												<div class="actions"><button class="ops-button" type="submit" disabled={!canSign || Boolean(busy) || !recipient.trim() || recipient.trim() === wallet}>{busy === 'transfer' ? 'Waiting for wallet…' : 'Request transfer signature'}</button></div>
+												{#if transferHash}<a class="compact-list" href={`${explorer}/transaction/${encodeURIComponent(transferHash)}`} target="_blank" rel="noreferrer">Track submitted transfer ↗</a>{/if}
+											</form>
+										</div>
+									</details>
+								{/if}
+								<details class="details">
+									<summary>Transfer an agent and attach a key</summary>
+									<div class="details-body">
+										<ol class="help-list">
+											<li>Start a watch, then add sample tickets to the buyer’s queue.</li>
+											<li>Use the current owner account to transfer the agent to another Testnet account. Daleel observes the finalized owner change and holds delivery.</li>
+											<li>Reconnect as the successor, register its supplier key, and wait for that registration to finalize. Attach the key to the agent. The queue stays held until Daleel observes the attachment and the buyer approves it.</li>
+											<li>Review the successor checkpoint and release one ticket. Open its signed supplier receipt.</li>
+										</ol>
+										<div class="compact-list"><a href={registry} target="_blank" rel="noreferrer">Testnet agent registry ↗</a><a href={cis8} target="_blank" rel="noreferrer">CIS-8 documentation ↗</a></div>
+									</div>
+								</details>
+							</div>
+						</section>
+					</div>
+					<aside class="ops-side" aria-label="Supplier authority">
+						{@render routeAuthority()}
+						{@render binding()}
+					</aside>
 				</div>
-			</section>
-		</aside>
-	</div>
-</main>
+			{:else}
+				<div class="ops-grid">
+					<section class="ops-panel" aria-labelledby="audit-heading">
+						<div class="ops-panel-head"><div><h2 id="audit-heading">Audit trail</h2><p>Observed authority changes and delivery receipts</p></div></div>
+						{#if sessionState?.approvedCheckpoint || authorityChanges.length || queue.some((ticket) => ticket.receipt)}
+							<ul class="audit-list">
+								{#each queue.filter((ticket) => ticket.receipt).toReversed() as ticket (ticket._id)}
+									<li><Icon name="check" size={16} /><div><strong>Supplier receipt verified</strong><p>{ticket.subject}</p></div><button class="ops-button tiny" type="button" onclick={() => openDialog('job', ticket)}>View receipt</button></li>
+								{/each}
+								{#if sessionState?.approvedCheckpoint}<li><Icon name="shield" size={16} /><div><strong>Buyer reviewer approved binding</strong><p>Checkpoint #{sessionState.approvedCheckpoint} · {sessionState.approvedOrigin}</p></div></li>{/if}
+								{#each authorityChanges as change}
+									<li><Icon name="trail" size={16} /><div><strong>{change.detail}</strong><p>Finalized block #{change.block}</p></div></li>
+								{/each}
+							</ul>
+						{:else}
+							<div class="ops-empty"><span><Icon name="log" /></span><strong>No recorded decisions yet</strong><p>Binding changes observed in this tab, approvals, and signed receipts appear here.</p></div>
+						{/if}
+					</section>
+					<aside class="ops-side" aria-label="Handover evidence">
+						{@render binding()}
+						<section class="ops-panel ops-side-card">
+							<h2>Handover evidence</h2>
+							{#if authority}
+								<dl>
+									<div class="ops-kv"><dt>Finalized block hash</dt><dd><code>{authority.blockHash}</code></dd></div>
+									<div class="ops-kv"><dt>Custody epoch</dt><dd><code>{authority.custodyEpoch}</code></dd></div>
+									<div class="ops-kv"><dt>Binding revision</dt><dd><code>{authority.bindingRevision}</code></dd></div>
+								</dl>
+							{/if}
+							<div class="ops-inline">
+								{#if authority?.transactionHash}<a class="ops-link" href={explorer + '/transaction/' + encodeURIComponent(authority.transactionHash)} target="_blank" rel="noreferrer">Authority transaction <Icon name="external" size={13} /></a>{/if}
+								{#if sessionState?.tokenId}<a class="ops-link" href={'https://agent-registry-indexer.concordium.com/agents/' + encodeURIComponent(sessionState.tokenId) + '/history?network=testnet'} target="_blank" rel="noreferrer">Agent history <Icon name="external" size={13} /></a>{/if}
+								<a class="ops-link" href={source + '/blob/main/docs/operations-successor-endpoint.md#testnet-rehearsal'} target="_blank" rel="noreferrer">Published Testnet rehearsal <Icon name="external" size={13} /></a>
+							</div>
+						</section>
+					</aside>
+				</div>
+			{/if}
+		</div>
+	</main>
 
-<footer class="shell footer">
-	<span>Daleel · Buyer-controlled agent handovers</span>
-	<div class="footer-links"><a class="subtle-link" href={source} target="_blank" rel="noreferrer">Source code ↗</a><a class="subtle-link" href={explorer} target="_blank" rel="noreferrer">Testnet explorer ↗</a></div>
-</footer>
+	<dialog class="ops-dialog" bind:this={dialog} aria-labelledby="dialog-heading" onclose={() => (dialogKind = undefined)} oncancel={(event) => { if (busy) event.preventDefault(); }}>
+		{#if dialogKind}
+			<div class="ops-dialog-head">
+				<div>
+					<h2 id="dialog-heading">{dialogKind === 'review' ? 'Review handover' : dialogKind === 'release' ? 'Review selected release' : dialogKind === 'enqueue' ? 'Queue job' : 'Job details'}</h2>
+					<p>{dialogKind === 'review' ? 'Buyer reviewer · ' + routeName : dialogKind === 'release' ? 'Buyer dispatcher · ' + routeName : routeName}</p>
+				</div>
+				<button class="ops-button icon-only" type="button" aria-label="Close dialog" onclick={() => dialog.close()} disabled={Boolean(busy)}><Icon name="close" size={17} /></button>
+			</div>
+			{#if error}<div class="ops-alert is-error dialog-error" role="alert">{error}</div>{/if}
+			{#if dialogKind === 'review'}
+				<form onsubmit={approve}>
+					<div class="ops-dialog-body">
+						<div class="ops-compare">
+							<div><h3>Previously approved</h3><dl>
+								<div class="ops-kv"><dt>Owner</dt><dd><code>{previousApproved?.owner ?? '—'}</code></dd></div>
+								<div class="ops-kv"><dt>Runtime key</dt><dd><code>{previousApproved?.key ?? '—'}</code></dd></div>
+							</dl></div>
+							<div><h3>Observed on finalized chain</h3><dl>
+								<div class="ops-kv"><dt>Owner</dt><dd><code>{authority?.owner ?? '—'}</code></dd></div>
+								<div class="ops-kv"><dt>Runtime key</dt><dd><code>{authority?.key ?? 'Detached'}</code></dd></div>
+							</dl></div>
+						</div>
+						<div class="ops-kv"><dt>Finalized checkpoint</dt><dd><code>#{sessionState?.checkpoint} · {authority?.blockHash}</code></dd></div>
+						<label>Supplier HTTPS endpoint<input type="url" bind:value={origin} placeholder={defaultOrigin || 'Daleel staging supplier'} /><span class="field-hint">Leave empty to use the Daleel staging supplier. Daleel verifies that the destination controls the attached key before approval.</span></label>
+						<p class="description">Approval authorizes the binding. The dispatcher chooses which job to release.</p>
+					</div>
+					<div class="ops-dialog-foot">
+						<button class="ops-button" type="button" disabled={Boolean(busy)} onclick={() => dialog.close()}>Cancel</button>
+						<button class="ops-button primary" type="submit" disabled={Boolean(busy) || !readyToApprove || approved}>{busy === 'approve' ? 'Approving…' : 'Approve binding'}</button>
+					</div>
+				</form>
+			{:else if dialogKind === 'release'}
+				<div class="ops-dialog-body">
+					<dl>
+						<div class="ops-kv"><dt>Selected job</dt><dd>{selectedTicket?.subject ?? 'Release in progress'}</dd></div>
+						<div class="ops-kv"><dt>Supplier endpoint</dt><dd><code>{approvedOrigin}</code></dd></div>
+						<div class="ops-kv"><dt>Approved checkpoint</dt><dd><code>#{sessionState?.approvedCheckpoint}</code></dd></div>
+					</dl>
+					<p class="description">Daleel checks authority again and encrypts this job for the approved runtime key. Other jobs stay in the buyer’s queue.</p>
+				</div>
+				<div class="ops-dialog-foot">
+					<button class="ops-button" type="button" disabled={Boolean(busy)} onclick={() => dialog.close()}>Cancel</button>
+					<button class="ops-button primary" type="button" disabled={Boolean(busy) || !selectedTicket || !approved} onclick={() => selectedTicket && dispatch(selectedTicket)}>{busy ? 'Releasing…' : 'Release job'} <Icon name="arrow" size={14} /></button>
+				</div>
+			{:else if dialogKind === 'enqueue'}
+				<form onsubmit={addTicket}>
+					<div class="ops-dialog-body">
+						<label>Subject<input bind:value={subject} maxlength={120} required /></label>
+						<label>Job content<textarea bind:value={body} maxlength={1000} rows={3} required></textarea><span class="field-hint">Use sample data in this public Testnet console.</span></label>
+					</div>
+					<div class="ops-dialog-foot">
+						<button class="ops-button" type="button" disabled={Boolean(busy)} onclick={() => dialog.close()}>Cancel</button>
+						<button class="ops-button primary" type="submit" disabled={Boolean(busy) || !subject.trim() || !body.trim()}>{busy === 'queue' ? 'Adding job…' : 'Add to queue'}</button>
+					</div>
+				</form>
+			{:else if detailTicket}
+				<div class="ops-dialog-body">
+					<dl>
+						<div class="ops-kv"><dt>Job</dt><dd><strong>{detailTicket.subject}</strong></dd></div>
+						<div class="ops-kv"><dt>Request ID</dt><dd><code>{detailTicket._id}</code></dd></div>
+						<div class="ops-kv"><dt>Status</dt><dd>{jobStatus(detailTicket) === 'held' ? 'Held' : statusLabels[detailTicket.status]}</dd></div>
+						{#if detailTicket.receiptId}<div class="ops-kv"><dt>Receipt ID</dt><dd><code>{detailTicket.receiptId}</code></dd></div>{/if}
+					</dl>
+					{#if detailTicket.error}<p class="ops-alert is-error">{detailTicket.error}</p>{/if}
+					{#if detailTicket.receipt}
+						<div class="receipt" aria-label="Supplier-signed receipt">
+							<h3>Supplier-signed receipt</h3>
+							<p class="description">Daleel verified the supplier signature before recording delivery.</p>
+							{#if notice}<p class="description" role="status">{notice}</p>{/if}
+							<pre>{formatReceipt(detailTicket.receipt)}</pre>
+						</div>
+					{/if}
+				</div>
+				<div class="ops-dialog-foot">
+					<button class="ops-button" type="button" onclick={() => dialog.close()}>Done</button>
+					{#if detailTicket.receipt}<button class="ops-button primary" type="button" disabled={Boolean(busy)} onclick={() => copyReceipt(detailTicket.receipt!)}>Copy signed receipt</button>{/if}
+				</div>
+			{/if}
+		{/if}
+	</dialog>
+</div>
