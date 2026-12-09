@@ -8,6 +8,8 @@ Dott uses Dixa for rider support and Ada for automation. Ada documents how an AI
 
 [See the workflow](#the-buyer-handover-workflow) · [Try it locally](#run-daleel-operations) · [Integrate](#integrate) · [Verify Testnet proof](#verify-the-testnet-handover)
 
+[Live judging workspace](hosted-demo/README.md) runs the Testnet buyer workflow on SvelteKit and Convex, with an optional Concordium Testnet wallet and a real signed delivery receipt.
+
 ## The buyer handover workflow
 
 ### Queue two tickets and hold dispatch

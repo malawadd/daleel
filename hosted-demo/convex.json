@@ -1,0 +1,4 @@
+{
+  "functions": "convex/",
+  "node": { "nodeVersion": "24", "externalPackages": ["@concordium/rust-bindings"] }
+}

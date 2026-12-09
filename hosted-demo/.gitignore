@@ -1,0 +1,8 @@
+.convex/
+.vercel/
+build/
+.vite/
+convex-core/
+.env
+.env.*
+!.env.example
