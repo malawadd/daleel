@@ -1,0 +1,61 @@
+{
+  "verifiedAt": "2026-12-09T00:01:31.835Z",
+  "tokenId": "2045",
+  "chainId": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+  "enrollmentCheckpoint": {
+    "height": "51857597",
+    "hash": "6aaae0e5c9ebd186ee92c16318c835e4f48dd7184872ed310f917686d207dd25",
+    "timeMs": 1796774375470
+  },
+  "deliveryCheckpoint": {
+    "height": "51857639",
+    "hash": "d481056792f1920643155397702986386a255033a2cf08b1d4d098806a51d876",
+    "timeMs": 1796774459470
+  },
+  "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+  "keyHex": "58056fe46cc67e96777ed100c9944bc6b099c191c296cfb47bda7fbf269e7de9",
+  "receiptId": "61593ee8-7db2-4f18-bf84-479a5771bb90",
+  "challenge": {
+    "routeId": "support-worker-probe",
+    "action": "classify-ticket",
+    "requestId": "standard-webhooks:877cbde4be18cae17c114f94538e2eb2e190c3f54aa71a4a2524f5a610afcc01",
+    "tenantId": "daleel-provider-probe",
+    "origin": "https://127.0.0.1:57327",
+    "chainId": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+    "tokenId": "2045",
+    "owner": "44vKSDmyEGa67TSYieUhRr79wrLxtDNPA4F4ZqZZb35bHBpKAY",
+    "custodyEpoch": "enrollment:6aaae0e5c9ebd186ee92c16318c835e4f48dd7184872ed310f917686d207dd25",
+    "bindingRevision": "enrollment:6aaae0e5c9ebd186ee92c16318c835e4f48dd7184872ed310f917686d207dd25",
+    "challengeId": "48b98788-bc74-46e3-941a-7d8e4a2fb9c5",
+    "expiresAt": 1796774474821
+  },
+  "envelopeSha256": "c3c8b857e0fdadfc5d37927c33c6e9014fb5d93187d93337a94c041046ab610b",
+  "signedReceipt": "eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiZGFsZWVsLXN1cHBsaWVyLXJlY2VpcHQrandzIn0.eyJ2ZXJzaW9uIjoxLCJjaGFsbGVuZ2UiOnsidGVuYW50SWQiOiJkYWxlZWwtcHJvdmlkZXItcHJvYmUiLCJyb3V0ZUlkIjoic3VwcG9ydC13b3JrZXItcHJvYmUiLCJhY3Rpb24iOiJjbGFzc2lmeS10aWNrZXQiLCJyZXF1ZXN0SWQiOiJzdGFuZGFyZC13ZWJob29rczo4NzdjYmRlNGJlMThjYWUxN2MxMTRmOTQ1MzhlMmViMmUxOTBjM2Y1NGFhNzFhNGEyNTI0ZjVhNjEwYWZjYzAxIiwib3JpZ2luIjoiaHR0cHM6Ly8xMjcuMC4wLjE6NTczMjciLCJjaGFpbklkIjoiY2NkOjQyMjEzMzJkMzRlMTY5NDE2OGMyYTBjMGIzZmQwZjI3IiwidG9rZW5JZCI6IjIwNDUiLCJvd25lciI6IjQ0dktTRG15RUdhNjdUU1lpZVVoUnI3OXdyTHh0RE5QQTRGNFpxWlpiMzViSEJwS0FZIiwiY3VzdG9keUVwb2NoIjoiZW5yb2xsbWVudDo2YWFhZTBlNWM5ZWJkMTg2ZWU5MmMxNjMxOGM4MzVlNGY0OGRkNzE4NDg3MmVkMzEwZjkxNzY4NmQyMDdkZDI1IiwiYmluZGluZ1JldmlzaW9uIjoiZW5yb2xsbWVudDo2YWFhZTBlNWM5ZWJkMTg2ZWU5MmMxNjMxOGM4MzVlNGY0OGRkNzE4NDg3MmVkMzEwZjkxNzY4NmQyMDdkZDI1IiwiY2hhbGxlbmdlSWQiOiI0OGI5ODc4OC1iYzc0LTQ2ZTMtOTQxYS03ZDhlNGEyZmI5YzUiLCJleHBpcmVzQXQiOjE3OTY3NzQ0NzQ4MjF9LCJlbnZlbG9wZVNoYTI1NiI6ImMzYzhiODU3ZTBmZGFkZmM1ZDM3OTI3YzMzYzZlOTAxNGZiNWQ5MzE4N2Q5MzMzN2E5NGMwNDEwNDZhYjYxMGIiLCJyZWNlaXB0SWQiOiI2MTU5M2VlOC03ZGIyLTRmMTgtYmY4NC00NzlhNTc3MWJiOTAifQ.V8UrJgz7wbPm-buyzxTdYMjNK3SkABb3w4CPlPeTJ8XGZtulODTE_owbK4XusIajegT64LQISwz3JLIsPof7AA",
+  "localObservations": {
+    "signedSyntheticStandardWebhook": true,
+    "vendorDeliveryTested": false,
+    "sourceId": "synthetic-partner",
+    "resourceId": "classification-job-7052",
+    "contractDigest": "sha256:21f55fa924cd456d7995016e3b7c896deda6fa683d173c6b5c0c64a96c9549e6",
+    "workerClassification": "general",
+    "workerCommittedRows": 1,
+    "supplierReceiptVerified": true,
+    "duplicateReturnedSameJob": true,
+    "supplierJobHeldUntilExplicitRelease": true,
+    "wrongEventIgnored": true,
+    "intakeMs": 33,
+    "releaseMs": 3736,
+    "browserObservedHeldAndDelivered": true,
+    "discardedWorkerAcknowledgement": true,
+    "workerExchanges": [
+      {
+        "method": "POST",
+        "status": 204
+      },
+      {
+        "method": "GET",
+        "status": 204
+      }
+    ]
+  }
+}

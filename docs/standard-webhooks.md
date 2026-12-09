@@ -22,6 +22,12 @@ For Replicate, configure the prediction’s webhook with `webhook_events_filter:
 
 The three profiles share one listener implementation. The connector has been tested locally with signed vendor-shaped requests. Live Hookdeck, Dodo, and Replicate accounts have not been exercised.
 
+In a Testnet rehearsal, a locally signed canonical event reached a private buyer queue and appeared held in the SvelteKit console. After the buyer released it, the HTTPS supplier for Concordium agent 2045 delivered it to the local Python worker. The supplier recovered a dropped acknowledgement with a read-only lookup. The job moved to delivered in the browser without a page reload, and the signed receipt verified at finalized block 51857639. [Rehearsal record](operations-standard-worker-evidence.json)
+
+```sh
+node scripts/operations-worker-verify.mjs docs/operations-standard-worker-evidence.json
+```
+
 ## Configure the buyer route
 
 1. Connect an Operations route and issue its dedicated intake token. Use one listener per independent producer scope. Give each source on the route a unique, stable lowercase alias. Keep that alias when rotating the secret.
