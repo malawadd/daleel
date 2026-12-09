@@ -1,5 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="8" fill="#214637"/>
-  <path d="m9 17 10-8" fill="none" stroke="#cce0b0" stroke-width="3.4" stroke-linecap="round"/>
-  <path d="m13 22 10-8" fill="none" stroke="#f8fbeb" stroke-width="3.4" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="title description">
+  <title id="title">Daleel mark</title>
+  <desc id="description">An incoming route stops at a narrow gate. A separate teal route ends in a check.</desc>
+  <rect x="1" y="1" width="126" height="126" rx="27" fill="#111B29" stroke="#42596E" stroke-width="2"/>
+  <path d="M26 79H39Q46 79 50 73L54 67" fill="none" stroke="#F8F6F0" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M64 46V82" fill="none" stroke="#A6B6CA" stroke-width="5" stroke-linecap="round"/>
+  <path d="M75 64L85 74L103 50" fill="none" stroke="#2CD6A3" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

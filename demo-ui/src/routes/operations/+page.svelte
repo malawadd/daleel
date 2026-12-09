@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { PageProps } from './$types';
 	import { goto } from '$app/navigation';
+	import { asset } from '$app/paths';
 	import { page } from '$app/state';
 	import AuditEvents from './AuditEvents.svelte';
 	import EvidenceDownload from './EvidenceDownload.svelte';
@@ -1148,7 +1149,7 @@
 	<a href="#ops-main" class="skip-link">Skip to operations</a>
 	<aside class="ops-rail">
 		<a class="ops-brand" href="/operations" aria-label="Daleel operations home">
-			<span class="brand-mark" aria-hidden="true"><i></i><i></i></span><span>Daleel</span>
+			<img class="brand-mark" src={asset('daleel-icon.svg')} alt="" /><span>Daleel</span>
 		</a>
 		<nav aria-label="Operations" class:overview-nav={visibleViews.length > 3}>
 			{#each visibleViews as item (item.id)}

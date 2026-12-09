@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { asset } from '$app/paths';
 	import type { PageProps } from './$types';
 	import {
 		explorerLink, isReplaySnapshot, shorten, stages,
@@ -99,7 +100,7 @@
 <header class="masthead">
 	<div class="frame mast-content">
 		<a class="wordmark" aria-label="Daleel home" href="/">
-			<span class="brand-mark" aria-hidden="true"><i></i><i></i></span>
+			<img class="brand-mark" src={asset('daleel-icon.svg')} alt="" />
 			<span>Daleel</span>
 		</a>
 		<nav aria-label="Project">

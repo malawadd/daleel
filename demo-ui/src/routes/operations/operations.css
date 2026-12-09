@@ -16,9 +16,7 @@
 }
 .ops-rail { display: flex; min-width: 0; flex-direction: column; color: #edf5e8; background: var(--ops-rail); padding: 1.45rem .8rem 1rem; }
 .ops-brand { display: flex; align-items: center; gap: .64rem; align-self: flex-start; padding-inline: .34rem; margin: 0 0 2.8rem; color: #f1f9ef; text-decoration: none; font-size: 1.47rem; font-weight: 840; letter-spacing: -.067em; }
-.ops-brand .brand-mark { width: 1.95rem; height: 1.95rem; background: #d9e7c6; }
-.ops-brand .brand-mark i { background: #234a38; }
-.ops-brand .brand-mark i:last-child { background: #46745a; }
+.ops-brand .brand-mark { width: 1.95rem; height: 1.95rem; }
 .ops-rail nav { display: grid; gap: .23rem; }
 .ops-nav-button { display: flex; align-items: center; position: relative; gap: .62rem; width: 100%; padding: .63rem .67rem; border: 0; border-radius: .44rem; background: transparent; color: #d1dfd3; text-align: left; font-size: .83rem; font-weight: 720; }
 .ops-nav-button:hover { background: #2c473c; color: #fcfff7; }

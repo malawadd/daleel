@@ -34,9 +34,7 @@ code { font: 400 .78rem/1.45 var(--mono); }
 .masthead { border-bottom: 1px solid var(--line); background: var(--paper); }
 .mast-content { min-height: 4.4rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .wordmark { display: inline-flex; align-items: center; gap: .65rem; font-size: 1.48rem; font-weight: 800; letter-spacing: -.075em; text-decoration: none; }
-.brand-mark { width: 2rem; height: 2rem; border-radius: .5rem; display: grid; place-content: center; gap: .14rem; background: #183d30; }
-.brand-mark i { width: .94rem; height: .22rem; background: #c4ddaa; transform: rotate(-38deg); border-radius: 1rem; }
-.brand-mark i:last-child { background: #f8fbeb; margin-left: .2rem; }
+.brand-mark { width: 2rem; height: 2rem; display: block; flex: none; }
 nav a { display: inline-flex; gap: .4rem; align-items: center; text-decoration: none; color: var(--muted); font-size: .86rem; font-weight: 720; }
 nav a:hover { color: var(--pine); text-decoration: underline; text-underline-offset: .22em; }
 nav a span { font-size: .98rem; }

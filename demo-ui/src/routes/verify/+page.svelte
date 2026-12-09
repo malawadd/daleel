@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { asset } from '$app/paths';
 	import { tick } from 'svelte';
 	import { verifyHandoverEvidenceWeb, type HandoverEvidenceDocument } from '../../../../src/evidence-web.js';
 	import Icon from '../operations/Icon.svelte';
@@ -127,7 +128,7 @@
 <header class="masthead">
 	<div class="frame mast-content">
 		<a class="wordmark" href="/operations" data-sveltekit-reload>
-			<span class="brand-mark" aria-hidden="true"><i></i><i></i></span>Daleel
+			<img class="brand-mark" src={asset('daleel-icon.svg')} alt="" />Daleel
 		</a>
 		<nav aria-label="Workspace"><a href="/operations" data-sveltekit-reload>Operations <Icon name="arrow" size={16} /></a></nav>
 	</div>
