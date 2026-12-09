@@ -10,6 +10,8 @@ Daleel gives the buyer a way to stop a support queue when an agent changes opera
 4. To test your own agent, connect Concordium Wallet for Web on **Testnet** in the browser where the extension is installed. Unlock the extension and approve a Testnet account if prompted. Watch an agent you own or mint a disposable one from the wallet panel and resolve its finalized transaction. Register a hosted supplier key in CIS-8, then attach it to the agent and wait for a verified block. Each transaction goes through your wallet. Hosted runtime keys are for testing and expire within 24 hours. [Concordium wallet connection guide](https://docs.concordium.com/en/mainnet/docs/browser-wallet/connect-app.html)
 5. For a custody change, queue a ticket and make a real transfer to another Testnet account while the watch is running. Switch to that account, register and attach its successor key, and review the new binding before releasing. Use an agent and two accounts you control.
 
+If your connected Testnet account needs CCD for transaction fees, choose **Get Testnet CCD**. Daleel uses Concordium's official Testnet faucet and shows the transaction link. The faucet funds an eligible account once, before its first incoming transaction. [Concordium faucet guide](https://docs.concordium.com/en/mainnet/tutorials/plt/request-ccd.html)
+
 The staging operator can pre-enroll an external HTTPS supplier implementing [the Daleel protocol](../docs/protocol.md). Its endpoint and bearer are provisioned together. The built-in supplier handles the full wallet flow without a separate adapter deployment by the judge.
 
 ## Run against local Convex

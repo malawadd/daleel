@@ -183,6 +183,11 @@ export function createJudgeClient() {
 		hasWalletProvider,
 		connectWallet: wallet.connect,
 		subscribeWallet: wallet.subscribe,
+		async requestTestnetCcd() {
+			const { sender } = await wallet.signingAccount();
+			const { requestTestnetCcd } = await import('./testnet-faucet');
+			return requestTestnetCcd(sender);
+		},
 		async startWatch(tokenId: string) {
 			await run(() => client().action(api.monitor.startWatch, { ...session(), tokenId }));
 		},

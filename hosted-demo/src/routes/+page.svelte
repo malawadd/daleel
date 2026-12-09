@@ -11,6 +11,7 @@
 	const registry = 'https://testnet-agent-registry.concordium.com/';
 	const source = 'https://github.com/malawadd/daleel';
 	const cis8 = 'https://docs.concordium.com/en/mainnet/technical-reference/agent-registry/cis-8.html';
+	const faucetGuide = 'https://docs.concordium.com/en/mainnet/tutorials/plt/request-ccd.html';
 	const explorer = 'https://ccdexplorer.io/testnet';
 	const duration = 5 * 60;
 	const stagingToken = import.meta.env.PUBLIC_DALEEL_STAGING_AGENT_ID || (import.meta.env.DEV ? '2045' : '2063');
@@ -69,6 +70,9 @@
 	let walletError = $state('');
 	let walletNotice = $state('');
 	let connectingWallet = $state(false);
+	let requestingCcd = $state(false);
+	let faucetTransactions = $state<Record<string, string>>({});
+	let faucetFailure = $state<{ address: string; message: string }>();
 	let providerAvailable = $state<boolean>();
 	let view = $state<View>('queue');
 	let filter = $state<Filter>('all');
@@ -95,6 +99,8 @@
 	const approvedOrigin = $derived(sessionState?.approvedOrigin || '');
 	const readyToApprove = $derived(Boolean(watching && authority?.key && !watchError && sessionState && (sessionState.status === 'ready' || sessionState.status === 'held')));
 	const canSign = $derived(Boolean(wallet && sessionState?.tokenId && wallet === authority?.owner));
+	const faucetHash = $derived(faucetTransactions[wallet]);
+	const faucetError = $derived(faucetFailure?.address === wallet ? faucetFailure.message : '');
 	const detailTicket = $derived(queue.find((ticket) => ticket._id === receiptTicketId));
 	const selectedTicket = $derived(queue.find((ticket) => ticket._id === selectedId && ticket.status === 'queued'));
 	const visibleView = $derived(views.find(({ id }) => id === view)!.label);
@@ -261,6 +267,22 @@
 		}
 	}
 
+	async function requestTestnetCcd() {
+		if (!wallet || requestingCcd || faucetHash) return;
+		const address = wallet;
+		requestingCcd = true;
+		faucetFailure = undefined;
+		try {
+			const request = await client.requestTestnetCcd();
+			faucetTransactions[request.address] = request.transactionHash;
+		} catch (caught) {
+			const message = caught instanceof Error ? caught.message : 'The faucet request failed.';
+			faucetFailure = { address, message };
+		} finally {
+			requestingCcd = false;
+		}
+	}
+
 	function approve(event: SubmitEvent) {
 		event.preventDefault();
 		const checkpoint = sessionState?.checkpoint;
@@ -376,6 +398,13 @@
 		document.getElementById('wallet-title')?.focus();
 	}
 
+	async function goToFunding() {
+		const address = wallet;
+		if (view !== 'routes') await openView('routes', false);
+		document.getElementById('funding-title')?.focus();
+		if (wallet === address) await requestTestnetCcd();
+	}
+
 	async function goToWatch() {
 		if (view !== 'queue') await openView('queue', false);
 		if (watching) {
@@ -456,9 +485,13 @@
 			<div class="ops-breadcrumb">Operations <Icon name="chevron" size={11} /> <strong>{visibleView}</strong></div>
 			<div class="ops-top-tools">
 				<button class="ops-button tiny" type="button" onclick={goToWallet}>Testnet wallet</button>
-				<span class="ops-mode"><i aria-hidden="true"></i>Concordium Testnet</span>
+				<button class="ops-button primary tiny" type="button" onclick={goToFunding}>{requestingCcd ? 'Requesting CCD…' : 'Get Testnet CCD'}</button>
 			</div>
 		</div>
+		<p class="ops-judging">
+			<strong class="ops-mode"><i aria-hidden="true"></i>Judging only · Concordium Testnet</strong>
+			<span>Use sample or synthetic tickets only. Keep real customer data out of this console.</span>
+		</p>
 
 		<div class="ops-content">
 			<header class="ops-heading">
@@ -639,6 +672,26 @@
 										{#if walletNotice}<p class="description" role="status">{walletNotice}</p>{/if}
 									</div>
 								{/if}
+								<section class="wallet-help wallet-funding" aria-labelledby="funding-title">
+									<h3 id="funding-title" tabindex="-1">Testnet CCD funding</h3>
+									{#if wallet}
+										<button class="ops-button primary tiny" type="button" onclick={requestTestnetCcd} disabled={requestingCcd || Boolean(faucetHash)}>{requestingCcd ? 'Requesting CCD…' : 'Get Testnet CCD'}</button>
+									{:else}
+										<p class="description">Connect a Testnet account above to request CCD for wallet transactions.</p>
+									{/if}
+									<div class="wallet-funding-status" role="status">
+										{#if requestingCcd}
+											<p class="description">Sending the faucet request…</p>
+										{:else if faucetHash}
+											<p class="description">Faucet transaction submitted. Wait for confirmation, then check your wallet balance.</p>
+											<p class="description">Transaction <code>{faucetHash}</code></p>
+											<a class="ops-link" href={`${explorer}/transaction/${encodeURIComponent(faucetHash)}`} target="_blank" rel="noreferrer">Track faucet transaction <Icon name="external" size={12} /></a>
+										{/if}
+									</div>
+									{#if faucetError}<p class="ops-alert is-error wallet-message" role="alert">{faucetError}</p>{/if}
+									<p class="description">The faucet allows one drop per Testnet account with no prior incoming transactions. To repeat the demo, use another eligible Testnet account or transfer test CCD from a funded account.</p>
+									<p class="description">You can also open <strong>Activity → Request CCD</strong> in the Concordium browser wallet. <a href={faucetGuide} target="_blank" rel="noreferrer">Wallet instructions</a></p>
+								</section>
 								{#if wallet}
 									<details class="details">
 										<summary>Set up a Testnet agent</summary>
@@ -794,7 +847,7 @@
 				<form onsubmit={addTicket}>
 					<div class="ops-dialog-body">
 						<label>Subject<input bind:value={subject} maxlength={120} required /></label>
-						<label>Job content<textarea bind:value={body} maxlength={1000} rows={3} required></textarea><span class="field-hint">Use sample data in this public Testnet console.</span></label>
+						<label>Job content<textarea bind:value={body} maxlength={1000} rows={3} required></textarea><span class="field-hint">Use sample or synthetic data only. Keep real customer data out of this console.</span></label>
 					</div>
 					<div class="ops-dialog-foot">
 						<button class="ops-button" type="button" disabled={Boolean(busy)} onclick={() => dialog.close()}>Cancel</button>
