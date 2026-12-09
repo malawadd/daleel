@@ -77,7 +77,7 @@
 
 	<section aria-labelledby="ops-source-bind">
 		<h3 id="ops-source-bind">Assign the source credential</h3>
-		<p class="ops-copy">In the platform administrator’s private <code>DALEEL_OPERATIONS_INTAKE_FILE</code>, add one entry per source with this route ID and a distinct URL-safe token of at least 32 characters. Restart Operations after saving. Set that token as <code>DALEEL_INTAKE_TOKEN</code> in the source’s server environment.</p>
+		<p class="ops-copy">In the platform administrator’s private <code>DALEEL_OPERATIONS_INTAKE_FILE</code>, add one entry per source with this route ID and a distinct URL-safe token of at least 32 characters. Apply the updated file with a restart or <a class="ops-link" href="https://github.com/malawadd/daleel/blob/main/docs/operations.md#rotate-an-intake-credential-without-restarting-operations">opt-in intake reload</a>. Set that token as <code>DALEEL_INTAKE_TOKEN</code> in the source’s server environment.</p>
 		<pre class="ops-source-code"><code>{binding}</code></pre>
 		{@render copyButton('binding', binding, 'Copy binding template')}
 	</section>

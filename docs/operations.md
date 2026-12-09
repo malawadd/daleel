@@ -56,6 +56,7 @@ Use a private environment file or your deployment's secret store. Supply these s
 | `DALEEL_OPERATIONS_SUPPLIER_ORIGINS` | Comma-separated trusted HTTPS origins. Example `https://supplier.example.com`. |
 | `DALEEL_OPERATIONS_DIR` | Optional private state directory. The default is `.daleel-private/operations-testnet`. |
 | `DALEEL_OPERATIONS_INTAKE_FILE` | Optional private file containing an array of `{ "routeId": "support-triage", "token": "..." }`. Give each upstream connector a distinct random token. |
+| `DALEEL_OPERATIONS_RELOAD_INTAKE` | Set to `1` to reload atomic replacements of `DALEEL_OPERATIONS_INTAKE_FILE`. Defaults to `0`, which reads the bindings once at startup. |
 | `DALEEL_GRPC_HOST`, `DALEEL_GRPC_PORT` | Optional customer-operated TLS gRPC node for the pinned Testnet deployment. |
 
 Use [named Operations operators](operations-operators.md) when the buyer's review and dispatch responsibilities belong to different people. In named mode the console server uses one of the configured named credentials.
@@ -102,6 +103,21 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4410/v1/operations/intake `
 Reuse the same stable `requestId` for a retry of the same payload, such as the source system's ticket ID. Use a distinct request ID for distinct work. Intake queues work for operator release. The intake credential cannot observe or approve a handover, release jobs, or read the operator snapshot.
 
 Keep the job UUID from the intake acknowledgement. The same route-bound credential can [check that job’s status](operations-intake-status.md) without operator access.
+
+### Rotate an intake credential without restarting Operations
+
+Start the backend with `DALEEL_OPERATIONS_RELOAD_INTAKE=1` and `DALEEL_OPERATIONS_INTAKE_FILE` set to the private JSON file on a local filesystem that exposes file identities, such as NTFS. Restrict access to the file and its parent directory. The backend accepts a UTF-8 JSON array of up to 100 bindings in a file up to 64 KiB. Each entry contains only `routeId` and `token`. Secrets must be unique across intake and operator credentials.
+
+1. Write the complete new configuration to a private staged file in the same directory. Generate a fresh token for the source and keep the unrelated bindings. Remove a binding to revoke it. An empty array revokes all intake credentials.
+2. Close the staged file and rename it over the live file. This command uses the same Node runtime as Operations and works from PowerShell or a POSIX shell.
+
+   ```sh
+   node --input-type=module -e "import { rename } from 'node:fs/promises'; await rename(process.argv[1], process.argv[2])" .daleel-private/intake-next.json .daleel-private/intake.json
+   ```
+
+3. Wait for `Operations applied an intake credential file replacement.` Operations polls once per second and checks two consecutive reads. Normally confirmation takes one to two polling intervals plus local I/O. A Windows NTFS rehearsal confirmed one replacement in 1.6 seconds. In-place edits and invalid replacements leave the previous bindings active and log a configuration error without credentials. Confirm the new token with the [source preflight](operations-intake-client.md#check-a-connector-preset-before-going-live), then restart the source connector with its new token. Restart the launcher if that source runs in the [managed source stack](source-stack.md).
+
+To avoid a gap during planned rotation, stage both old and new tokens on the same route, switch the source after the new binding is confirmed, then replace the file again to remove the old token. For revocation, skip the overlap window and remove the token in the first replacement. After confirmation, new requests using removed tokens receive HTTP `401`. Requests that already passed authentication can finish under the route they were assigned. Queued work and operator credentials remain available.
 
 The operator API can page through the whole queue using `GET /v1/operations/queue`. Use `routeId` to select a supplier and `status` to filter jobs. Each page returns route-wide counts by status and a `nextCursor` to use with the same filters. Pages contain 30 jobs by default and accept `limit` from 1 to 100. New jobs above the current page are visible on refresh. The console uses the compact snapshot for route state and recent activity.
 

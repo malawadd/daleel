@@ -20,6 +20,8 @@ const base = '/v1/operations';
 const jobUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 interface IntakeBinding { token: string; routeId: string }
+type ReplaceIntakeBindings = (bindings: readonly IntakeBinding[]) => void;
+type OperationsHttpHandler = RequestListener & { replaceIntakeBindings: ReplaceIntakeBindings };
 
 export type OperationsHttpOptions = {
   service: DaleelOperations;
@@ -213,6 +215,18 @@ function accessIntake(request: IncomingMessage, bindings: readonly IntakeBinding
   return binding;
 }
 
+function validatedIntakeBindings(bindings: readonly IntakeBinding[], operatorTokens: readonly string[]): IntakeBinding[] {
+  const tokens = new Set(operatorTokens);
+  return Array.from(bindings, (binding) => {
+    const { token, routeId } = binding ?? {};
+    if (!isAccessToken(token) || !isContextValue(routeId) || tokens.has(token)) {
+      throw new Error('Operations operator and route intake tokens must be valid and distinct');
+    }
+    tokens.add(token);
+    return { token, routeId };
+  });
+}
+
 function configureOperatorSessions(requireDistinctSuccessorReleaser: boolean, operatorToken?: string,
   operators?: readonly OperationsOperatorCredential[]): OperatorSession[] {
   if (operators !== undefined) {
@@ -246,22 +260,19 @@ function rejectReadOnlyMethod(response: ServerResponse): void {
 
 export function createOperationsHttpHandler(
   { service, operatorToken, operators, intake = [] }: OperationsHttpOptions, shutdown?: AbortSignal,
-): RequestListener {
+): OperationsHttpHandler {
   const sessions = configureOperatorSessions(service.requiresDistinctSuccessorReleaser, operatorToken, operators);
   const workspaceChanges = new OperationsWorkspaceChanges(() => service.workspaceGeneration());
-  const tokens = [...sessions.map(({ token }) => token), ...intake.map(({ token }) => token)];
-  if (intake.some((binding) => !isAccessToken(binding.token) || !isContextValue(binding.routeId)) ||
-      new Set(tokens).size !== tokens.length) {
-    throw new Error('Operations operator and route intake tokens must be valid and distinct');
-  }
-  return async (request, response) => {
+  const operatorTokens = sessions.map(({ token }) => token);
+  let intakeBindings = validatedIntakeBindings(intake, operatorTokens);
+  const handle: RequestListener = async (request, response) => {
     try {
       const target = request.url ?? '';
       const queryStart = target.indexOf('?');
       const path = queryStart === -1 ? target : target.slice(0, queryStart);
       if (target === `${base}/intake`) {
         if (request.method !== 'POST') throw new HttpInputError(405, 'METHOD_NOT_ALLOWED');
-        const binding = accessIntake(request, intake);
+        const binding = accessIntake(request, intakeBindings);
         const body = await readJsonRequest(request, MAX_OPERATIONS_INTAKE_REQUEST_BYTES);
         if (!isRecord(body) || !hasExactKeys(body, ['requestId', 'subject', 'payload']) ||
             typeof body.requestId !== 'string' || typeof body.subject !== 'string') return invalidAction();
@@ -270,7 +281,7 @@ export function createOperationsHttpHandler(
         return sendJson(response, result.duplicate ? 200 : 201, { id: result.job.id, status: result.job.status, duplicate: result.duplicate });
       }
       if (path === `${base}/intake/status`) {
-        const { routeId } = accessIntake(request, intake);
+        const { routeId } = accessIntake(request, intakeBindings);
         if (request.method !== 'GET') return rejectReadOnlyMethod(response);
         const query = parseIntakeStatusQuery(new URLSearchParams(queryStart === -1 ? '' : target.slice(queryStart + 1)));
         const status = 'jobId' in query ? service.intakeStatus(routeId, query.jobId) : service.intakeStatusByRequestId(routeId, query.requestId);
@@ -278,7 +289,7 @@ export function createOperationsHttpHandler(
         return sendJson(response, 200, status);
       }
       if (path === `${base}/intake/contract` || path === `${base}/intake/binding`) {
-        const { routeId } = accessIntake(request, intake);
+        const { routeId } = accessIntake(request, intakeBindings);
         if (request.method !== 'GET') return rejectReadOnlyMethod(response);
         if (queryStart !== -1) invalidQuery();
         const info = path === `${base}/intake/binding` ? service.intakeBinding(routeId) : service.intakeContract(routeId);
@@ -375,16 +386,23 @@ export function createOperationsHttpHandler(
       return sendJson(response, 200, await service.act(action, actor, compact, namedOperatorId));
     } catch (error) { sendError(response, error); }
   };
+  return Object.assign(handle, {
+    replaceIntakeBindings(bindings: readonly IntakeBinding[]): void {
+      if (shutdown?.aborted) throw new Error('Operations is shutting down');
+      intakeBindings = validatedIntakeBindings(bindings, operatorTokens);
+    },
+  });
 }
 
-export type OperationsHttpServer = DrainingHttpServer<Server>;
+export type OperationsHttpServer = DrainingHttpServer<Server> & { replaceIntakeBindings: ReplaceIntakeBindings };
 
 export async function listenOperationsHttp({ host = '127.0.0.1', port = 4410, ...options }: OperationsListenOptions): Promise<OperationsHttpServer> {
   if ((host !== '127.0.0.1' && host !== '::1') || !Number.isSafeInteger(port) || port < 0 || port > 65535) {
     throw new Error('Operations requires a literal loopback address and a valid port');
   }
   const watchShutdown = new AbortController();
-  const server = attachRequestDrain(createServer({ requestTimeout: 20_000, headersTimeout: 5_000 }), createOperationsHttpHandler(options, watchShutdown.signal),
+  const handler = createOperationsHttpHandler(options, watchShutdown.signal);
+  const server = attachRequestDrain(createServer({ requestTimeout: 20_000, headersTimeout: 5_000 }), handler,
     { error: 'OPERATIONS_UNAVAILABLE', message: 'The Operations service is shutting down.' });
   const sockets = new Set<Socket>();
   server.on('connection', (socket) => {
@@ -407,5 +425,5 @@ export async function listenOperationsHttp({ host = '127.0.0.1', port = 4410, ..
     server.once('error', reject);
     server.listen(port, host, () => { server.off('error', reject); resolve(); });
   });
-  return server;
+  return Object.assign(server, { replaceIntakeBindings: handler.replaceIntakeBindings });
 }

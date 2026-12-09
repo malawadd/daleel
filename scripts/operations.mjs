@@ -1,17 +1,20 @@
-import { randomBytes } from 'node:crypto';
-import { lstat, open, readFile, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, open, readFile, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   ConcordiumTestnetReader, DaleelOperations, listenOperationsHttp, OperationsStore, SqliteGateStore,
 } from '@malawadd/daleel';
 import { parseOperationsOperators, requireDistinctSuccessorOperators } from '../dist/operations/operators.js';
-import { isAccessToken, normalizeSupplierOrigin } from '../dist/protocol.js';
+import { hasExactKeys, isAccessToken, isRecord, normalizeSupplierOrigin } from '../dist/protocol.js';
 import { startOperationsFixture } from '../examples/operations/fixture.mjs';
 import { finishOperationsState, lockOperationsState, prepareOperationsState, readOperationsStorageKey } from './operations-state.mjs';
 
 export const fixtureOperatorToken = 'daleel-operations-local-fixture';
 export const fixtureIntakeToken = 'daleel-operations-fixture-intake';
+const intakeReloadIntervalMs = 1000;
+const maxReloadableIntakeBytes = 64 * 1024;
 
 function portNumber(value, name) {
   if (!/^\d{1,5}$/.test(String(value)) || Number(value) > 65_535) throw new Error(`${name} must be an integer from 0 through 65535.`);
@@ -82,18 +85,108 @@ function testnetOrigins(value) {
   return [...new Set(listed.map((origin) => normalizeSupplierOrigin(origin)))];
 }
 
-async function intakeCredentials(path, operatorTokens) {
-  if (!path) return [];
-  const entries = JSON.parse(await readFile(path, 'utf8'));
+function parseIntakeCredentials(entries, operatorTokens, exactFields = false) {
   if (!Array.isArray(entries) || entries.length > 100) throw new Error('The intake credential file must contain an array of up to 100 route credentials.');
   const tokens = new Set(operatorTokens);
   return entries.map((entry) => {
+    if (exactFields && (!isRecord(entry) || !hasExactKeys(entry, ['routeId', 'token']) || typeof entry.routeId !== 'string')) {
+      throw new Error('Each reloadable intake credential must contain only routeId and token.');
+    }
     if (!entry || !/^[A-Za-z0-9._:-]{1,128}$/.test(entry.routeId ?? '')) throw new Error('Each intake credential requires a route ID.');
     const token = validToken(entry.token, 'each intake token');
     if (tokens.has(token)) throw new Error('Each intake credential must use a unique secret.');
     tokens.add(token);
     return { token, routeId: entry.routeId };
   });
+}
+
+function intakeFileIdentity(metadata) {
+  return `${metadata.dev}:${metadata.ino}`;
+}
+
+function matchesIntakeFile(first, next) {
+  return intakeFileIdentity(first) === intakeFileIdentity(next) && first.size === next.size &&
+    first.mtimeNs === next.mtimeNs && first.ctimeNs === next.ctimeNs;
+}
+
+async function readReloadableIntake(path, operatorTokens) {
+  let content;
+  let identity;
+  try {
+    const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    try {
+      const before = await file.stat({ bigint: true });
+      if (!before.isFile() || before.ino === 0n || before.size > maxReloadableIntakeBytes) throw new Error();
+      identity = intakeFileIdentity(before);
+      content = Buffer.alloc(Number(before.size) + 1);
+      let length = 0;
+      while (length < content.length) {
+        const { bytesRead } = await file.read(content, length, content.length - length, length);
+        if (bytesRead === 0) break;
+        length += bytesRead;
+      }
+      if (length !== Number(before.size) || !matchesIntakeFile(before, await file.stat({ bigint: true })) ||
+          !matchesIntakeFile(before, await stat(path, { bigint: true }))) throw new Error();
+      content = content.subarray(0, length);
+    } finally {
+      await file.close();
+    }
+  } catch {
+    content?.fill(0);
+    throw new Error('DALEEL_OPERATIONS_INTAKE_FILE must point to a stable regular file up to 64 KiB on a filesystem with file identities.');
+  }
+
+  try {
+    const entries = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(content));
+    const bindings = parseIntakeCredentials(entries, operatorTokens, true);
+    const revision = createHash('sha256').update(content).digest('hex');
+    return { identity, revision, bindings };
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof TypeError) throw new Error('The intake credential file must contain valid UTF-8 JSON.');
+    throw error;
+  } finally {
+    content.fill(0);
+  }
+}
+
+function startIntakeReload(path, operatorTokens, initial, replaceBindings) {
+  let { identity, revision } = initial;
+  let candidate;
+  let pending;
+  let stopped = false;
+  let failed = false;
+  const refresh = () => {
+    if (pending || stopped) return;
+    pending = readReloadableIntake(path, operatorTokens).then((snapshot) => {
+      if (stopped) return;
+      if (snapshot.identity === identity) {
+        candidate = undefined;
+        if (snapshot.revision !== revision) throw new Error('Replace the intake credential file with a staged file.');
+        if (failed) console.log('Operations intake credential file is valid again.');
+        failed = false;
+        return;
+      }
+      if (!candidate || snapshot.identity !== candidate.identity || snapshot.revision !== candidate.revision) {
+        candidate = { identity: snapshot.identity, revision: snapshot.revision };
+        return;
+      }
+      replaceBindings(snapshot.bindings);
+      ({ identity, revision } = snapshot);
+      candidate = undefined;
+      failed = false;
+      console.log('Operations applied an intake credential file replacement.');
+    }).catch(() => {
+      candidate = undefined;
+      if (!stopped && !failed) console.error('Operations intake credential reload failed. The last valid bindings remain active. Publish a valid replacement file.');
+      failed = true;
+    }).finally(() => { pending = undefined; });
+  };
+  const timer = setInterval(refresh, intakeReloadIntervalMs).unref();
+  return async () => {
+    stopped = true;
+    clearInterval(timer);
+    await pending;
+  };
 }
 
 function startMonitor(service, intervalMs) {
@@ -131,7 +224,13 @@ export async function startDaleelOperations({ profile, directory, port, supplier
   const requireDistinctSuccessorReleaser = twoPerson === '1';
   const operatorAuth = await operatorCredentials(env, local, requireDistinctSuccessorReleaser);
   const operatorTokens = operatorAuth.operators?.map(({ token }) => token) ?? [operatorAuth.operatorToken];
-  const intake = await intakeCredentials(env.DALEEL_OPERATIONS_INTAKE_FILE, operatorTokens);
+  const reloadIntake = env.DALEEL_OPERATIONS_RELOAD_INTAKE ?? '0';
+  if (reloadIntake !== '0' && reloadIntake !== '1') throw new Error('DALEEL_OPERATIONS_RELOAD_INTAKE must be 0 or 1.');
+  const intakeFile = env.DALEEL_OPERATIONS_INTAKE_FILE;
+  if (reloadIntake === '1' && !intakeFile) throw new Error('DALEEL_OPERATIONS_RELOAD_INTAKE requires DALEEL_OPERATIONS_INTAKE_FILE.');
+  const reloadPath = reloadIntake === '1' ? resolve(intakeFile) : undefined;
+  const initialIntake = reloadPath ? await readReloadableIntake(reloadPath, operatorTokens) : undefined;
+  const intake = initialIntake?.bindings ?? (intakeFile ? parseIntakeCredentials(JSON.parse(await readFile(intakeFile, 'utf8')), operatorTokens) : []);
   const permittedOrigins = local ? undefined : testnetOrigins(env.DALEEL_OPERATIONS_SUPPLIER_ORIGINS);
   const monitorMs = Number(env.DALEEL_OPERATIONS_MONITOR_MS ?? 20_000);
   if (!local && (!Number.isInteger(monitorMs) || monitorMs < 15_000 || monitorMs > 120_000)) {
@@ -150,9 +249,10 @@ export async function startDaleelOperations({ profile, directory, port, supplier
   let store;
   let service;
   let stopMonitor;
+  let stopIntakeReload;
   let shutdown;
   const close = () => shutdown ??= (async () => {
-    const drained = await Promise.allSettled([server?.closeAfterHandlers(), service?.stopHeldQueues(), stopMonitor?.()]);
+    const drained = await Promise.allSettled([stopIntakeReload?.(), server?.closeAfterHandlers(), service?.stopHeldQueues(), stopMonitor?.()]);
     const errors = drained.filter(({ status }) => status === 'rejected').map(({ reason }) => reason);
     for (const resource of [fixture, gateStore, store, stateLock]) {
       try { await resource?.close(); }
@@ -188,10 +288,11 @@ export async function startDaleelOperations({ profile, directory, port, supplier
     if (fixture && !(await service.snapshot()).routes.some(({ id }) => id === fixture.offer.policy.routeId)) {
       await service.act({ type: 'connect', ...fixture.offer }, 'fixture-operator');
     }
-    if (fixture && !env.DALEEL_OPERATIONS_INTAKE_FILE) {
+    if (fixture && !intakeFile) {
       intake.push({ token: fixtureIntakeToken, routeId: fixture.offer.policy.routeId });
     }
     server = await listenOperationsHttp({ service, ...operatorAuth, port, intake });
+    if (reloadPath) stopIntakeReload = startIntakeReload(reloadPath, operatorTokens, initialIntake, server.replaceIntakeBindings);
     if (fixture) {
       void service.resumeHeldQueues().catch(() => {
         console.error('Operations could not resume marking held fixture work.');
