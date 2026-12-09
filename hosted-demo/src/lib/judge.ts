@@ -1,12 +1,10 @@
 import { ConvexClient } from 'convex/browser';
 import { ConvexError } from 'convex/values';
-import * as CcdAmount from '@concordium/web-sdk/types/CcdAmount';
-import * as ContractAddress from '@concordium/web-sdk/types/ContractAddress';
-import * as Energy from '@concordium/web-sdk/types/Energy';
-import * as ReceiveName from '@concordium/web-sdk/types/ReceiveName';
+import type { SmartContractParameters } from '@concordium/browser-wallet-api-helpers';
 import { api } from '../../convex/_generated/api';
 import type { Doc, Id } from '../../convex/_generated/dataModel';
 import { createBrowserWallet, hasWalletProvider } from './browser-wallet';
+import { sendWalletUpdate, WalletTransactionUnconfirmedError } from './wallet-transaction';
 
 export { hasWalletProvider };
 
@@ -144,16 +142,11 @@ export function createJudgeClient() {
 		return connected;
 	}
 
-	type Parameters = import('@concordium/browser-wallet-api-helpers').SmartContractParameters;
-	async function updateWallet(expectedSender: string, contract: 'CIS-8004' | 'CIS-8', method: string, parameters: Parameters, tokenId?: string) {
+	async function updateWallet(contract: 'CIS-8004' | 'CIS-8', method: string, parameters: SmartContractParameters, tokenId?: string, expectedSender?: string) {
 		const { default: schema } = await (contract === 'CIS-8004' ? import('./registry-schema.json') : import('./key-registry-schema.json'));
 		const { wallet: provider, sender } = await (tokenId === undefined ? wallet.signingAccount() : connectedOwner(tokenId));
-		if (sender !== expectedSender) throw new Error('The wallet account changed. Review the connected account and try again.');
-		const updateContract = 2;
-		return provider.sendTransaction(sender, updateContract, {
-			amount: CcdAmount.zero(), address: ContractAddress.create(contract === 'CIS-8004' ? 12802n : 12801n, 0n),
-			receiveName: ReceiveName.fromString(`${contract}.${method}`), maxContractExecutionEnergy: Energy.create(12_000n),
-		}, parameters, schema);
+		if (expectedSender !== undefined && sender !== expectedSender) throw new Error('The wallet account changed. Review the connected account and try again.');
+		return sendWalletUpdate(provider, sender, contract, method, parameters, schema);
 	}
 
 	function publicKeyBytes(hex: string) {
@@ -201,8 +194,7 @@ export function createJudgeClient() {
 			await run(() => client().action(api.monitor.dispatch, { ...session(), roleSecret: credentials!.dispatcherSecret, queueId: ticketId as Id<'queue'>, checkpoint, origin }));
 		},
 		async mintAgent() {
-			const { sender } = await wallet.signingAccount();
-			return updateWallet(sender, 'CIS-8004', 'register', {
+			return updateWallet('CIS-8004', 'register', {
 				agent_uri: { None: [] }, metadata_hash: { None: [] }, external_reference: { None: [] }, initial_metadata: []
 			});
 		},
@@ -215,23 +207,27 @@ export function createJudgeClient() {
 			if (!tokenId) throw new Error('Start watching your Testnet agent first.');
 			const { sender } = await connectedOwner(tokenId);
 			const { keyHex, proofHex } = await run(() => client().action(api.runtimeNode.provision, { ...session(), owner: sender }));
-			const transactionHash = await updateWallet(sender, 'CIS-8', 'registerExternalKey', {
-				external_key: { namespace: 'solana:mainnet', key_type: 'ed25519', public_key: publicKeyBytes(keyHex) },
-				metadata: [], proof: { scheme: 'solana-ed25519', signature: publicKeyBytes(proofHex) }
-			}, tokenId);
-			return { keyHex, transactionHash };
+			try {
+				const transactionHash = await updateWallet('CIS-8', 'registerExternalKey', {
+					external_key: { namespace: 'solana:mainnet', key_type: 'ed25519', public_key: publicKeyBytes(keyHex) },
+					metadata: [], proof: { scheme: 'solana-ed25519', signature: publicKeyBytes(proofHex) }
+				}, tokenId, sender);
+				return { keyHex, transactionHash };
+			} catch (error) {
+				if (error instanceof WalletTransactionUnconfirmedError) error.keyHex = keyHex;
+				throw error;
+			}
 		},
 		async transfer(tokenId: string, recipient: string) {
 			const { sender } = await connectedOwner(tokenId);
 			if (!/^[1-9A-HJ-NP-Za-km-z]{45,64}$/.test(recipient) || sender === recipient) throw new Error('Enter a different Concordium Testnet account address.');
-			return updateWallet(sender, 'CIS-8004', 'transfer', [{ amount: '1', data: '', from: { Account: [sender] }, to: { Account: [recipient] }, token_id: tokenHex(tokenId) }], tokenId);
+			return updateWallet('CIS-8004', 'transfer', [{ amount: '1', data: '', from: { Account: [sender] }, to: { Account: [recipient] }, token_id: tokenHex(tokenId) }], tokenId, sender);
 		},
 		async attachKey(tokenId: string, publicKeyHex: string) {
 			if (!/^[a-f0-9]{64}$/i.test(publicKeyHex)) throw new Error('Enter a registered 32-byte Ed25519 public key in hex.');
-			const { sender } = await connectedOwner(tokenId);
 			const publicKey = publicKeyBytes(publicKeyHex);
 			const reference = { contract_address: { index: 12801, subindex: 0 }, kind: { Cis8: [{ namespace: 'solana:mainnet', key_type: 'ed25519', public_key: publicKey }] } };
-			return updateWallet(sender, 'CIS-8004', 'setExternalReference', { token_id: tokenHex(tokenId), external_reference: { Some: [reference] } }, tokenId);
+			return updateWallet('CIS-8004', 'setExternalReference', { token_id: tokenHex(tokenId), external_reference: { Some: [reference] } }, tokenId);
 		},
 	};
 }

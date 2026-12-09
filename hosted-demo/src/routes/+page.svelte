@@ -3,6 +3,7 @@
 	import { asset } from '$app/paths';
 	import Icon from './Icon.svelte';
 	import { createJudgeClient, type Authority, type JudgeState, type JudgeTicket } from '../lib/judge';
+	import { WalletTransactionUnconfirmedError } from '../lib/wallet-transaction';
 	import '@fontsource-variable/manrope';
 	import '@fontsource/ibm-plex-mono/400.css';
 	import '@fontsource/ibm-plex-mono/500.css';
@@ -14,6 +15,7 @@
 	const faucetGuide = 'https://docs.concordium.com/en/mainnet/tutorials/plt/request-ccd.html';
 	const explorer = 'https://ccdexplorer.io/testnet';
 	const duration = 5 * 60;
+	const walletTransactionsKey = 'daleel-testnet-wallet-transactions-v1';
 	const stagingToken = import.meta.env.PUBLIC_DALEEL_STAGING_AGENT_ID || (import.meta.env.DEV ? '2045' : '2063');
 	const routeName = 'Rider support triage';
 	const jobTime = new Intl.DateTimeFormat('en-GB', {
@@ -48,6 +50,17 @@
 		failed: 'Failed'
 	};
 	type AuthorityChange = { block: string; detail: string };
+	const walletActions = ['mint', 'register', 'attach', 'transfer'] as const;
+	type WalletAction = (typeof walletActions)[number];
+	type WalletTransaction = {
+		attempt?: number;
+		status?: 'pending' | 'submitted' | 'failed' | 'unknown';
+		hash?: string;
+		agentId?: string;
+		requestAccount?: string;
+		error?: string;
+		retryEnabled?: boolean;
+	};
 
 	let client: ReturnType<typeof createJudgeClient>;
 	let sessionState = $state<JudgeState | null>(null);
@@ -57,11 +70,12 @@
 	let origin = $state('');
 	let recipient = $state('');
 	let publicKey = $state('');
-	let mintHash = $state('');
-	let mintedTokenId = $state('');
-	let registrationHash = $state('');
-	let transferHash = $state('');
-	let attachmentHash = $state('');
+	let walletTransactions = $state<Record<WalletAction, WalletTransaction>>({ mint: {}, register: {}, attach: {}, transfer: {} });
+	let walletAttempt = 0;
+	let mintDetailsOpen = $state(false);
+	let transactionsOpen = $state(false);
+	let resolvedMint = $state<{ hash: string; tokenId: string }>();
+	let resolveError = $state('');
 	let subject = $state('');
 	let body = $state('');
 	let busy = $state('');
@@ -99,6 +113,14 @@
 	const approvedOrigin = $derived(sessionState?.approvedOrigin || '');
 	const readyToApprove = $derived(Boolean(watching && authority?.key && !watchError && sessionState && (sessionState.status === 'ready' || sessionState.status === 'held')));
 	const canSign = $derived(Boolean(wallet && sessionState?.tokenId && wallet === authority?.owner));
+	const signingWallet = $derived(Object.values(walletTransactions).some(({ status }) => status === 'pending'));
+	const unconfirmedWalletAction = $derived(walletActions.find((action) => {
+		const { status, retryEnabled } = walletTransactions[action];
+		return status === 'unknown' && !retryEnabled;
+	}));
+	const walletActionDisabled = $derived(!wallet || connectingWallet || signingWallet || Boolean(unconfirmedWalletAction));
+	const mintHash = $derived(walletTransactions.mint.hash);
+	const mintedTokenId = $derived(resolvedMint?.hash === mintHash ? resolvedMint?.tokenId : undefined);
 	const faucetHash = $derived(faucetTransactions[wallet]);
 	const faucetError = $derived(faucetFailure?.address === wallet ? faucetFailure.message : '');
 	const detailTicket = $derived(queue.find((ticket) => ticket._id === receiptTicketId));
@@ -122,6 +144,7 @@
 
 	onMount(() => {
 		client = createJudgeClient();
+		restoreWalletTransactions();
 		updateProviderAvailable();
 		const providerCheck = setTimeout(updateProviderAvailable, 2_000);
 		window.addEventListener('focus', updateProviderAvailable);
@@ -129,7 +152,6 @@
 			if ((account ?? '') !== wallet) {
 				wallet = account ?? '';
 				publicKey = '';
-				registrationHash = '';
 			}
 		});
 		const unsubscribe = client.subscribe((next) => {
@@ -217,10 +239,8 @@
 		publicKey = '';
 		recipient = '';
 		receiptTicketId = '';
-		mintedTokenId = '';
-		registrationHash = '';
-		transferHash = '';
-		attachmentHash = '';
+		resolvedMint = undefined;
+		resolveError = '';
 		authorityChanges = [];
 	}
 
@@ -239,7 +259,7 @@
 	}
 
 	async function connectWallet() {
-		if (connectingWallet) return;
+		if (connectingWallet || signingWallet) return;
 		connectingWallet = true;
 		walletError = '';
 		walletNotice = '';
@@ -248,7 +268,6 @@
 			if (account !== wallet) {
 				wallet = account;
 				publicKey = '';
-				registrationHash = '';
 			}
 		} catch (caught) {
 			walletError = caught instanceof Error ? caught.message : 'The wallet could not connect.';
@@ -309,47 +328,123 @@
 		event.preventDefault();
 		const currentToken = sessionState?.tokenId;
 		if (!currentToken || !canSign) return;
-		void run('transfer', async () => {
-			transferHash = await client.transfer(currentToken, recipient.trim());
-			recipient = '';
-		});
+		const address = recipient;
+		void requestWalletTransaction('transfer', async () => {
+			const hash = await client.transfer(currentToken, address.trim());
+			if (sessionState?.tokenId === currentToken && recipient === address) recipient = '';
+			return hash;
+		}, currentToken);
 	}
 
 	function mintAgent() {
-		void run('mint', async () => {
-			mintHash = await client.mintAgent();
-			mintedTokenId = '';
-		});
+		if (busy === 'resolve') return;
+		resolveError = '';
+		void requestWalletTransaction('mint', () => client.mintAgent());
 	}
 
 	function resolveAgent() {
+		const hash = mintHash;
+		if (!hash || walletTransactions.mint.status === 'pending' || busy) return;
+		resolveError = '';
 		void run('resolve', async () => {
-			const resolved = await client.resolveAgent(mintHash);
-			if (sessionState?.tokenId && sessionState.tokenId !== resolved) {
-				await createWorkspace(resolved);
-			} else {
-				tokenId = resolved;
+			try {
+				const resolved = await client.resolveAgent(hash);
+				if (sessionState?.tokenId && sessionState.tokenId !== resolved) {
+					await createWorkspace(resolved);
+				} else {
+					tokenId = resolved;
+				}
+				resolvedMint = { hash, tokenId: resolved };
+			} catch (caught) {
+				resolveError = caught instanceof Error ? caught.message : 'The agent ID could not be resolved.';
 			}
-			mintedTokenId = resolved;
 		});
 	}
 
 	function registerHostedKey() {
-		void run('register', async () => {
+		const currentToken = sessionState?.tokenId;
+		if (!currentToken || !canSign) return;
+		const owner = wallet;
+		const previousKey = publicKey;
+		function fillRegisteredKey(keyHex?: string) {
+			if (keyHex && wallet === owner && sessionState?.tokenId === currentToken && publicKey === previousKey) {
+				publicKey = keyHex;
+			}
+		}
+		void requestWalletTransaction('register', async () => {
 			const registered = await client.registerHostedKey();
-			publicKey = registered.keyHex;
-			registrationHash = registered.transactionHash;
-		});
+			fillRegisteredKey(registered.keyHex);
+			return registered.transactionHash;
+		}, currentToken, ({ keyHex }) => fillRegisteredKey(keyHex));
 	}
 
 	function attachKey(event: SubmitEvent) {
 		event.preventDefault();
 		const currentToken = sessionState?.tokenId;
 		if (!currentToken || !canSign) return;
-		void run('attach', async () => {
-			attachmentHash = await client.attachKey(currentToken, publicKey.trim());
-			publicKey = '';
-		});
+		const key = publicKey;
+		void requestWalletTransaction('attach', async () => {
+			const hash = await client.attachKey(currentToken, key.trim());
+			if (sessionState?.tokenId === currentToken && publicKey === key) publicKey = '';
+			return hash;
+		}, currentToken);
+	}
+
+	function restoreWalletTransactions() {
+		try {
+			const saved = JSON.parse(sessionStorage.getItem(walletTransactionsKey) ?? '{}') as Partial<Record<WalletAction, WalletTransaction>>;
+			for (const action of walletActions) {
+				const transaction = saved[action];
+				if (!transaction) continue;
+				if (transaction.status === 'pending' || transaction.status === 'unknown') {
+					walletTransactions[action] = { ...transaction, status: 'unknown', retryEnabled: false, error: transaction.error || 'The page reloaded before the wallet confirmed submission.' };
+					if (action === 'mint') mintDetailsOpen = true;
+					else transactionsOpen = true;
+				} else {
+					walletTransactions[action] = transaction;
+				}
+			}
+		} catch {
+			// Wallet feedback is still available until the tab closes.
+		}
+	}
+
+	function updateWalletTransaction(action: WalletAction, transaction: WalletTransaction) {
+		walletTransactions[action] = transaction;
+		try {
+			sessionStorage.setItem(walletTransactionsKey, JSON.stringify(walletTransactions));
+		} catch {
+			// Keep feedback in memory if tab storage is unavailable.
+		}
+	}
+
+	async function requestWalletTransaction(
+		action: WalletAction,
+		send: () => Promise<string>,
+		agentId?: string,
+		onLateSubmission?: (error: WalletTransactionUnconfirmedError) => void
+	) {
+		if (walletActionDisabled) return;
+		const attempt = ++walletAttempt;
+		updateWalletTransaction(action, { ...walletTransactions[action], attempt, status: 'pending', requestAccount: wallet, error: undefined });
+		function showHash(hash: string) {
+			if (walletTransactions[action].attempt !== attempt) return false;
+			updateWalletTransaction(action, { attempt, status: 'submitted', hash, agentId });
+			return true;
+		}
+		try {
+			showHash(await send());
+		} catch (caught) {
+			const message = caught instanceof Error ? caught.message : 'The wallet request failed.';
+			if (caught instanceof WalletTransactionUnconfirmedError) {
+				updateWalletTransaction(action, { ...walletTransactions[action], status: 'unknown', error: message, retryEnabled: false });
+				void caught.lateHash.then((hash) => {
+					if (hash && showHash(hash)) onLateSubmission?.(caught);
+				});
+			} else {
+				updateWalletTransaction(action, { ...walletTransactions[action], status: 'failed', error: message });
+			}
+		}
 	}
 
 	function formatTime(seconds: number) {
@@ -428,6 +523,35 @@
 	<meta name="theme-color" content="#1b332b" />
 	<link rel="icon" href={asset('daleel-icon.svg')} />
 </svelte:head>
+
+{#snippet walletTransactionFeedback(action: WalletAction, label: string)}
+	{@const transaction = walletTransactions[action]}
+	<div class="wallet-transaction-status" role="status">
+		{#if transaction.status === 'pending'}
+			<p class="description">Check the Concordium wallet extension for the approval prompt. Unlock the wallet if needed.</p>
+		{:else if transaction.status === 'submitted'}
+			<p class="description">Transaction submitted to Testnet. Check the explorer for finalization.</p>
+		{/if}
+	</div>
+	{#if transaction.status === 'failed'}
+		<p class="ops-alert is-error wallet-message" role="alert">{transaction.error}</p>
+	{:else if transaction.status === 'unknown'}
+		<div class="ops-alert is-hold wallet-message" role="alert">
+			<p>{transaction.error}</p>
+			{#if !transaction.retryEnabled}
+				<p>Check Activity in your wallet{transaction.requestAccount ? ` for account ${shortId(transaction.requestAccount)}` : ''}. Continue once the request has finalized or you have confirmed it was canceled or never submitted.</p>
+				<button class="ops-button tiny" type="button" onclick={() => updateWalletTransaction(action, { ...transaction, retryEnabled: true })}>Confirm request is resolved</button>
+			{:else}
+				<p>Wallet activity checked. You can make another request.</p>
+			{/if}
+		</div>
+	{/if}
+	{#if transaction.hash}
+		<a class="compact-list" href={`${explorer}/transaction/${encodeURIComponent(transaction.hash)}`} target="_blank" rel="noreferrer">
+			Track last submitted {label}{transaction.agentId && transaction.agentId !== sessionState?.tokenId ? ` for agent #${transaction.agentId}` : ''} ↗
+		</a>
+	{/if}
+{/snippet}
 
 {#snippet routeAuthority()}
 	<section class="ops-panel ops-side-card" aria-labelledby="route-heading">
@@ -662,9 +786,12 @@
 							<div class="card-body">
 								<p class="description">Connect your Concordium browser wallet to use your own Testnet account. Watching a public agent only requires its token ID.</p>
 								{#if wallet}<p class="wallet-address" aria-label="Connected wallet address">{wallet}</p>{/if}
-								<button class="ops-button" type="button" onclick={connectWallet} disabled={connectingWallet || Boolean(busy)}>{connectingWallet ? 'Connecting…' : wallet ? 'Reconnect wallet' : 'Connect browser wallet'}</button>
+								<button class="ops-button" type="button" onclick={connectWallet} disabled={connectingWallet || signingWallet}>{connectingWallet ? 'Connecting…' : wallet ? 'Reconnect wallet' : 'Connect browser wallet'}</button>
 								{#if connectingWallet}<p class="description wallet-message" role="status">Open the wallet popup to approve the connection.</p>{/if}
 								{#if walletError}<p class="ops-alert is-error wallet-message" role="alert">{walletError}</p>{/if}
+								{#if unconfirmedWalletAction && (unconfirmedWalletAction === 'mint' ? !mintDetailsOpen : !transactionsOpen)}
+									<p class="description wallet-message">Review the unconfirmed request under {unconfirmedWalletAction === 'mint' ? 'Set up a Testnet agent' : 'Wallet transactions'} before signing another transaction.</p>
+								{/if}
 								{#if providerAvailable === false}
 									<div class="wallet-help">
 										<p class="description">Open this live console in Chrome or Edge with the Concordium Wallet for Web extension enabled.</p>
@@ -692,47 +819,48 @@
 									<p class="description">The faucet allows one drop per Testnet account with no prior incoming transactions. To repeat the demo, use another eligible Testnet account or transfer test CCD from a funded account.</p>
 									<p class="description">You can also open <strong>Activity → Request CCD</strong> in the Concordium browser wallet. <a href={faucetGuide} target="_blank" rel="noreferrer">Wallet instructions</a></p>
 								</section>
-								{#if wallet}
-									<details class="details">
+								{#if wallet || walletTransactions.mint.status || mintDetailsOpen}
+									<details class="details" bind:open={mintDetailsOpen}>
 										<summary>Set up a Testnet agent</summary>
 										<div class="details-body wallet-forms">
 											<div class="form">
 												<p class="description">Use a funded Testnet wallet to mint an agent. Your wallet shows the transaction for you to sign.</p>
-												<div class="actions"><button class="ops-button" type="button" onclick={mintAgent} disabled={Boolean(busy)}>{busy === 'mint' ? 'Waiting for wallet…' : 'Mint Testnet agent'}</button></div>
+												<div class="actions"><button class="ops-button" type="button" onclick={mintAgent} disabled={walletActionDisabled || busy === 'resolve'}>{walletTransactions.mint.status === 'pending' ? 'Waiting for wallet…' : mintHash ? 'Mint another Testnet agent' : 'Mint Testnet agent'}</button></div>
+												{@render walletTransactionFeedback('mint', 'mint')}
 											</div>
 											{#if mintHash}
 												<div class="form">
-													<a class="compact-list" href={`${explorer}/transaction/${encodeURIComponent(mintHash)}`} target="_blank" rel="noreferrer">Track submitted mint ↗</a>
 													{#if mintedTokenId}
 														<p class="description">Agent #{mintedTokenId} finalized. <button class="ops-link link-button" type="button" onclick={goToWatch}>Go to the watch controls</button>.</p>
 													{:else}
 														<p class="description">Resolve the token ID after the mint finalizes.{sessionState?.tokenId ? ' Loading a different agent replaces the current queue in this browser.' : ''}</p>
-														<div class="actions"><button class="ops-button" type="button" onclick={resolveAgent} disabled={Boolean(busy)}>{busy === 'resolve' ? 'Looking up mint…' : 'Resolve agent ID'}</button></div>
+														<div class="actions"><button class="ops-button" type="button" onclick={resolveAgent} disabled={Boolean(busy) || walletTransactions.mint.status === 'pending'}>{busy === 'resolve' ? 'Looking up mint…' : 'Resolve agent ID'}</button></div>
+														{#if resolveError}<p class="ops-alert is-error wallet-message" role="alert">{resolveError}</p>{/if}
 													{/if}
 												</div>
 											{/if}
 										</div>
 									</details>
 								{/if}
-								{#if wallet && sessionState?.tokenId}
-									{#if authority && !canSign}<p class="description wallet-message">Switch to the current owner account in your wallet, then reconnect to sign for agent #{sessionState.tokenId}.</p>{/if}
-									<details class="details">
-										<summary>Wallet transactions for agent #{sessionState.tokenId}</summary>
+								{#if (wallet && sessionState?.tokenId) || walletTransactions.register.status || walletTransactions.attach.status || walletTransactions.transfer.status}
+									{#if wallet && authority && !canSign}<p class="description wallet-message">Switch to the current owner account in your wallet, then reconnect to sign for agent #{sessionState?.tokenId}.</p>{/if}
+									<details class="details" bind:open={transactionsOpen}>
+										<summary>Wallet transactions{sessionState?.tokenId ? ` for agent #${sessionState.tokenId}` : ''}</summary>
 										<div class="details-body wallet-forms">
 											<div class="form">
 												<p class="description">To use the Daleel staging supplier, register its key under your current Testnet account. Attach the key after registration finalizes.</p>
-												<div class="actions"><button class="ops-button" type="button" onclick={registerHostedKey} disabled={!canSign || Boolean(busy)}>{busy === 'register' ? 'Waiting for wallet…' : 'Register hosted supplier key'}</button></div>
-												{#if registrationHash}<a class="compact-list" href={`${explorer}/transaction/${encodeURIComponent(registrationHash)}`} target="_blank" rel="noreferrer">Track submitted registration ↗</a>{/if}
+												<div class="actions"><button class="ops-button" type="button" onclick={registerHostedKey} disabled={!canSign || walletActionDisabled}>{walletTransactions.register.status === 'pending' ? 'Waiting for wallet…' : 'Register hosted supplier key'}</button></div>
+												{@render walletTransactionFeedback('register', 'registration')}
 											</div>
 											<form class="form" onsubmit={attachKey}>
 												<label>Registered Ed25519 public key<input bind:value={publicKey} placeholder="64 hexadecimal characters" required minlength={64} maxlength={64} pattern={'[0-9a-fA-F]{64}'} disabled={!canSign} /><span class="field-hint">Use the hosted key after registration finalizes, or enter a key already registered to this owner that your own supplier controls.</span></label>
-												<div class="actions"><button class="ops-button" type="submit" disabled={!canSign || Boolean(busy) || publicKey.trim().length !== 64}>{busy === 'attach' ? 'Waiting for wallet…' : 'Request attachment signature'}</button></div>
-												{#if attachmentHash}<a class="compact-list" href={`${explorer}/transaction/${encodeURIComponent(attachmentHash)}`} target="_blank" rel="noreferrer">Track submitted attachment ↗</a>{/if}
+												<div class="actions"><button class="ops-button" type="submit" disabled={!canSign || walletActionDisabled || publicKey.trim().length !== 64}>{walletTransactions.attach.status === 'pending' ? 'Waiting for wallet…' : 'Request attachment signature'}</button></div>
+												{@render walletTransactionFeedback('attach', 'attachment')}
 											</form>
 											<form class="form" onsubmit={transfer}>
 												<label>New Testnet owner<input bind:value={recipient} placeholder="Recipient account address" required maxlength={70} disabled={!canSign} /><span class="field-hint">Approval in your wallet submits an on-chain transfer. Verify the recipient address before signing.</span></label>
-												<div class="actions"><button class="ops-button" type="submit" disabled={!canSign || Boolean(busy) || !recipient.trim() || recipient.trim() === wallet}>{busy === 'transfer' ? 'Waiting for wallet…' : 'Request transfer signature'}</button></div>
-												{#if transferHash}<a class="compact-list" href={`${explorer}/transaction/${encodeURIComponent(transferHash)}`} target="_blank" rel="noreferrer">Track submitted transfer ↗</a>{/if}
+												<div class="actions"><button class="ops-button" type="submit" disabled={!canSign || walletActionDisabled || !recipient.trim() || recipient.trim() === wallet}>{walletTransactions.transfer.status === 'pending' ? 'Waiting for wallet…' : 'Request transfer signature'}</button></div>
+												{@render walletTransactionFeedback('transfer', 'transfer')}
 											</form>
 										</div>
 									</details>
