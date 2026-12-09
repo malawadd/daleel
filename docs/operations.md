@@ -109,10 +109,10 @@ Keep the job UUID from the intake acknowledgement. The same route-bound credenti
 Start the backend with `DALEEL_OPERATIONS_RELOAD_INTAKE=1` and `DALEEL_OPERATIONS_INTAKE_FILE` set to the private JSON file on a local filesystem that exposes file identities, such as NTFS. Restrict access to the file and its parent directory. The backend accepts a UTF-8 JSON array of up to 100 bindings in a file up to 64 KiB. Each entry contains only `routeId` and `token`. Secrets must be unique across intake and operator credentials.
 
 1. Write the complete new configuration to a private staged file in the same directory. Generate a fresh token for the source and keep the unrelated bindings. Remove a binding to revoke it. An empty array revokes all intake credentials.
-2. Close the staged file and rename it over the live file. This command uses the same Node runtime as Operations and works from PowerShell or a POSIX shell.
+2. Close the staged file and publish it from the Daleel source checkout. Operations may have the live file open briefly. On Windows the command waits 100 ms between attempts after a sharing error and makes up to 20 attempts. If publication fails, keep the current file in place and retry once the lock or permission issue is resolved.
 
    ```sh
-   node --input-type=module -e "import { rename } from 'node:fs/promises'; await rename(process.argv[1], process.argv[2])" .daleel-private/intake-next.json .daleel-private/intake.json
+   node scripts/operations-publish-intake.mjs .daleel-private/intake-next.json .daleel-private/intake.json
    ```
 
 3. Wait for `Operations applied an intake credential file replacement.` Operations polls once per second and checks two consecutive reads. Normally confirmation takes one to two polling intervals plus local I/O. A Windows NTFS rehearsal confirmed one replacement in 1.6 seconds. In-place edits and invalid replacements leave the previous bindings active and log a configuration error without credentials. Confirm the new token with the [source preflight](operations-intake-client.md#check-a-connector-preset-before-going-live), then restart the source connector with its new token. Restart the launcher if that source runs in the [managed source stack](source-stack.md).

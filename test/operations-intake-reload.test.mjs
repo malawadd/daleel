@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -12,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { OperationsStore, connectorIntakePresets } from '../dist/index.js';
+import { publishIntakeFile } from '../scripts/operations-publish-intake.mjs';
 import { startDaleelOperations } from '../scripts/operations.mjs';
 
 const run = promisify(execFile);
@@ -66,6 +68,37 @@ function startPartialIntake(running, token) {
   return { headersAccepted, result, sendRest: () => client.end(body.slice(16)), destroy: () => client.destroy() };
 }
 
+test('staged intake publication preserves both files while a Windows reader holds the live file', { skip: process.platform !== 'win32' }, async (t) => {
+  const root = resolve(tmpdir());
+  const directory = await mkdtemp(join(root, 'daleel-intake-sharing-'));
+  const live = join(directory, 'intake.json');
+  const staged = join(directory, 'intake-next.json');
+  let reader;
+  t.after(async () => {
+    await reader?.close();
+    assert.equal(dirname(resolve(directory)), root);
+    await rm(directory, { recursive: true, force: true });
+  });
+  await writeFile(live, '[]', { flag: 'wx' });
+  const updated = '[{"routeId":"test","token":"synthetic"}]';
+  await writeFile(staged, updated, { flag: 'wx', flush: true });
+  const stagedIdentity = (await stat(staged, { bigint: true })).ino;
+  reader = await open(live, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  let observedLockedRetry = false;
+  await publishIntakeFile(staged, live, async (milliseconds) => {
+    if (!reader) return delay(milliseconds);
+    assert.equal(await readFile(live, 'utf8'), '[]');
+    assert.equal(await readFile(staged, 'utf8'), updated);
+    observedLockedRetry = true;
+    await reader.close();
+    reader = undefined;
+  });
+  assert.equal(observedLockedRetry, true);
+  assert.equal(await readFile(live, 'utf8'), updated);
+  assert.equal((await stat(live, { bigint: true })).ino, stagedIdentity);
+  await assert.rejects(stat(staged), { code: 'ENOENT' });
+});
+
 test('an opt-in Testnet-profile process atomically rotates private intake credentials without interrupting authenticated work', { timeout: 45_000 }, async (t) => {
   const root = resolve(tmpdir());
   const directory = await mkdtemp(join(root, 'daleel-intake-rotation-'));
@@ -101,7 +134,7 @@ test('an opt-in Testnet-profile process atomically rotates private intake creden
     const staged = join(directory, 'intake-next.json');
     await writeFile(staged, content, { mode: 0o600, flag: 'wx', flush: true });
     const identity = (await stat(staged, { bigint: true })).ino;
-    await rename(staged, intakePath);
+    await publishIntakeFile(staged, intakePath);
     assert.equal((await stat(intakePath, { bigint: true })).ino, identity);
     assert.notEqual(identity, initialIdentity);
   };
@@ -214,7 +247,7 @@ test('intake binding files remain static unless reloading is explicitly enabled'
   running = await start({ DALEEL_OPERATIONS_INTAKE_FILE: intakePath });
   const staged = join(directory, 'staged.json');
   await writeFile(staged, JSON.stringify([{ routeId, token: rotatedToken }]), { mode: 0o600 });
-  await rename(staged, intakePath);
+  await publishIntakeFile(staged, intakePath);
   await delay(2300);
   assert.equal((await binding(running, oldToken)).status, 200);
   assert.equal((await binding(running, rotatedToken)).status, 401);
