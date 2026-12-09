@@ -55,7 +55,7 @@ Download a versioned tarball and `SHA256SUMS` from GitHub Releases. Verify the c
 
 ```sh
 npm pkg set 'overrides.@concordium/web-sdk.uuid=11.1.1'
-npm install ./malawadd-daleel-0.4.0.tgz
+npm install ./malawadd-daleel-0.5.0.tgz
 ```
 
 The root override keeps the Concordium SDK on a patched transitive UUID release. npm takes overrides from the consuming app's `package.json`. [npm overrides](https://docs.npmjs.com/cli/v11/configuring-npm/package-json#overrides) · [UUID advisory](https://github.com/advisories/GHSA-w5hq-g745-h8pq)
@@ -97,7 +97,7 @@ node scripts/operations-worker-verify.mjs docs/operations-standard-worker-eviden
 
 Signed local Dixa, Jira, and Standard Webhooks events also reached a Testnet-backed supplier and produced worker receipts. Vendor-hosted delivery remains a pilot check. [Dixa proof](docs/operations-dixa-worker-evidence.json) · [Jira proof](docs/operations-jira-worker-evidence.json) · [Standard Webhooks proof](docs/operations-standard-worker-evidence.json) · [Verify a signed export](docs/verify-handover.md)
 
-[Captioned buyer walkthrough](https://github.com/malawadd/daleel/releases/download/v0.4.0/Daleel-Buyer-Handover.mp4) · [Submission brief](docs/submission.md) · [Measured performance](docs/operations-performance.md)
+[Public walkthrough from v0.4.0](https://github.com/malawadd/daleel/releases/download/v0.4.0/Daleel-Buyer-Handover.mp4) · [Submission brief](docs/submission.md) · [Measured performance](docs/operations-performance.md)
 
 ## Support boundary
 
