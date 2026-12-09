@@ -1,14 +1,21 @@
 # Daleel
 
-Daleel gives customers control over queued work when a third-party agent changes operators. It checks finalized Concordium ownership and runtime keys, holds work during a change, and lets a customer approve the new binding. The selected jobs are then encrypted for the runtime key that proved control. The buyer can keep the same intake route even if the independently operated supplier changes its HTTPS endpoint.
+![Daleel. When the supplier changes, who gets the next ticket?](docs/media/daleel-readme-cover.svg)
 
-On Concordium Testnet agent **2006**, two jobs remained held after transfer and through a restart. After explicit approval, only the selected job went to the successor. On agent **2044**, Daleel recovered a signed receipt from the original supplier after the successor attached its key. The buyer verified the saved delivery without another execution. [Selected release evidence](docs/operations-testnet-evidence.json) · [Historical receipt evidence](docs/operations-historical-receipt-evidence.json)
+A support team sends ticket triage to an external AI agent. The company running that agent changes, but the next ticket is already queued. The team needs to know which company and server should receive it, who can authorize the send, and whether a missing reply means the work already ran.
 
-On agent **2045**, the buyer switched to a different HTTPS listener, verified the old receipt offline, and released only one job through a separate named dispatcher. A later rehearsal used the standalone HTTPS runner to deliver to a Python worker and verify its signed supplier receipt. [Endpoint handover evidence](docs/operations-endpoint-handover-evidence.json) · [Python worker evidence](docs/operations-provider-worker-evidence.json)
+**Concordium supplies the finalized agent owner and attached runtime key. Daleel gives the buyer control of the next send.** Daleel holds the encrypted queue when that authority changes, verifies that the replacement HTTPS endpoint controls the attached key, and lets the buyer release individual jobs under a reviewed binding. The helpdesk keeps its existing intake route. [Concordium integration](docs/testnet.md)
 
-[Watch the buyer handover walkthrough](https://github.com/malawadd/daleel/releases/latest/download/Daleel-Buyer-Handover.mp4) · [Original Testnet walkthrough](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
+[See the workflow](#the-buyer-handover-workflow) · [Try it locally](#run-daleel-operations) · [Integrate](#integrate) · [Verify Testnet proof](#verify-the-testnet-handover)
 
-For the console, webhook connectors, and supplier examples, download the **source code archive** for your release or clone its tag. For embedding the TypeScript and Node API in an existing app, use the **SDK tarball** in the release assets. [Daleel releases](https://github.com/malawadd/daleel/releases)
+## The buyer handover workflow
+
+![Local practice console. Two jobs are held, the buyer reviews the new runtime key, then one job is delivered and the other remains held.](docs/media/daleel-handover.gif)
+
+1. **Accept work.** A signed source event creates one durable job. The buyer sees the job on its existing route.
+2. **Hold on change.** A finalized ownership or runtime-key change stops releases. Intake can continue. The queue survives restart.
+3. **Review the exact recipient.** Daleel checks the current finalized owner and Ed25519 key. The replacement HTTPS endpoint proves control of that key. The reviewer approves that candidate and the route’s declared data scope.
+4. **Send one and check its receipt.** With separate release enabled, a different named operator selects the job. Daleel encrypts it for the verified endpoint and records the supplier’s signed completion. Other jobs stay held. If a reply goes missing, the buyer can reconcile against the original archived receipt.
 
 ```mermaid
 flowchart LR
@@ -24,9 +31,11 @@ flowchart LR
     Supplier --> Worker[Supplier-managed worker]
 ```
 
+The buyer owns the queue, operator console, and release decision. The supplier owns its HTTPS endpoint and worker. Concordium records authority and key attachment. Ticket payloads stay with the buyer until encrypted delivery to the approved supplier.
+
 ## Run Daleel Operations
 
-Connect a supplier, accept work from a route-bound intake, review an authority change, and release or close selected jobs. Approvals and receipts survive restart. The console can export signed, redacted evidence for local verification at `/verify`. [Operations setup](docs/operations.md)
+Download the **source archive** or clone its tag for the console, connectors, and supplier examples. Use the **SDK tarball** to embed Daleel in an existing Node or TypeScript app. [Daleel releases](https://github.com/malawadd/daleel/releases)
 
 Use a patched Node.js 24 release, such as the tested 24.23.0. The source launchers require at least 24.2.0. From the source checkout, install both workspaces, then start the production-built console with a fictional supplier, one shared practice operator, and a local queue. [Node.js entry-point support](https://nodejs.org/download/release/v24.4.0/docs/api/esm.html#importmetamain)
 
@@ -38,24 +47,7 @@ npm run operations:console
 
 Open the URL printed by the launcher, usually `http://127.0.0.1:3000/operations`. Run `node scripts/operations-console.mjs --ui-port 0` to reuse the compiled console on an available port. Set up separate identities for the [private team console](docs/operations-oidc.md) or run the [named-operator rehearsal](docs/pilot.md#rehearse-and-record-acceptance) to verify independent approval and release.
 
-## Run the original replay
-
-Use Node.js 24. The demo fixtures generate local keys and use fictional jobs. [Testnet evidence](docs/testnet.md) shows how to verify the real registry history from public data.
-
-```sh
-npm ci
-npm test
-npm run demo
-```
-
-Start the SvelteKit console and open `http://127.0.0.1:5173/replay`.
-
-```sh
-npm ci --prefix demo-ui
-npm run dev --prefix demo-ui -- --host 127.0.0.1
-```
-
-Send two jobs, advance through the transfer and reattachment checkpoints, and send again at each stage. The console runs the actual package and supplier over local HTTP. Fixture mode uses a synthetic ledger. Testnet replay pins the three real blocks and requires the rehearsal operator's local runtime keys. See the [Testnet instructions](docs/testnet.md).
+The practice console uses synthetic authority and one shared operator. It runs the real buyer queue and local supplier, and it can export signed, redacted evidence for offline verification at `/verify`. [Operations setup](docs/operations.md) · [Original script and Testnet replay](docs/testnet.md)
 
 ## Integrate
 
@@ -83,15 +75,29 @@ const result = await gate.dispatch(
 - [Standard Webhooks](docs/standard-webhooks.md) accepts buyer-owned producers and Hookdeck relay deliveries, plus narrowly scoped Dodo and Replicate events.
 - [Salesforce Service Cloud intake](docs/salesforce.md) receives an authenticated Flow callout for one buyer-owned Case record type.
 - [Linear issue intake](docs/linear.md) queues approved-team escalations through a signed issue-created webhook.
-- [Multi-source deployment](docs/source-stack.md) checks each connector’s route binding and launches the configured local listeners together.
+- [Multi-source deployment](docs/source-stack.md) checks every route binding and payload scope before launching the configured listeners behind a TLS ingress.
 - [MCP integrations](examples/customer-mcp/README.md) include route-bound adapters over stdio and authenticated HTTP, plus a direct gate for existing supplier tools.
 - [One-route pilot](docs/pilot.md) covers buyer-owned routing, separate operator roles, rollout acceptance, and fallback. [Market research](docs/market-research.md) compares alternative controls. [Adoption research](docs/adoption-research.md) maps specific buyer and integrator prospects across regions.
 - [Private team console](docs/operations-oidc.md) maps authenticated identities to distinct Operations roles. [Two-person handover](docs/operations-two-person.md) can require a different operator for release.
-- [Evidence verification](docs/verify-handover.md) checks the signature locally and can corroborate the binding at the recorded Concordium Testnet checkpoints.
 - [Supplier preflight](docs/mainnet-preflight.md) checks a public agent's registry attachment at one finalized Mainnet or Testnet checkpoint without credentials.
 - [Supplier integration](examples/README.md#supplier-integration) connects an existing private worker to the independently checked proof, encrypted delivery, and signed receipt protocol.
-- [Testnet reproduction](docs/testnet.md) covers the actual custody transfer, key attachment, and finality checks.
-- [Submission brief](docs/submission.md) includes the demo script, public evidence, and a path to a pilot.
+
+## Verify the Testnet handover
+
+![Verification walkthrough. Concordium Testnet agent 2045 has separate finalized custody transfer and key attachment transactions. A separate Testnet rehearsal shows a signed worker receipt, and local practice shows offline export verification.](docs/media/daleel-proof.gif)
+
+On agent **2045**, Daleel held two jobs across a restart, the outgoing HTTPS listener stopped, and the reviewer approved a different HTTPS origin. A named dispatcher released one job and received a signed receipt. The other job stayed held. Daleel also recovered an archived original supplier receipt after the key changed. [Two-endpoint evidence](docs/operations-endpoint-handover-evidence.json) · [Transfer on CCDExplorer](https://ccdexplorer.io/testnet/transaction/c1c0a0a398b764567dbdd3b39b0d95d87f756f5eb245599849120a9dbb7e9b65) · [Successor key attachment](https://ccdexplorer.io/testnet/transaction/afe9017293c6c7d304b49f9b0268899246e21c7e8a1cf3a0e4bf4688c2b4611d)
+
+From a built checkout, verify the public endpoint record against Concordium and check the separately published signed worker receipt. These commands read Testnet and require no wallet credentials.
+
+```sh
+node scripts/operations-verify.mjs docs/operations-endpoint-handover-evidence.json
+node scripts/operations-worker-verify.mjs docs/operations-standard-worker-evidence.json
+```
+
+Signed local Dixa, Jira, and Standard Webhooks events also reached a Testnet-backed supplier and produced worker receipts. Vendor-hosted delivery remains a pilot check. [Dixa proof](docs/operations-dixa-worker-evidence.json) · [Jira proof](docs/operations-jira-worker-evidence.json) · [Standard Webhooks proof](docs/operations-standard-worker-evidence.json) · [Verify a signed export](docs/verify-handover.md)
+
+[Captioned buyer walkthrough](https://github.com/malawadd/daleel/releases/download/v0.4.0/Daleel-Buyer-Handover.mp4) · [Submission brief](docs/submission.md) · [Measured performance](docs/operations-performance.md)
 
 ## Support boundary
 
