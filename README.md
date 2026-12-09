@@ -10,6 +10,20 @@ On agent **2045**, the buyer switched to a different HTTPS listener, verified th
 
 For the console, webhook connectors, and supplier examples, download the **source code archive** for your release or clone its tag. For embedding the TypeScript and Node API in an existing app, use the **SDK tarball** in the release assets. [Daleel releases](https://github.com/malawadd/daleel/releases)
 
+```mermaid
+flowchart LR
+    Source[Helpdesk or event producer] --> Intake
+    subgraph Buyer[Buyer deployment]
+        Intake[Webhook connector or MCP intake] --> Queue[Encrypted Operations queue]
+        Console[SvelteKit operator console] -->|Review and release| Queue
+    end
+    Registry[Concordium finalized authority] -.-> Queue
+    Registry -.-> Supplier[Supplier HTTPS endpoint]
+    Queue -->|Selected encrypted job| Supplier
+    Supplier -->|Signed completion receipt| Queue
+    Supplier --> Worker[Supplier-managed worker]
+```
+
 ## Run Daleel Operations
 
 Connect a supplier, accept work from a route-bound intake, review an authority change, and release or close selected jobs. Approvals and receipts survive restart. The console can export signed, redacted evidence for local verification at `/verify`. [Operations setup](docs/operations.md)
