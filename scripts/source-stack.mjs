@@ -6,10 +6,12 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, parseEnv } from 'node:util';
-import { createOperationsIntakeClient, OperationsIntakeClientError } from '@malawadd/daleel';
+import { connectorIntakePresets, createOperationsIntakeClient, OperationsIntakeClientError } from '@malawadd/daleel';
 import { hasExactKeys, isContextValue, isRecord } from '../dist/protocol.js';
+import { compareIntakeProfile } from './intake-profile-check.mjs';
 
-const connectorNames = ['zendesk', 'intercom', 'dixa', 'jira', 'linear', 'salesforce', 'standard-webhooks'];
+const connectorProfiles = { zendesk: 'zendesk', intercom: 'shared', dixa: 'dixa', jira: 'jira', linear: 'linear',
+  salesforce: 'salesforce', 'standard-webhooks': 'standard' };
 const intakeSettings = ['DALEEL_OPERATIONS_URL', 'DALEEL_INTAKE_TOKEN'];
 const normalRuntime = /^(PATH|SYSTEMROOT|WINDIR|SYSTEMDRIVE|TEMP|TMP|TMPDIR|NODE_EXTRA_CA_CERTS)$/i;
 const childLifecycle = new URL('./source-stack-child.mjs', import.meta.url).href;
@@ -39,7 +41,7 @@ async function connectorSettings(manifest) {
   return Promise.all(data.sources.map(async (source) => {
     if (!isRecord(source) || !hasExactKeys(source, ['id', 'connector', 'routeId', 'envFile']) ||
         typeof source.id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(source.id) || known.has(source.id) ||
-        !connectorNames.includes(source.connector) || !isContextValue(source.routeId) ||
+        typeof source.connector !== 'string' || !Object.hasOwn(connectorProfiles, source.connector) || !isContextValue(source.routeId) ||
         typeof source.envFile !== 'string' || !source.envFile.trim()) {
       throw new StackError('Use a distinct lowercase source ID, a supported connector, its expected route ID, and its env file.');
     }
@@ -55,18 +57,27 @@ async function connectorSettings(manifest) {
   }));
 }
 
-async function checkBinding(source, signal) {
+async function readBinding(source, signal) {
   try {
     const client = createOperationsIntakeClient({ origin: source.env.DALEEL_OPERATIONS_URL ?? 'http://127.0.0.1:4410',
       intakeToken: source.env.DALEEL_INTAKE_TOKEN, timeoutMs: 5_000 });
-    const binding = await client.binding({ signal });
-    if (binding.routeId !== source.routeId) throw new StackError(`Source ${source.id} is bound to a different route than its manifest.`);
-    return { ...source, lifecycle: binding.lifecycle, paused: binding.paused };
+    return await client.binding({ signal });
   } catch (error) {
-    if (error instanceof StackError) throw error;
     const code = error instanceof OperationsIntakeClientError ? error.code : 'INVALID_CONFIGURATION';
     throw new StackError(`Could not verify the route binding for ${source.id} (${code}).`);
   }
+}
+
+async function checkStack(manifest) {
+  const sources = await connectorSettings(manifest);
+  const reports = await Promise.all(sources.map(async (source) => {
+    const { id, connector, routeId } = source;
+    const profile = connectorProfiles[connector];
+    const binding = await readBinding(source);
+    return { id, connector, profile, ...compareIntakeProfile(routeId, connectorIntakePresets[profile].contract, binding) };
+  }));
+  console.log(JSON.stringify({ sources: reports }, null, 2));
+  if (reports.some(({ status }) => status !== 'covered' && status !== 'unrestricted')) process.exitCode = 2;
 }
 
 function startConnector(source, signal) {
@@ -119,7 +130,11 @@ async function runStack(manifest) {
   const children = [];
   try {
     const sources = await connectorSettings(manifest);
-    const verified = await Promise.all(sources.map((source) => checkBinding(source, stop.signal)));
+    const verified = await Promise.all(sources.map(async (source) => {
+      const { routeId, lifecycle, paused } = await readBinding(source, stop.signal);
+      if (routeId !== source.routeId) throw new StackError(`Source ${source.id} is bound to a different route than its manifest.`);
+      return { ...source, lifecycle, paused };
+    }));
     if (stop.signal.aborted) return;
     for (const source of verified) {
       const listener = startConnector(source, stop.signal);
@@ -143,9 +158,12 @@ async function runStack(manifest) {
 }
 
 try {
-  const { values: { manifest, help } } = parseArgs({ options: { manifest: { type: 'string' }, help: { type: 'boolean' } } });
-  if (help) console.log('Usage: node scripts/source-stack.mjs --manifest <source-manifest.json>');
+  const { values: { manifest, help, check } } = parseArgs({ options: {
+    manifest: { type: 'string' }, help: { type: 'boolean' }, check: { type: 'boolean' },
+  } });
+  if (help) console.log('Usage: node scripts/source-stack.mjs --manifest <source-manifest.json> [--check]');
   else if (!manifest) throw new StackError('Provide the source manifest path with --manifest.');
+  else if (check) await checkStack(resolve(manifest));
   else await runStack(resolve(manifest));
 } catch (error) {
   console.error(error instanceof StackError ? error.message : 'Source stack setup failed. Check the manifest and connector settings.');

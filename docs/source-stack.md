@@ -22,10 +22,13 @@ From the source checkout, use a patched Node.js 24 runtime and start the stack.
 
 ```sh
 npm run build
+npm run operations:sources -- --manifest .daleel-private/sources.json --check
 npm run operations:sources -- --manifest .daleel-private/sources.json
 ```
 
 The manifest accepts `zendesk`, `intercom`, `dixa`, `jira`, `linear`, `salesforce`, and `standard-webhooks`. Use a distinct source ID for each entry. Port `0` chooses an available port for local testing. Use fixed ports for reverse-proxy configuration. Readiness prints the source IDs, listener URLs and bound route states. Connector signing secrets and intake credentials stay in their private env files. [Node dotenv format](https://nodejs.org/download/release/v24.22.1/docs/api/environment_variables.html)
+
+`--check` reads each route binding and compares its payload fields with the connector’s preset without launching listeners or queueing jobs. It reports covered, unrestricted, partial, mismatched, or inactive routes. Review any unrestricted route against the buyer’s allowed metadata. Exit `2` means one or more bindings need attention. Exit `1` means a configuration or connectivity check could not run. Verify event signatures and filters with a vendor sandbox event before exposing the listener. [Preflight status details](operations-intake-client.md#check-a-connector-preset-before-going-live)
 
 ## Test delivery and restart
 

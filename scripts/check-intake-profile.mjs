@@ -1,23 +1,6 @@
 import { parseArgs } from 'node:util';
 import { connectorIntakePresets, createOperationsIntakeClient, OperationsIntakeClientError } from '@malawadd/daleel';
-
-function differences(expected, actual) {
-  const emitted = new Map(expected.fields.map((field) => [field.name, field]));
-  const allowed = new Map(actual.fields.map((field) => [field.name, field]));
-  const issues = [];
-  for (const { name, type, maxBytes } of emitted.values()) {
-    const target = allowed.get(name);
-    if (!target) issues.push({ field: name, reason: 'missing_field' });
-    else if (target.type !== type) issues.push({ field: name, reason: 'type_mismatch', preset: type, route: target.type });
-    else if (type === 'string' && target.maxBytes < maxBytes) {
-      issues.push({ field: name, reason: 'smaller_byte_limit', preset: maxBytes, route: target.maxBytes });
-    }
-  }
-  for (const { name, required } of allowed.values()) {
-    if (required && !emitted.get(name)?.required) issues.push({ field: name, reason: 'extra_required_field' });
-  }
-  return issues;
-}
+import { compareIntakeProfile } from './intake-profile-check.mjs';
 
 try {
   const { values: { help, profile, route } } = parseArgs({ options: {
@@ -37,13 +20,9 @@ try {
       intakeToken: process.env.DALEEL_INTAKE_TOKEN,
       timeoutMs: 5000,
     });
-    const { routeId, lifecycle, paused, contract, contractDigest } = await client.binding();
-    const issues = routeId === route && contract ? differences(connectorIntakePresets[profile].contract, contract) : [];
-    let status = contract === null ? 'unrestricted' : issues.length ? 'partial' : 'covered';
-    if (routeId !== route) status = 'route_mismatch';
-    else if (lifecycle !== 'active') status = 'inactive';
-    console.log(JSON.stringify({ profile, status, expectedRouteId: route, routeId, lifecycle, paused, contractDigest, issues }, null, 2));
-    if (status !== 'covered' && status !== 'unrestricted') process.exitCode = 2;
+    const report = compareIntakeProfile(route, connectorIntakePresets[profile].contract, await client.binding());
+    console.log(JSON.stringify({ profile, ...report }, null, 2));
+    if (report.status !== 'covered' && report.status !== 'unrestricted') process.exitCode = 2;
   }
 } catch (failure) {
   const code = failure instanceof OperationsIntakeClientError ? failure.code : 'INVALID_CONFIGURATION';

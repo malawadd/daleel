@@ -11,7 +11,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { DaleelOperations, OperationsStore, SqliteGateStore, listenOperationsHttp } from '@malawadd/daleel';
+import { connectorIntakePresets, DaleelOperations, OperationsStore, SqliteGateStore, listenOperationsHttp } from '@malawadd/daleel';
 
 const launcher = fileURLToPath(new URL('../scripts/source-stack.mjs', import.meta.url));
 const jiraSecret = 'synthetic-signing-key-for-jira-source';
@@ -21,16 +21,18 @@ const organization = '00D000000000001EAA';
 const recordType = '012000000000001AAA';
 const caseId = '500000000000001AAA';
 
-function openLauncher(path) {
-  const proc = spawn(process.execPath, [launcher, '--manifest', path], { windowsHide: true,
+function openLauncher(path, ...args) {
+  const proc = spawn(process.execPath, [launcher, '--manifest', path, ...args], { windowsHide: true,
     env: { ...process.env, DALEEL_INTAKE_TOKEN: 'configured-parent-credential-is-ignored' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const lines = createInterface({ input: proc.stdout });
   let errorText = '';
+  let output = '';
+  proc.stdout.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
   proc.stderr.setEncoding('utf8').on('data', (chunk) => { errorText += chunk; });
   return {
-    proc, lines, closed: once(proc, 'close'), stderr: () => errorText,
+    proc, lines, closed: once(proc, 'close'), stderr: () => errorText, stdout: () => output,
     async stop() {
       if (proc.exitCode === null && proc.signalCode === null) proc.kill();
       await this.closed;
@@ -130,6 +132,7 @@ test('source stack verifies route binding, launches independent adapters, and cl
   const checkpoint = { height: '1', hash: 'c'.repeat(64), timeMs: Date.now() };
   for (const routeId of Object.keys(routeTokens)) {
     store.createRoute({ name: routeId, supplierToken: 'unused-synthetic-supplier-secret',
+      ...(routeId === 'jira-pilot' ? { intakeContract: connectorIntakePresets.jira.contract } : {}),
       policy: { routeId, action: 'classify-ticket', tokenId: '1', origin: 'https://supplier.invalid', chainId: 'ccd:synthetic',
         enrollment: { owner: 'synthetic-owner', keyHex: 'b'.repeat(64), checkpoint }, expiresAt: checkpoint.timeMs + 600_000 },
     }, 'fixture-operator');
@@ -156,6 +159,24 @@ test('source stack verifies route binding, launches independent adapters, and cl
   await started.stop();
 
   await config(sources);
+  started = openLauncher(manifest, '--check');
+  assert.equal((await started.closed)[0], 0);
+  const report = JSON.parse(started.stdout());
+  assert.deepEqual(report.sources.map(({ id, status }) => [id, status]), [['jira', 'covered'], ['service-cloud', 'unrestricted']]);
+  assert(!started.stdout().includes(jiraSecret) && !Object.values(routeTokens).some((token) => started.stdout().includes(token)));
+  assert(service.fleet().routes.every(({ counts }) => Object.values(counts).every((count) => count === 0)));
+  await started.stop();
+
+  await config([{ ...sources[0], connector: 'linear' }, sources[1]]);
+  started = openLauncher(manifest, '--check');
+  assert.equal((await started.closed)[0], 2);
+  const mismatch = JSON.parse(started.stdout()).sources[0];
+  assert.equal(mismatch.status, 'partial');
+  assert(mismatch.issues.some(({ field, reason }) => field === 'issueId' && reason === 'missing_field'));
+  await started.stop();
+
+  await config(sources);
+
   started = openLauncher(manifest);
   const [line] = await Promise.race([once(started.lines, 'line', { signal: AbortSignal.timeout(15_000) }),
     started.closed.then(() => assert.fail(started.stderr() || 'Source stack stopped before readiness'))]);
