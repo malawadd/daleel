@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import * as publicEnv from '$app/env/public';
 	import { createJudgeClient, type JudgeState, type JudgeTicket } from '../lib/judge';
 	import '@fontsource-variable/manrope';
 	import '@fontsource/ibm-plex-mono/400.css';
@@ -12,8 +11,7 @@
 	const cis8 = 'https://docs.concordium.com/en/mainnet/technical-reference/agent-registry/cis-8.html';
 	const explorer = 'https://ccdexplorer.io/testnet';
 	const duration = 5 * 60;
-	const env = publicEnv as Record<string, string | undefined>;
-	const stagingToken = env.PUBLIC_DALEEL_STAGING_AGENT_ID || '2045';
+	const stagingToken = import.meta.env.PUBLIC_DALEEL_STAGING_AGENT_ID || (import.meta.env.DEV ? '2045' : '2063');
 	const examples = [
 		{ subject: 'Rider stranded at pickup', body: 'Demo ticket. Contact the driver and arrange a new pickup point.' },
 		{ subject: 'Duplicate trip receipt', body: 'Demo ticket. Review the rider’s request for a duplicate receipt.' }
@@ -57,7 +55,7 @@
 		watching && authority?.key && !watchError && sessionState?.status === 'ready' && sessionState.approvedCheckpoint !== undefined &&
 		sessionState.approvedCheckpoint === sessionState.checkpoint
 	));
-	const defaultOrigin = $derived(sessionState?.defaultOrigin || env.PUBLIC_DALEEL_SUPPLIER_ORIGIN || '');
+	const defaultOrigin = $derived(sessionState?.defaultOrigin || import.meta.env.PUBLIC_DALEEL_SUPPLIER_ORIGIN || '');
 	const approvedOrigin = $derived(sessionState?.approvedOrigin || origin.trim() || defaultOrigin);
 	const readyToApprove = $derived(Boolean(watching && authority?.key && !watchError && sessionState && (sessionState.status === 'ready' || sessionState.status === 'held')));
 	const canSign = $derived(Boolean(wallet && sessionState?.tokenId && wallet === authority?.owner));
