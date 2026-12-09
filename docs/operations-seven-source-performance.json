@@ -1,0 +1,118 @@
+{
+  "dateUtc": "2026-12-09",
+  "sourceCommit": "584fecb",
+  "runtime": "Node.js 24.23.0",
+  "platform": "Windows and local disk-backed SQLite",
+  "waveCount": 6,
+  "eventsPerSourcePerWave": 8,
+  "seeded": 100000,
+  "seedMs": 218525,
+  "pauseMs": 131,
+  "finishedMs": 105108,
+  "durable": [
+    {
+      "routeId": "dixa",
+      "status": "queued",
+      "jobs": 48
+    },
+    {
+      "routeId": "intercom",
+      "status": "queued",
+      "jobs": 48
+    },
+    {
+      "routeId": "jira",
+      "status": "held",
+      "jobs": 100048
+    },
+    {
+      "routeId": "linear",
+      "status": "queued",
+      "jobs": 48
+    },
+    {
+      "routeId": "salesforce",
+      "status": "queued",
+      "jobs": 48
+    },
+    {
+      "routeId": "standard-webhooks",
+      "status": "queued",
+      "jobs": 48
+    },
+    {
+      "routeId": "zendesk",
+      "status": "queued",
+      "jobs": 48
+    }
+  ],
+  "audits": {
+    "rows": 100048,
+    "jobs": 100048
+  },
+  "sources": [
+    {
+      "id": "zendesk",
+      "firstAccepted": 48,
+      "attempts": 48,
+      "p50": 160.37,
+      "p95": 1230.17,
+      "max": 1230.26,
+      "allReplaysDeduplicated": true
+    },
+    {
+      "id": "intercom",
+      "firstAccepted": 48,
+      "attempts": 48,
+      "p50": 171.05,
+      "p95": 1229.66,
+      "max": 1328.76,
+      "allReplaysDeduplicated": true
+    },
+    {
+      "id": "dixa",
+      "firstAccepted": 48,
+      "attempts": 48,
+      "p50": 204.19,
+      "p95": 1328.57,
+      "max": 1349.75,
+      "allReplaysDeduplicated": true
+    },
+    {
+      "id": "jira",
+      "firstAccepted": 48,
+      "attempts": 48,
+      "p50": 205.2,
+      "p95": 1328,
+      "max": 1349.42,
+      "allReplaysDeduplicated": true
+    },
+    {
+      "id": "linear",
+      "firstAccepted": 48,
+      "attempts": 48,
+      "p50": 277.78,
+      "p95": 1348.53,
+      "max": 1348.96,
+      "allReplaysDeduplicated": true
+    },
+    {
+      "id": "salesforce",
+      "firstAccepted": 48,
+      "attempts": 48,
+      "p50": 355.94,
+      "p95": 1348.3,
+      "max": 1361.82,
+      "allReplaysDeduplicated": true
+    },
+    {
+      "id": "standard-webhooks",
+      "firstAccepted": 48,
+      "attempts": 48,
+      "p50": 398.03,
+      "p95": 1361.36,
+      "max": 1361.37,
+      "allReplaysDeduplicated": true
+    }
+  ]
+}

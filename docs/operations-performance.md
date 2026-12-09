@@ -120,6 +120,20 @@ One full run of the public runner used Node 24.22.3 and SQLite 3.54.1 on Windows
 
 All 16 signed replays kept their existing job IDs. Reopening the databases confirmed 100,009 held jobs, zero queued jobs on the paused route, one encrypted hold audit for each held job, and eight queued jobs with eight queue audits on the independent route.
 
+### Seven providers during a 100,000-job hold
+
+A December 9, 2026 local rehearsal used the source stack and seven separate connector processes on Windows with Node 24.23.0. It seeded 100,000 synthetic Jira items in a disk-backed database with full durability. While the Jira route began its hold, it sent six waves of 56 concurrent authenticated events, eight per source per wave. Each event was signed or authenticated as its adapter expects. The six other routes kept accepting new queued items. The source requests only went to loopback listeners.
+
+| Measurement | Observed |
+| --- | ---: |
+| Pause completed and the background hold started | 131 ms |
+| First delivery accepted | 336 of 336 |
+| Per-source acknowledgement p95 | 1.23–1.36 s |
+| Slowest first delivery | 1.36 s |
+| All Jira rows settled into held state | 105.1 s |
+
+All 336 replays were acknowledged as duplicates. Reopening SQLite showed 100,048 held Jira jobs with one hold audit per job, plus 48 queued jobs on each of the six independent routes. This test used synthetic source events and no public network. It measures connector acknowledgement during a large hold and does not measure vendor delivery or supplier execution. The table above the benchmark measures a separate, smaller authenticated intake workload. [Recorded per-source results](operations-seven-source-performance.json) · [Multi-source launch setup](source-stack.md)
+
 ### Matched hold measurements
 
 A matched check replayed a synthetic route with 100,000 queued jobs from identical SQLite files. The Operations server and signed Intercom connector ran in separate processes on the same Node 24.22.3 and SQLite 3.54.1 Windows host. During the same pause, eight signed Intercom notifications arrived on the paused route, eight route-bound requests reached a different route, and a named observer requested the fleet. This measured local HTTP with full WAL transaction durability.
