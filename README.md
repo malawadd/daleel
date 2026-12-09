@@ -2,7 +2,7 @@
 
 ![Daleel. When the supplier changes, who gets the next ticket?](docs/media/daleel-readme-cover.svg)
 
-A support team sends ticket triage to an external AI agent. The company running that agent changes, but the next ticket is already queued. The team needs to know which company and server should receive it, who can authorize the send, and whether a missing reply means the work already ran.
+Dott uses Dixa for rider support and Ada for automation. Ada documents how an AI agent can close a stuck ride through a backend API. If a support team changes who operates its external triage agent, pending rider tickets still need to reach the right company and server. The team also needs to know whether a missing reply means the work already ran. [Dixa customer story](https://www.dixa.com/customers/dott) · [Ada’s account of the end-ride workflow](https://www.ada.cx/blog/dott-ai-native-cx-team-autonomous-customer-service/)
 
 **Concordium supplies the finalized agent owner and attached runtime key. Daleel gives the buyer control of the next send.** Daleel holds the encrypted queue when that authority changes, verifies that the replacement HTTPS endpoint controls the attached key, and lets the buyer release individual jobs under a reviewed binding. The helpdesk keeps its existing intake route. [Concordium integration](docs/testnet.md)
 
@@ -10,7 +10,17 @@ A support team sends ticket triage to an external AI agent. The company running 
 
 ## The buyer handover workflow
 
-![Local practice console. Two jobs are held, the buyer reviews the new runtime key, then one job is delivered and the other remains held.](docs/media/daleel-handover.gif)
+### Queue two tickets and hold dispatch
+
+The walkthrough uses a sample rider-support route. Watch two items enter the queue and remain with the buyer after the supplier authority changes.
+
+![Daleel's delivery queue. An operator queues rider tickets and the route stops dispatch after a supplier authority change.](docs/media/daleel-handover.gif)
+
+### Approve the successor and release one ticket
+
+The buyer reviews the new owner, runtime key, destination, and intake scope. A separate dispatcher chooses the urgent ticket. Daleel records its signed receipt and keeps the other ticket held.
+
+![Daleel's handover review and release. The buyer approves the successor, a different dispatcher selects one ticket, and the queue records one delivery.](docs/media/daleel-review-release.gif)
 
 1. **Accept work.** A signed source event creates one durable job. The buyer sees the job on its existing route.
 2. **Hold on change.** A finalized ownership or runtime-key change stops releases. Intake can continue. The queue survives restart.
@@ -84,7 +94,9 @@ const result = await gate.dispatch(
 
 ## Verify the Testnet handover
 
-![Verification walkthrough. Concordium Testnet agent 2045 has separate finalized custody transfer and key attachment transactions. A separate Testnet rehearsal shows a signed worker receipt, and local practice shows offline export verification.](docs/media/daleel-proof.gif)
+The console can export the handover record and verify its signature against the buyer's signing fingerprint. The clip shows that export and verification in the application.
+
+![Daleel exports signed handover evidence, loads it into its browser verifier, and displays the verified signer.](docs/media/daleel-proof.gif)
 
 On agent **2045**, Daleel held two jobs across a restart, the outgoing HTTPS listener stopped, and the reviewer approved a different HTTPS origin. A named dispatcher released one job and received a signed receipt. The other job stayed held. Daleel also recovered an archived original supplier receipt after the key changed. [Two-endpoint evidence](docs/operations-endpoint-handover-evidence.json) · [Transfer on CCDExplorer](https://ccdexplorer.io/testnet/transaction/c1c0a0a398b764567dbdd3b39b0d95d87f756f5eb245599849120a9dbb7e9b65) · [Successor key attachment](https://ccdexplorer.io/testnet/transaction/afe9017293c6c7d304b49f9b0268899246e21c7e8a1cf3a0e4bf4688c2b4611d)
 
@@ -97,7 +109,7 @@ node scripts/operations-worker-verify.mjs docs/operations-standard-worker-eviden
 
 Signed local Dixa, Jira, and Standard Webhooks events also reached a Testnet-backed supplier and produced worker receipts. Vendor-hosted delivery remains a pilot check. [Dixa proof](docs/operations-dixa-worker-evidence.json) · [Jira proof](docs/operations-jira-worker-evidence.json) · [Standard Webhooks proof](docs/operations-standard-worker-evidence.json) · [Verify a signed export](docs/verify-handover.md)
 
-[Public walkthrough from v0.4.0](https://github.com/malawadd/daleel/releases/download/v0.4.0/Daleel-Buyer-Handover.mp4) · [Submission brief](docs/submission.md) · [Measured performance](docs/operations-performance.md)
+[Submission brief](docs/submission.md) · [Measured performance](docs/operations-performance.md)
 
 ## Support boundary
 

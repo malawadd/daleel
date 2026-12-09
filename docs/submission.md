@@ -4,9 +4,9 @@
 
 **Code** [malawadd/daleel](https://github.com/malawadd/daleel)
 
-**Public v0.4.0 walkthrough** [Daleel buyer handover](https://github.com/malawadd/daleel/releases/download/v0.4.0/Daleel-Buyer-Handover.mp4) · [Captions](https://github.com/malawadd/daleel/releases/download/v0.4.0/Daleel-Buyer-Handover.vtt) · [Original Testnet replay](https://github.com/malawadd/daleel/releases/download/v0.1.0/Daleel-Testnet-Demo.mp4)
+**Workflow preview** [Actual console workflow in the README](../README.md#the-buyer-handover-workflow)
 
-Concordium lists the submission deadline as December 9, 2026 at 23:59 UTC, or December 10 at 02:59 in Riyadh, and a maximum video length of three minutes. The linked v0.4.0 walkthrough runs for 2 minutes and 48 seconds. [Sponsor announcement](https://www.concordium.com/article/concordium-trusted-agents-hackathon-encode-club)
+Concordium lists the submission deadline as December 9, 2026 at 23:59 UTC, or December 10 at 02:59 in Riyadh, and a maximum video length of three minutes. [Sponsor announcement](https://www.concordium.com/article/concordium-trusted-agents-hackathon-encode-club)
 
 **One-line description** Daleel gives buyers control over queued work when an external AI agent changes operators.
 
